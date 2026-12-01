@@ -3,6 +3,9 @@ node_modules/
 
 # Configuration with credentials
 config.json
+tokens-contas.json
+pokeidle-hub-config.json
+pokeidle-mini-config.json
 
 # Environment files
 .env

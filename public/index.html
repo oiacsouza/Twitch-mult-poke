@@ -2,7 +2,11 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <title>Twitch Live Viewer - PokeIdle Bonus</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self' https://*.twitch.tv; script-src 'self'; style-src 'self' 'unsafe-inline';"
+  >
+  <title>Twitch Live Viewer - PokeIdle (4 Contas)</title>
 
   <style>
     :root {
@@ -11,7 +15,6 @@
       --surface: #18181b;
       --line: #3a3a41;
       --purple: #9147ff;
-      --purple-hover: #772ce8;
       --text: #efeff1;
       --muted: #adadb8;
       --red: #e91916;
@@ -37,63 +40,68 @@
       flex-direction: column;
     }
 
-    #alerta-login {
-      display: none;
-      background: #7f1d1d;
-      color: #fecaca;
-      border-bottom: 2px solid #ef4444;
-      padding: 10px 16px;
-      font-size: 13px;
-      text-align: center;
-      line-height: 1.5;
-    }
-
-    #alerta-login strong {
-      color: #fff;
-    }
-
-    .btn-alerta {
-      background: #ef4444;
-      color: #fff;
-      border: 0;
-      padding: 4px 10px;
-      border-radius: 4px;
-      font-weight: 700;
-      cursor: pointer;
-      margin-left: 8px;
-      font-size: 12px;
-    }
-
-    .btn-token {
-      background: #0284c7;
-      color: #fff;
-      border: 0;
-      padding: 4px 10px;
-      border-radius: 4px;
-      font-weight: 700;
-      cursor: pointer;
-      margin-left: 8px;
-      font-size: 12px;
-    }
-
     #topo {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 10px;
-      min-height: 50px;
-      padding: 8px 14px;
+      padding: 8px 12px;
       background: var(--surface);
       border-bottom: 1px solid var(--line);
     }
 
+    #barra-contas {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .slot-conta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #121215;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+
+    .slot-conta.conectada {
+      border-color: rgba(0, 200, 83, 0.45);
+      background: rgba(0, 200, 83, 0.06);
+    }
+
+    .slot-conta .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--red);
+    }
+
+    .slot-conta.conectada .dot {
+      background: var(--green);
+      box-shadow: 0 0 6px rgba(0, 200, 83, 0.7);
+    }
+
+    .slot-nome {
+      font-weight: 700;
+      color: #fff;
+      max-width: 120px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     button {
-      min-height: 32px;
-      padding: 0 12px;
+      min-height: 26px;
+      padding: 0 8px;
       border: 0;
       border-radius: 4px;
       background: var(--purple);
       color: #fff;
-      font-size: 13px;
+      font-size: 11px;
       font-weight: 700;
       cursor: pointer;
       transition: filter 0.15s ease;
@@ -107,56 +115,32 @@
       border: 1px solid #4b4b54;
     }
 
-    #sessao-info {
+    .btn-sair {
+      background: rgba(233, 25, 22, 0.2);
+      color: #fca5a5;
+      border: 1px solid rgba(233, 25, 22, 0.4);
+      padding: 0 6px;
+    }
+
+    #controles-direita {
+      margin-left: auto;
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--muted);
-      background: rgba(255, 255, 255, 0.04);
-      padding: 5px 10px;
-      border-radius: 4px;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-    }
-
-    #sessao-info .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--red);
-      box-shadow: 0 0 6px rgba(233, 25, 22, 0.6);
-    }
-
-    #sessao-info .dot.logado {
-      background: var(--green);
-      box-shadow: 0 0 6px rgba(0, 200, 83, 0.6);
-    }
-
-    .pill-ram {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      background: rgba(41, 182, 246, 0.12);
-      border: 1px solid rgba(41, 182, 246, 0.3);
-      color: var(--blue);
-      font-size: 11px;
-      font-weight: 700;
-      padding: 4px 10px;
-      border-radius: 12px;
+      gap: 10px;
     }
 
     #status {
-      margin-left: auto;
       color: var(--muted);
       font-size: 12px;
+      white-space: nowrap;
     }
 
     #grade {
       flex: 1;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-      grid-auto-rows: minmax(280px, 1fr);
-      gap: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(620px, 1fr));
+      grid-auto-rows: minmax(420px, 1fr);
+      gap: 12px;
       padding: 10px;
       overflow: auto;
     }
@@ -165,11 +149,9 @@
       position: relative;
       display: flex;
       flex-direction: column;
-      min-width: 420px;
-      min-height: 280px;
       background: #000;
       border: 1px solid var(--line);
-      border-radius: 6px;
+      border-radius: 8px;
       overflow: hidden;
     }
 
@@ -178,19 +160,15 @@
       align-items: center;
       gap: 8px;
       min-height: 36px;
-      padding: 6px 10px;
+      padding: 6px 12px;
       background: #1f1f23;
       border-bottom: 1px solid var(--line);
-      z-index: 10;
     }
 
     .canal {
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 700;
       color: #fff;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
     .meta {
@@ -202,16 +180,6 @@
       flex: 1;
     }
 
-    .modo-economico {
-      padding: 2px 6px;
-      border-radius: 3px;
-      background: rgba(41, 182, 246, 0.2);
-      border: 1px solid var(--blue);
-      color: var(--blue);
-      font-size: 10px;
-      font-weight: 700;
-    }
-
     .selo {
       padding: 2px 6px;
       border-radius: 3px;
@@ -219,14 +187,63 @@
       color: #fff;
       font-size: 10px;
       font-weight: 800;
-      letter-spacing: 0.5px;
+    }
+
+    /* Subgrade 2x2 para as 4 contas dentro de cada canal */
+    .subgrade-contas {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      grid-auto-rows: 1fr;
+      gap: 4px;
+      background: #141417;
+      padding: 4px;
+    }
+
+    .celula-conta {
+      display: flex;
+      flex-direction: column;
+      background: #000;
+      border: 1px solid #2d2d35;
+      border-radius: 4px;
+      overflow: hidden;
+      min-height: 170px;
+    }
+
+    .celula-topo {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      background: #18181c;
+      border-bottom: 1px solid #2d2d35;
+      font-size: 11px;
+    }
+
+    .celula-usuario {
+      font-weight: 700;
+      color: #d8b4fe;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tag-mini {
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 10px;
+      font-weight: 700;
+      border: 1px solid var(--blue);
+      color: var(--blue);
+      background: rgba(41, 182, 246, 0.12);
+      white-space: nowrap;
     }
 
     .player {
       flex: 1;
       width: 100%;
       height: 100%;
-      min-height: 240px;
       border: 0;
       background: #000;
     }
@@ -243,7 +260,6 @@
       font-size: 14px;
     }
 
-    /* Modal de Token */
     dialog#modal-token {
       background: #18181b;
       color: #efeff1;
@@ -251,17 +267,17 @@
       border-radius: 8px;
       padding: 20px 24px;
       max-width: 540px;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.85);
     }
 
     dialog#modal-token::backdrop {
-      background: rgba(0, 0, 0, 0.7);
+      background: rgba(0, 0, 0, 0.75);
     }
 
     dialog#modal-token h3 {
       margin-top: 0;
       color: #fff;
-      font-size: 17px;
+      font-size: 16px;
     }
 
     dialog#modal-token ol {
@@ -280,34 +296,20 @@
       color: #fff;
       font-size: 13px;
       margin-top: 10px;
-      box-sizing: border-box;
-    }
-
-    dialog#modal-token input:focus {
-      outline: none;
-      border-color: var(--purple);
     }
   </style>
 </head>
 
 <body>
-  <div id="alerta-login">
-    ⚠️ <strong>VOCÊ NÃO ESTÁ CONECTADO NA TWITCH!</strong> Para receber os bônus no PokeIdle, faça login na conta vinculada ao jogo (<strong>sucodesaco_</strong>).
-    <button class="btn-token" id="btn-alerta-token">🔑 Conectar com Token (Recomendado)</button>
-    <button class="btn-alerta" id="btn-alerta-login">Entrar Normal</button>
-  </div>
-
   <header id="topo">
-    <button id="login">Entrar na Twitch</button>
-    <button class="btn-secundario" id="btn-abrir-token">🔑 Conectar Token</button>
-    <div id="sessao-info">
-      <span class="dot"></span>
-      <span id="sessao-texto">Verificando...</span>
+    <div id="barra-contas"></div>
+
+    <div id="controles-direita">
+      <button class="btn-secundario" id="btn-modo-eco">
+        📺 Modo: Vídeo 160p + Chat
+      </button>
+      <span id="status">Iniciando…</span>
     </div>
-    <div class="pill-ram">
-      ⚡ Low-RAM: 160p + Mudo
-    </div>
-    <span id="status">Iniciando…</span>
   </header>
 
   <main id="grade">
@@ -315,15 +317,11 @@
   </main>
 
   <dialog id="modal-token">
-    <h3>🔑 Conectar com o Token do seu Navegador</h3>
-    <p style="font-size:13px; color:#adadb8; margin-bottom:12px;">
-      Como no seu navegador o PokeIdle <strong>já reconhece o bônus</strong>, podemos importar a mesma sessão diretamente para cá sem precisar redigitar senha:
-    </p>
+    <h3 id="modal-titulo">🔑 Conectar Conta com Token</h3>
     <ol>
-      <li>No seu navegador (Chrome/Opera GX/Edge) onde a Twitch já está aberta:</li>
-      <li>Aperte <strong>F12</strong> no teclado e clique na aba <strong>Application</strong> (ou <strong>Aplicativo / Armazenamento</strong>)</li>
-      <li>Na coluna esquerda, expanda <strong>Cookies</strong> → <strong>https://www.twitch.tv</strong></li>
-      <li>Procure o cookie com o nome <strong>auth-token</strong>, dê dois cliques na coluna <em>Value</em> e copie o código</li>
+      <li>No navegador onde a conta da Twitch estiver logada, aperte <strong>F12</strong> → aba <strong>Application (Aplicativo)</strong></li>
+      <li>Expanda <strong>Cookies</strong> → <strong>https://www.twitch.tv</strong></li>
+      <li>Copie o valor do cookie <strong>auth-token</strong> e cole abaixo:</li>
     </ol>
     <input type="text" id="input-token" placeholder="Cole o código do auth-token aqui..." />
     <div style="display:flex; gap:10px; margin-top:16px; justify-content: flex-end;">

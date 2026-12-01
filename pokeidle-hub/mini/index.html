@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>PokeIdle Mini — Debian Ultra-Leve</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: #110b10; color: #ece3e8; font: 12px/1.35 system-ui, -apple-system, sans-serif; overflow: hidden; }
+    .app { display: flex; flex-direction: column; height: 100vh; }
+    .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; padding: 6px 10px; background: #191018; border-bottom: 1px solid #352331; }
+    .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    button { background: #261824; color: #ece3e8; border: 1px solid #442c3f; border-radius: 5px; padding: 4px 8px; cursor: pointer; font-size: 11px; }
+    button:hover { border-color: #9e6890; }
+    button.on { background: #5a2b4d; border-color: #df82c2; color: #fff; }
+    button.danger { border-color: #6b2935; color: #ffb3bf; }
+    .tag { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #211520; border: 1px solid #3b2637; color: #cfbcc8; }
+    .body { flex: 1; display: flex; flex-direction: column; padding: 8px 10px; gap: 8px; overflow: hidden; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .card { background: #181017; border: 1px solid #33212f; border-radius: 6px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; }
+    .card.active { border-color: #d479b6; }
+    .card.off { opacity: 0.72; }
+    .muted { color: #a792a0; font-size: 11px; }
+    .lan-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #16141d; border: 1px solid #323754; border-radius: 6px; padding: 6px 9px; font-size: 11px; }
+    .game-wrap { flex: 1; min-height: 180px; border: 1px solid #352331; border-radius: 6px; background: #0c080b; display: none; position: relative; }
+    .game-wrap.show { display: block; }
+    .idle-note { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; border: 1px dashed #352331; border-radius: 6px; color: #9c8895; padding: 14px; }
+    label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #cbb9c5; cursor: pointer; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="bar">
+    <div class="row">
+      <span class="tag">🐧 <b>Mini-PC Leve</b></span>
+      <span id="m-metrics" class="tag">RAM: -- · CPU: --%</span>
+    </div>
+    <div class="row">
+      <label class="chk" title="Carrega /hunt nas contas (~1MB extra cada); deixe desligado no Mini-PC para economizar RAM/CPU">
+        <input type="checkbox" id="chk-hunt" /> /hunt
+      </label>
+      <button id="btn-ultra" class="on">🍃 CPU Leve (~4 FPS)</button>
+      <button id="btn-hide-all">🙈 Ocultar Todas</button>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="lan-box">
+      <div>
+        <b>🛰️ Controle LAN:</b>
+        <span id="lan-info" class="muted">carregando...</span>
+      </div>
+      <div class="row">
+        <button id="btn-copy-lan">📋 Copiar IP + Token</button>
+      </div>
+    </div>
+
+    <div id="cards" class="grid"></div>
+
+    <div id="idle-note" class="idle-note">
+      <div>
+        <b>Todas as contas estão sem renderização de vídeo (máxima economia de CPU/RAM).</b><br />
+        <span class="muted">Use <b>👁️ Ver</b> em uma conta só para fazer login ou andar até o mapa; depois clique <b>🙈 Ocultar</b> ou controle direto do PC Principal na aba <b>🛰️ Mini-PC</b>.</span>
+      </div>
+    </div>
+    <div id="game-pane" class="game-wrap"></div>
+  </div>
+</div>
+<script src="mini.js"></script>
+</body>
+</html>

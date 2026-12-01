@@ -1,0 +1,44 @@
+const { contextBridge, ipcRenderer, clipboard } = require('electron');
+
+contextBridge.exposeInMainWorld('pokeidleHub', {
+  setPerfMode: (opts) => ipcRenderer.invoke('hub:set-perf-mode', opts),
+  getAccountsState: () => ipcRenderer.invoke('hub:get-accounts-state'),
+  switchAccount: (accountId) => ipcRenderer.invoke('hub:switch-account', accountId),
+  connectAccount: (accountId, opts) => ipcRenderer.invoke('hub:connect-account', accountId, opts),
+  disconnectAccount: (accountId) => ipcRenderer.invoke('hub:disconnect-account', accountId),
+  onAccountsState: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:accounts-state', fn);
+    return () => ipcRenderer.removeListener('hub:accounts-state', fn);
+  },
+  setAutoReload: (enabled) => ipcRenderer.invoke('hub:set-auto-reload', enabled),
+  setHuntExt: (enabled) => ipcRenderer.invoke('hub:set-hunt-ext', enabled),
+  fetchTracker: (nick) => ipcRenderer.invoke('hub:fetch-tracker', nick),
+  openTrackerWeb: (nick) => ipcRenderer.send('hub:open-tracker-web', nick),
+  setGameBounds: (bounds) => ipcRenderer.send('hub:set-game-bounds', bounds),
+  sendGameCommand: (cmd, args, accountId) => ipcRenderer.send('hub:game-command', cmd, args, accountId),
+  onGameEvent: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:game-event', fn);
+    return () => ipcRenderer.removeListener('hub:game-event', fn);
+  },
+  onGameLoaded: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:game-loaded', fn);
+    return () => ipcRenderer.removeListener('hub:game-loaded', fn);
+  },
+  clearCache: (accountId) => ipcRenderer.invoke('hub:clear-cache', accountId),
+  reloadGame: (accountId) => ipcRenderer.invoke('hub:reload-game', accountId),
+  getMetrics: () => ipcRenderer.invoke('hub:get-metrics'),
+  getAppInfo: () => ipcRenderer.invoke('hub:get-app-info'),
+  setLanServer: (opts) => ipcRenderer.invoke('hub:set-lan-server', opts),
+  lanCall: (opts) => ipcRenderer.invoke('hub:lan-call', opts),
+  lanTransfer: (opts) => ipcRenderer.invoke('hub:lan-transfer', opts),
+  loadConfig: () => ipcRenderer.invoke('hub:load-config'),
+  saveConfig: (cfg) => ipcRenderer.invoke('hub:save-config', cfg),
+  loadPokedex: () => ipcRenderer.invoke('hub:load-pokedex'),
+  openGameDevTools: () => ipcRenderer.invoke('hub:open-devtools'),
+  notifyDeal: (payload) => ipcRenderer.send('hub:notify-deal', payload),
+  copyText: (txt) => clipboard.writeText(String(txt || '')),
+  readText: () => clipboard.readText(),
+});

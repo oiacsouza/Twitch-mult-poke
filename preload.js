@@ -3,12 +3,13 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('twitchMod', {
   getConfig: () => ipcRenderer.invoke('config'),
   getLives: () => ipcRenderer.invoke('live'),
-  checarLogin: () => ipcRenderer.invoke('checar-login'),
-  salvarAuthToken: (token) => ipcRenderer.invoke('salvar-auth-token', token),
-  login: () => ipcRenderer.send('login'),
+  checarContas: () => ipcRenderer.invoke('checar-contas'),
+  salvarAuthToken: (slotId, token) => ipcRenderer.invoke('salvar-auth-token', slotId, token),
+  deslogarConta: (slotId) => ipcRenderer.invoke('deslogar-conta', slotId),
+  login: (slotId) => ipcRenderer.send('login', slotId),
   abrirExterno: (url) => ipcRenderer.send('abrir-externo', url),
-  aoAtualizarLogin: (callback) => {
-    ipcRenderer.on('twitch-login-atualizado', (_evento, dados) => {
+  aoAtualizarContas: (callback) => {
+    ipcRenderer.on('twitch-contas-atualizadas', (_evento, dados) => {
       callback(dados);
     });
   }

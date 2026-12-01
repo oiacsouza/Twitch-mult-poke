@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+  >
+  <title>PokeIdle Hub — Conta Principal</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="tb-group">
+      <span class="brand">⚡ PokeIdle Hub</span>
+      <span class="pill" id="pill-status"><span class="dot wait" id="ws-dot"></span><span id="ws-txt">Carregando...</span></span>
+      <span class="pill" id="pill-player">Faça login no jogo</span>
+    </div>
+
+    <div class="tb-group">
+      <button id="btn-mode-normal" class="active" title="Renderização nativa a 60 FPS">🖥️ 60 FPS Normal</button>
+      <button id="btn-mode-headless" title="Esconde o vídeo e economiza GPU mantendo conta e Radar 100% online">🙈 Sem Vídeo</button>
+      <button id="btn-eco-jogo" title="Alterna o Modo Economia visual dentro do PokeIdle">🎮 Eco Jogo</button>
+      <button id="btn-mute" title="Mutar / Desmutar áudio do jogo">🔊 Som</button>
+    </div>
+
+    <div class="tb-group">
+      <span class="pill" id="pill-metrics">RAM: -- MB</span>
+      <button id="btn-clear-cache" title="Limpar cache HTTP manualmente (não desloga)">🧹 Cache</button>
+      <button id="btn-reload" title="Recarregar aba ativa">🔄</button>
+      <button id="btn-toggle-sidebar" class="primary">🛠️ Ferramentas</button>
+    </div>
+  </header>
+
+  <div class="accountbar" id="accountbar">
+    <div class="acc-tabs" id="account-tabs"></div>
+    <div class="tb-group">
+      <button id="btn-ultra-light" title="Modo CPU Leve (~10 FPS visuais + sem sombras/animações) para Mini-PC e múltiplas contas">🍃 CPU Leve</button>
+      <button id="btn-all-headless" title="Coloca todas as contas conectadas em Sem Vídeo instantaneamente">🙈 Todas Sem Vídeo</button>
+    </div>
+  </div>
+
+  <main class="main-wrap">
+    <section class="game-pane" id="game-pane">
+      <div class="muted" id="loading-hint">Carregando PokeIdle em 60 FPS Normal...</div>
+      <!-- Exibido automaticamente quando "Sem Vídeo" oculta a WebContentsView -->
+      <div class="headless-panel" id="headless-panel" style="display:none;">
+        <div class="headless-head">
+          <h2 id="hl-title">🙈 Modo Sem Vídeo Ativo</h2>
+          <span class="pill" id="hl-ws-status">WebSocket ativo</span>
+        </div>
+        <div class="muted" id="hl-trainer-line">Aguardando dados do treinador...</div>
+        <div>
+          <div class="xp-bar-wrap"><div class="xp-bar-fill" id="hl-xp-fill"></div></div>
+          <div class="row between muted" style="margin-top:4px;">
+            <span id="hl-xp-txt">XP: --</span>
+            <span id="hl-eta-txt">ETA próx. nível: --</span>
+          </div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-mini"><b id="hl-xp-h">--</b><span>XP / hora</span></div>
+          <div class="stat-mini"><b id="hl-gold-h">--</b><span>Ouro / hora</span></div>
+          <div class="stat-mini"><b id="hl-meta-left">--</b><span>Faltam p/ meta</span></div>
+          <div class="stat-mini"><b id="hl-shinies">0</b><span>✨ Shinies</span></div>
+          <div class="stat-mini"><b id="hl-bosses">0</b><span>💀 Bosses</span></div>
+          <div class="stat-mini"><b id="hl-tokens">0</b><span>🥉 Tokens</span></div>
+        </div>
+        <div class="muted" id="hl-last-deal">Radar de Mercado: aguardando alertas.</div>
+        <div class="muted" id="hl-pvp-decay">Decaimento PvP: aguardando dados.</div>
+        <div id="hl-accounts-overview" class="hl-accounts-grid"></div>
+        <div class="row" style="justify-content:center; margin-top:4px;">
+          <button id="btn-restore-video" class="primary lg">🖥️ Voltar ao Vídeo (Esta Conta)</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="sidebar" id="sidebar">
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="radar">🔍 Radar</button>
+        <button class="tab-btn" data-tab="farm">📈 Farm</button>
+        <button class="tab-btn" data-tab="calc">⚔️ Calc &amp; A×B</button>
+        <button class="tab-btn" data-tab="rotina">📋 PvP &amp; Tracker</button>
+        <button class="tab-btn" data-tab="minipc">🛰️ Mini-PC</button>
+      </nav>
+
+      <div class="tab-body">
+        <!-- ABA 1: RADAR MERCADO -->
+        <div class="tab-pane active" id="tab-radar">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Radar Automático do Mercado</span>
+              <button id="btn-scan-now" class="primary sm">Escanear Agora</button>
+            </div>
+            <div class="row between">
+              <label class="chk"><input type="checkbox" id="chk-radar-auto"> Ativar scan periódico</label>
+              <label class="row">
+                <span class="muted">Intervalo:</span>
+                <select id="sel-radar-interval">
+                  <option value="15000">15s</option>
+                  <option value="25000" selected>25s</option>
+                  <option value="45000">45s</option>
+                  <option value="60000">60s</option>
+                </select>
+              </label>
+            </div>
+            <div class="row between" style="margin-top:6px">
+              <label class="chk"><input type="checkbox" id="chk-notify" checked> Alerta Windows</label>
+              <label class="chk"><input type="checkbox" id="chk-sound" checked> Som</label>
+              <label class="chk"><input type="checkbox" id="chk-pause-modal" checked> Pausar no Mercado</label>
+            </div>
+            <div class="status-line" id="radar-status">Pronto. Também analisa tudo que você abrir no Mercado do jogo.</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Regras &amp; Watchlists</span>
+              <div class="row">
+                <button class="sm" id="btn-add-presets" title="Adiciona seus presets de Top 500 e Conta 2">✨ Presets</button>
+                <button id="btn-toggle-form" class="sm">+ Nova Regra</button>
+              </div>
+            </div>
+
+            <div id="new-rule-box" style="display:none; border-top:1px solid var(--border); padding-top:8px; margin-bottom:8px;">
+              <div class="form-grid">
+                <label class="field full"><span>Nome da regra</span><input id="r-nome" type="text" placeholder="Ex: Omastar Shiny barato"></label>
+                <label class="field full"><span>Espécies (vírgula; vazio = qualquer)</span><input id="r-especies" type="text" placeholder="omastar, omanyte, golduck, slowking"></label>
+                <label class="field"><span>Busca no servidor</span><input id="r-busca" type="text" placeholder="Ex: omanyte (opcional)"></label>
+                <label class="field"><span>Moeda</span>
+                  <select id="r-moeda">
+                    <option value="orb">Só Gemas (💎)</option>
+                    <option value="gold">Só Ouro (🪙)</option>
+                    <option value="todas">Todas</option>
+                  </select>
+                </label>
+                <label class="field"><span>Preço máx 💎 Gemas (0=livre)</span><input id="r-max-orb" type="number" min="0" value="250"></label>
+                <label class="field"><span>Preço máx 🪙 Ouro (0=livre)</span><input id="r-max-gold" type="number" min="0" value="0"></label>
+                <label class="field"><span>Potência mín (1..5)</span><input id="r-pot" type="number" min="1" max="5" value="1"></label>
+                <label class="field"><span>Qualidade mín (0..1.8)</span><input id="r-qual" type="number" min="0" max="1.8" step="0.05" value="0"></label>
+                <label class="field"><span>Nota mín (0..10)</span><input id="r-nota" type="number" min="0" max="10" step="0.1" value="0"></label>
+                <label class="field"><span>PvP Nv 1500 mín (0=livre)</span><input id="r-pwr1500" type="number" min="0" step="500" value="0"></label>
+                <label class="field"><span>Nível máx (0=livre)</span><input id="r-nvmax" type="number" min="0" value="0"></label>
+                <label class="field"><span>Alcance PvP mín</span>
+                  <select id="r-alc">
+                    <option value="1">Qualquer (1+)</option>
+                    <option value="2">Ranged (2🏹+)</option>
+                    <option value="3">Longo (3🏹+)</option>
+                  </select>
+                </label>
+                <label class="chk"><input id="r-shiny" type="checkbox"> Só ✨ Shiny</label>
+                <label class="chk"><input id="r-mega" type="checkbox"> Só 🧬 Mega</label>
+                <label class="chk"><input id="r-passiva" type="checkbox"> Só c/ Passiva</label>
+              </div>
+              <div class="row" style="margin-top:8px; justify-content:flex-end;">
+                <button id="btn-cancel-rule" class="sm">Cancelar</button>
+                <button id="btn-save-rule" class="primary sm">Salvar Regra</button>
+              </div>
+            </div>
+
+            <div class="rule-list" id="rule-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div class="row">
+                <button id="btn-view-matches" class="sm active">🎯 Alertas (<span id="cnt-matches">0</span>)</button>
+                <button id="btn-view-all" class="sm">📦 Vitrine (<span id="cnt-all">0</span>)</button>
+              </div>
+              <button id="btn-clear-feed" class="sm">Limpar</button>
+            </div>
+            <div class="feed-list" id="feed-list"></div>
+          </div>
+        </div>
+
+        <!-- ABA 2: FARM & DROPS AO VIVO -->
+        <div class="tab-pane" id="tab-farm">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Resumo das 4 Contas Conectadas</span>
+              <span class="muted" id="farm-total-rate">-- Ouro/h</span>
+            </div>
+            <div class="feed-list" id="farm-accounts-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title" id="farm-acc-title">Progresso &amp; XP/hora da Sessão</span>
+              <button id="btn-reset-farm" class="sm">Zerar Sessão</button>
+            </div>
+            <div class="xp-bar-wrap"><div class="xp-bar-fill" id="farm-xp-fill"></div></div>
+            <div class="row between muted" style="margin-top:4px;">
+              <span id="farm-xp-txt">XP: aguardando login</span>
+              <span id="farm-elapsed">0m</span>
+            </div>
+            <div class="stat-box">
+              <div class="stat-mini"><b id="f-xp-h">--</b><span>XP / hora</span></div>
+              <div class="stat-mini"><b id="f-gold-h">--</b><span>Ouro / hora</span></div>
+              <div class="stat-mini"><b id="f-eta-lv">--</b><span>ETA Próx. Nível</span></div>
+              <div class="stat-mini"><b id="f-shinies">0</b><span>✨ Shinies</span></div>
+              <div class="stat-mini"><b id="f-bosses">0</b><span>💀 Bosses</span></div>
+              <div class="stat-mini"><b id="f-tokens">0</b><span>🥉 Tokens</span></div>
+            </div>
+            <div class="row between" style="margin-top:8px;">
+              <label class="row">
+                <span class="muted">Meta Nível:</span>
+                <input id="inp-target-lv" type="number" min="1" value="3100" style="width:74px;">
+              </label>
+              <span class="muted" id="f-meta-status">Faltam -- níveis</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Alertas &amp; Recursos do Hub</span>
+            </div>
+            <div class="row between">
+              <label class="chk"><input type="checkbox" id="chk-alerta-shiny" checked> ✨ Shiny capturado</label>
+              <label class="chk"><input type="checkbox" id="chk-alerta-token" checked> 🥉 Drops raros</label>
+              <label class="chk"><input type="checkbox" id="chk-alerta-boss"> 💀 Boss derrotado</label>
+            </div>
+            <div class="row between" style="margin-top:6px; border-top:1px solid var(--border); padding-top:6px;">
+              <label class="chk" title="Recarrega automaticamente quando sair versão nova do PokeIdle"><input type="checkbox" id="chk-auto-reload" checked> 🔄 Auto-recarregar atualização</label>
+              <label class="chk" title="Ativa a extensão /hunt for PokeIdle v1.0.26 em cima do seu Pokémon"><input type="checkbox" id="chk-hunt-ext" checked> 🗺️ Extensão /hunt</label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Histórico da Sessão</span>
+              <button id="btn-clear-events" class="sm">Limpar</button>
+            </div>
+            <div class="feed-list" id="farm-events-list">
+              <div class="muted">Capturas shiny, Bronze Boss Tokens e derrotas de boss aparecerão aqui em tempo real.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ABA 3: ANALISADOR, CALCULADORA & COMPARADOR A x B -->
+        <div class="tab-pane" id="tab-calc">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Análise Rápida p/ Seu Time (0 Tokens)</span>
+              <button id="btn-paste-ficha" class="primary sm" title="Lê a ficha copiada pelo 'Copiar p/ ChatGPT' dentro do jogo">📋 Colar do Clipboard</button>
+            </div>
+            <textarea id="txt-paste-ficha" rows="3" style="width:100%; resize:vertical;" placeholder="Cole aqui uma ficha do PokeIdle (Ctrl+V) ou clique 'Colar do Clipboard'..."></textarea>
+            <div class="row" style="margin-top:6px;">
+              <label class="row" style="flex:1;">
+                <span class="muted">Preço:</span>
+                <input id="c-preco" type="number" min="0" value="0" placeholder="0" style="width:82px;">
+                <select id="c-moeda">
+                  <option value="orb">💎 Gemas</option>
+                  <option value="gold">🪙 Ouro</option>
+                </select>
+              </label>
+              <button id="btn-copy-ai" class="sm" title="Copia resumo compacto (~130 tokens) com seu time + regras exatas do PokeIdle para mandar à IA">🤖 Copiar Prompt Enxuto</button>
+            </div>
+            <div id="local-verdict-box" class="verdict-box" style="margin-top:7px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Simulador PvP &amp; Outland</span>
+              <div class="row">
+                <button id="btn-pin-a" class="sm" title="Fixar simulação atual no slot A">📌 Fixar A</button>
+                <button id="btn-pin-b" class="sm" title="Fixar simulação atual no slot B">📌 Fixar B</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="field full">
+                <span>Buscar Espécie (ex: Omastar, Blastoise, Rhyperior)</span>
+                <input id="c-busca" type="text" list="dex-datalist" placeholder="Digite o nome...">
+                <datalist id="dex-datalist"></datalist>
+              </label>
+              <label class="field"><span>Nível</span><input id="c-lv" type="number" min="1" value="1500"></label>
+              <label class="field"><span>Potência (1–5)</span><input id="c-pot" type="number" min="1" max="5" value="1"></label>
+              <label class="field"><span>Qualidade (0.8–1.8)</span><input id="c-qual" type="number" min="0.8" max="1.8" step="0.01" value="1.35"></label>
+              <label class="field"><span>Shiny?</span>
+                <select id="c-shiny"><option value="0">Não</option><option value="1">✨ Sim (×3)</option></select>
+              </label>
+              <label class="field"><span>IV HP</span><input id="c-iv-hp" type="number" min="1" max="32" value="20"></label>
+              <label class="field"><span>IV ATK</span><input id="c-iv-atk" type="number" min="1" max="32" value="20"></label>
+              <label class="field"><span>IV DEF</span><input id="c-iv-def" type="number" min="1" max="32" value="20"></label>
+              <label class="field"><span>IV SP.ATK</span><input id="c-iv-spa" type="number" min="1" max="32" value="20"></label>
+              <label class="field"><span>IV SP.DEF</span><input id="c-iv-spd2" type="number" min="1" max="32" value="20"></label>
+              <label class="field"><span>IV SPD</span><input id="c-iv-vel" type="number" min="1" max="32" value="20"></label>
+            </div>
+            <div id="calc-result" style="margin-top:8px;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Comparador A × B (Atual vs Mercado)</span>
+              <button id="btn-swap-ab" class="sm">⇄ Inverter</button>
+            </div>
+            <div id="cmp-ab-box" class="muted">Fixe um Pokémon em A (ex: seu time atual) e outro em B (ou clique 📌A / 📌B nos cards do Radar).</div>
+          </div>
+        </div>
+
+        <!-- ABA 4: PVP, TRACKER & NOTAS -->
+        <div class="tab-pane" id="tab-rotina">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Tracker PvP Oficial</span>
+              <div class="row">
+                <button id="btn-tracker-web" class="sm" title="Abrir página oficial no navegador">🌐 Site</button>
+                <button id="btn-tracker-fetch" class="primary sm">Atualizar</button>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:6px;">
+              <input id="inp-tracker-nick" type="text" value="sucodesaco" placeholder="Nick no Tracker" style="flex:1;">
+            </div>
+            <div id="tracker-box" class="muted">Carregando dados de sucodesaco...</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Decaimento PvP</span>
+              <button id="btn-pvp-played" class="sm">Marcar manual</button>
+            </div>
+            <div id="pvp-live-box" class="muted" style="margin-bottom:6px;">Posição/Tier serão lidos automaticamente ao abrir o jogo ou o Tracker.</div>
+            <p class="muted" id="pvp-decay-info">Sem registro ainda — aguarde o servidor enviar ou marque manualmente.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Bloco de Notas (Salvo automático)</span>
+            </div>
+            <textarea id="txt-notes" rows="5" style="width:100%; resize:vertical;" placeholder="Anote metas, preços vistos, combinações de time, etc..."></textarea>
+          </div>
+        </div>
+
+        <!-- ABA 5: MINI-PC DEBIAN (CONTROLE LAN SEM RUSTDESK) -->
+        <div class="tab-pane" id="tab-minipc">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Conexão LAN com Mini-PC Debian</span>
+              <span id="mini-conn-badge" class="pill-mini">Desconectado</span>
+            </div>
+            <div class="form-grid">
+              <label class="field full">
+                <span>IP:Porta do Mini-PC (ex: 192.168.1.50:4789)</span>
+                <input id="inp-mini-endpoint" type="text" placeholder="192.168.1.50:4789">
+              </label>
+              <label class="field full">
+                <span>Token do Mini-PC (mostrado no app/terminal do Debian)</span>
+                <input id="inp-mini-token" type="password" placeholder="Cole o token exibido no PokeIdle Mini">
+              </label>
+            </div>
+            <div class="row between" style="margin-top:8px;">
+              <span id="mini-sys-metrics" class="muted">RAM/CPU do Mini-PC: --</span>
+              <div class="row">
+                <button id="btn-mini-disconnect" class="sm" style="display:none;">Pausar</button>
+                <button id="btn-mini-connect" class="primary sm">Conectar Mini-PC</button>
+              </div>
+            </div>
+            <div class="muted" id="mini-conn-msg" style="margin-top:5px;">Rode <code>start-mini.sh</code> ou <code>start-mini-headless.sh</code> no Debian e informe IP + Token acima.</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Transferência Rápida (1 Clique, Sem RustDesk)</span>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button id="btn-mini-preset-day" class="sm primary">🖥️ Dia (C1 Aqui · C2–C4 lá)</button>
+              <button id="btn-mini-preset-sleep" class="sm">🌙 Dormir (Enviar C1–C4 lá)</button>
+              <button id="btn-mini-hide-all" class="sm">🙈 Ocultar Vídeo lá</button>
+            </div>
+            <div id="mini-accounts-list" class="rule-list" style="margin-top:8px;">
+              <div class="muted">Conecte ao Mini-PC acima para gerenciar as 4 contas pela rede local.</div>
+            </div>
+          </div>
+
+          <div class="card" id="mini-peek-box" style="display:none;">
+            <div class="card-head">
+              <span class="card-title" id="mini-peek-title">👁️ Print ao Vivo do Mini-PC</span>
+              <div class="row">
+                <button id="btn-mini-peek-refresh" class="sm primary">🔄 Atualizar</button>
+                <button id="btn-mini-peek-close" class="sm">✕</button>
+              </div>
+            </div>
+            <div class="muted" style="margin-bottom:5px;">Clique direto na imagem para enviar clique ao Mini-PC sem abrir o RustDesk.</div>
+            <img id="mini-peek-img" alt="Print remoto do Mini-PC" style="width:100%; border:1px solid #442c3f; border-radius:6px; cursor:crosshair; background:#0d090c;" />
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="../shared/evaluator.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

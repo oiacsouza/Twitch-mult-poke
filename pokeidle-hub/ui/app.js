@@ -1,0 +1,1692 @@
+(() => {
+  'use strict';
+
+  const ev = window.PokeIdleEvaluator;
+  const hub = window.pokeidleHub;
+
+  let pokedex = {};
+  let dexByName = new Map();
+  let config = {
+    regras: JSON.parse(JSON.stringify(ev.PRESETS_PADRAO)),
+    intervaloMs: 25000,
+    notify: true,
+    sound: true,
+    pauseOnModal: true,
+    alertaShiny: true,
+    alertaToken: true,
+    alertaBoss: false,
+    autoReloadOnUpdate: true,
+    huntExtEnabled: true,
+    trackerNick: 'sucodesaco',
+    targetLevel: 3100,
+    lastPvpPlayedAt: 0,
+    notes: '',
+  };
+
+  let editingRuleId = null;
+  let feedMatches = [];
+  let feedAll = [];
+  let seenDealKeys = new Set();
+  let feedView = 'matches';
+  let radarTimer = null;
+  let ruleCursor = 0;
+
+  let currentVideoMode = 'normal';
+  let currentMuted = false;
+
+  function createEmptyAccountState() {
+    return {
+      player: {
+        nick: '',
+        level: 0,
+        gold: 0,
+        orbs: 0,
+        diamonds: 0,
+        xp: 0,
+        xpNivel: 0,
+        xpProximo: 0,
+      },
+      pvpLive: { tierId: null, pontos: null, posicao: null, decaiEm: null, corteFinal: null },
+      wsReady: false,
+      loaded: false,
+      ecoActive: false,
+      decayNotifiedFor: 0,
+      farmSession: {
+        anchored: false,
+        startAt: 0,
+        startXp: 0,
+        startGold: 0,
+        startLevel: 0,
+        shinies: 0,
+        bosses: 0,
+        tokens: 0,
+        events: [],
+      },
+    };
+  }
+
+  let activeAccountId = 'c1';
+  let accountsMeta = { activeAccountId: 'c1', ultraLightEnabled: true, accounts: [] };
+  const accountStates = {
+    c1: createEmptyAccountState(),
+    c2: createEmptyAccountState(),
+    c3: createEmptyAccountState(),
+    c4: createEmptyAccountState(),
+  };
+
+  function getAccState(accId = activeAccountId) {
+    if (!accountStates[accId]) accountStates[accId] = createEmptyAccountState();
+    return accountStates[accId];
+  }
+
+  function getAccMeta(accId = activeAccountId) {
+    return (accountsMeta.accounts || []).find((a) => a.id === accId) || null;
+  }
+
+  let slotA = null;
+  let slotB = null;
+  let currentCalcSummary = null;
+  let currentCalcAnalysis = null;
+  let currentCalcRefino = null;
+  let teamProfile = { ...ev.PERFIL_TIME_PADRAO };
+
+  const $ = (s) => document.querySelector(s);
+
+  function fmtNum(n) {
+    return Number(n || 0).toLocaleString('pt-BR');
+  }
+
+  function fmtCompact(n) {
+    const v = Number(n || 0);
+    if (Math.abs(v) >= 1e9) return (v / 1e9).toFixed(2) + ' bi';
+    if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(2) + ' mi';
+    if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + ' k';
+    return fmtNum(Math.round(v));
+  }
+
+  function fmtDuracao(ms) {
+    const seg = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(seg / 3600);
+    const m = Math.floor((seg % 3600) / 60);
+    if (h >= 1) return `${h}h ${m}m`;
+    if (m >= 1) return `${m}m`;
+    return `${seg}s`;
+  }
+
+  function escHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[c]));
+  }
+
+  function playBeep() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(1174, ctx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.12, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.26);
+    } catch {}
+  }
+
+  async function saveConfig() {
+    await hub.saveConfig(config);
+  }
+
+  function sendToGame(cmd, args = {}, accountId = activeAccountId) {
+    hub.sendGameCommand(cmd, args, accountId);
+  }
+
+  function syncGameBounds() {
+    const pane = $('#game-pane');
+    if (!pane) return;
+    const r = pane.getBoundingClientRect();
+    hub.setGameBounds({
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width: Math.max(100, Math.round(r.width)),
+      height: Math.max(100, Math.round(r.height)),
+    });
+  }
+
+  function setPerfButtons(videoMode, muted, connected = true) {
+    currentVideoMode = videoMode === 'headless' ? 'headless' : 'normal';
+    currentMuted = !!muted;
+    $('#btn-mode-normal').classList.toggle('active', currentVideoMode === 'normal');
+    $('#btn-mode-headless').classList.toggle('active', currentVideoMode === 'headless');
+    $('#btn-mute').textContent = currentMuted ? '🔇 Mudo' : '🔊 Som';
+    $('#btn-mute').classList.toggle('active', currentMuted);
+    const hl = $('#headless-panel');
+    const hint = $('#loading-hint');
+    const mostrarPainel = currentVideoMode === 'headless' || !connected;
+    if (hl) hl.style.display = mostrarPainel ? 'flex' : 'none';
+    if (hint) hint.style.display = mostrarPainel ? 'none' : 'block';
+    const btnRestore = $('#btn-restore-video');
+    if (btnRestore) {
+      btnRestore.textContent = connected
+        ? '🖥️ Voltar ao Vídeo (Esta Conta)'
+        : `▶ Conectar ${activeAccountId.toUpperCase()} Aqui`;
+    }
+  }
+
+  function applyAccountsState(state) {
+    if (!state || typeof state !== 'object') return;
+    if (state.activeAccountId) activeAccountId = state.activeAccountId;
+    accountsMeta = {
+      activeAccountId,
+      ultraLightEnabled: state.ultraLightEnabled ?? state.ultraLight ?? accountsMeta.ultraLightEnabled,
+      accounts: Array.isArray(state.accounts) ? state.accounts : accountsMeta.accounts,
+    };
+
+    // Mantém config sincronizado com o backend sem sobrescrever ao salvar regras
+    config.ultraLightEnabled = !!accountsMeta.ultraLightEnabled;
+    if (accountsMeta.accounts.length) {
+      config.enabledAccounts = accountsMeta.accounts.filter((a) => a.connected).map((a) => a.id);
+      const modes = {};
+      for (const a of accountsMeta.accounts) modes[a.id] = a.videoMode;
+      config.accountVideoModes = modes;
+    }
+
+    const activeMeta = getAccMeta(activeAccountId);
+    const st = getAccState(activeAccountId);
+    if (activeMeta) {
+      setPerfButtons(activeMeta.videoMode, activeMeta.muted, activeMeta.connected);
+    }
+
+    const ultraBtn = $('#btn-ultra-light');
+    if (ultraBtn) ultraBtn.classList.toggle('active', !!accountsMeta.ultraLightEnabled);
+    $('#btn-eco-jogo').classList.toggle('active', !!st.ecoActive);
+
+    $('#ws-dot').className = 'dot ' + (st.wsReady ? 'online' : 'wait');
+    $('#ws-txt').textContent = !activeMeta?.connected
+      ? 'Desconectada'
+      : (st.wsReady ? 'Online' : (st.loaded ? 'Reconectando' : 'Carregando...'));
+    const hlWs = $('#hl-ws-status');
+    if (hlWs) {
+      hlWs.textContent = !activeMeta?.connected
+        ? '⚪ Desconectada aqui'
+        : (st.wsReady ? '🟢 WebSocket Online' : '🟡 Reconectando...');
+    }
+
+    const hlTitle = $('#hl-title');
+    if (hlTitle && activeMeta) {
+      hlTitle.textContent = activeMeta.connected
+        ? `Modo Sem Vídeo — ${activeMeta.id.toUpperCase()} (${st.player.nick || activeMeta.label})`
+        : `${activeMeta.id.toUpperCase()} (${activeMeta.label}) Desconectada Aqui`;
+    }
+
+    renderAccountBar();
+    updatePlayerBar();
+    renderFarmPanel();
+    updateDecayBanner();
+    renderMiniPcPanel();
+  }
+
+  function calcAccRates(st) {
+    const p = st.player;
+    const sess = st.farmSession;
+    const dentro = Math.max(0, Number(p.xp || 0) - Number(p.xpNivel || 0));
+    const faixa = Math.max(1, Number(p.xpProximo || 1) - Number(p.xpNivel || 0));
+    const pct = p.xpProximo > p.xpNivel ? Math.min(100, (dentro / faixa) * 100) : 0;
+    const elapsedMs = sess.anchored ? Math.max(1, Date.now() - sess.startAt) : 0;
+    const xpGanho = sess.anchored ? Math.max(0, Number(p.xp || 0) - sess.startXp) : 0;
+    const goldDelta = sess.anchored ? (Number(p.gold || 0) - sess.startGold) : 0;
+
+    let xpH = null;
+    let goldH = null;
+    let xpHStr = '--';
+    let goldHStr = '--';
+    let etaStr = '--';
+    if (sess.anchored && elapsedMs >= 15000) {
+      const horas = elapsedMs / 3600000;
+      xpH = xpGanho / horas;
+      goldH = goldDelta / horas;
+      xpHStr = fmtCompact(xpH);
+      goldHStr = (goldH >= 0 ? '+' : '') + fmtCompact(goldH);
+      const faltaXp = Math.max(0, Number(p.xpProximo || 0) - Number(p.xp || 0));
+      if (xpH > 0 && faltaXp > 0) etaStr = fmtDuracao((faltaXp / xpH) * 3600000);
+      else if (faltaXp === 0 && p.nick) etaStr = 'Pronto';
+    }
+    return { dentro, faixa, pct, elapsedMs, xpH, goldH, xpHStr, goldHStr, etaStr };
+  }
+
+  function renderAccountBar() {
+    const host = $('#account-tabs');
+    if (!host) return;
+    const list = accountsMeta.accounts || [];
+    if (!list.length) return;
+    host.innerHTML = '';
+
+    for (const acc of list) {
+      const st = getAccState(acc.id);
+      const code = acc.id.toUpperCase();
+      const nickOrRole = st.player.nick ? st.player.nick : acc.label;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+
+      if (!acc.connected) {
+        btn.className = 'acc-pill offline';
+        btn.title = `Conectar ${code} (${acc.label}) nesta janela`;
+        btn.innerHTML = `<span>+ ${code} · ${escHtml(acc.label)}</span>`;
+        btn.onclick = async () => {
+          const r = await hub.connectAccount(acc.id, { videoMode: 'normal', makeActive: true });
+          applyAccountsState(r);
+          syncGameBounds();
+        };
+      } else {
+        const modeIcon = acc.videoMode === 'headless' ? '🙈' : '🖥️';
+        const wsIcon = st.wsReady ? '🟢' : '🟡';
+        btn.className = 'acc-pill connected' + (acc.id === activeAccountId ? ' active' : '');
+        btn.title = `${code}: ${nickOrRole} · Nv ${fmtNum(st.player.level)} (${acc.role}) — clique para ver`;
+        const closeHtml = acc.id !== 'c1' ? `<span class="acc-close" title="Desconectar ${code}">✕</span>` : '';
+        btn.innerHTML = `<span>${wsIcon} <b>${code}</b> ${escHtml(nickOrRole)}</span><span class="acc-badge">${modeIcon}</span>${closeHtml}`;
+        btn.onclick = async () => {
+          const r = await hub.switchAccount(acc.id);
+          applyAccountsState(r);
+          syncGameBounds();
+        };
+        const closeEl = btn.querySelector('.acc-close');
+        if (closeEl) {
+          closeEl.onclick = async (e) => {
+            e.stopPropagation();
+            const r = await hub.disconnectAccount(acc.id);
+            applyAccountsState(r);
+            syncGameBounds();
+          };
+        }
+      }
+      host.appendChild(btn);
+    }
+  }
+
+  function renderAccountsOverview() {
+    const hlHost = $('#hl-accounts-overview');
+    const farmHost = $('#farm-accounts-list');
+    const totalEl = $('#farm-total-rate');
+    const list = accountsMeta.accounts || [];
+    if (!list.length) return;
+
+    let totalGoldH = 0;
+    let connectedCount = 0;
+
+    if (hlHost) hlHost.innerHTML = '';
+    if (farmHost) farmHost.innerHTML = '';
+
+    for (const acc of list) {
+      const st = getAccState(acc.id);
+      const rates = calcAccRates(st);
+      const code = acc.id.toUpperCase();
+      if (acc.connected) {
+        connectedCount++;
+        if (rates.goldH !== null) totalGoldH += rates.goldH;
+      }
+
+      if (hlHost) {
+        const card = document.createElement('div');
+        card.className = 'acc-mini-card' + (acc.id === activeAccountId ? ' active' : '') + (!acc.connected ? ' offline' : '');
+        const statusStr = !acc.connected
+          ? 'Desconectada'
+          : (acc.videoMode === 'headless' ? '🙈 Sem Vídeo' : '🖥️ Ao Vivo');
+        card.innerHTML = `
+          <div class="row between">
+            <b>${code} · ${escHtml(st.player.nick || acc.label)}</b>
+            <span class="muted">${statusStr}</span>
+          </div>
+          <div class="muted" style="margin-top:3px;">
+            ${acc.connected
+              ? `Nv ${fmtNum(st.player.level)} · 🪙/h: <b>${rates.goldHStr}</b> · ✨${st.farmSession.shinies} 🥉${st.farmSession.tokens}`
+              : `${escHtml(acc.role)} · Clique para conectar`}
+          </div>
+        `;
+        card.onclick = async () => {
+          const r = acc.connected
+            ? await hub.switchAccount(acc.id)
+            : await hub.connectAccount(acc.id, { videoMode: 'headless', makeActive: true });
+          applyAccountsState(r);
+          syncGameBounds();
+        };
+        hlHost.appendChild(card);
+      }
+
+      if (farmHost) {
+        const row = document.createElement('div');
+        row.className = 'rule-item' + (!acc.connected ? ' off' : '');
+        const actionBtn = !acc.connected
+          ? `<button class="sm primary acc-act" data-act="connect">Conectar (Sem Vídeo)</button>`
+          : `<button class="sm acc-act" data-act="focus">Ver</button><button class="sm acc-act" data-act="toggle-video">${acc.videoMode === 'headless' ? '🖥️ Vídeo' : '🙈 Ocultar'}</button>`;
+        row.innerHTML = `
+          <div class="row between">
+            <span><b>${code}</b> · ${escHtml(st.player.nick || acc.label)} <span class="muted">(${escHtml(acc.role)})</span></span>
+            <div class="row">${actionBtn}</div>
+          </div>
+          <div class="muted" style="margin-top:3px;">
+            ${acc.connected
+              ? `${st.wsReady ? '🟢' : '🟡'} Nv <b>${fmtNum(st.player.level)}</b> · XP/h: <b>${rates.xpHStr}</b> · 🪙/h: <b>${rates.goldHStr}</b> · ✨${st.farmSession.shinies} · 🥉${st.farmSession.tokens}`
+              : 'Desconectada (sessão salva preservada)'}
+          </div>
+        `;
+        row.querySelectorAll('.acc-act').forEach((btn) => {
+          btn.onclick = async () => {
+            const act = btn.dataset.act;
+            let r = null;
+            if (act === 'connect') r = await hub.connectAccount(acc.id, { videoMode: 'headless', makeActive: false });
+            else if (act === 'focus') r = await hub.switchAccount(acc.id);
+            else if (act === 'toggle-video') {
+              const nextMode = acc.videoMode === 'headless' ? 'normal' : 'headless';
+              r = await hub.setPerfMode({ accountId: acc.id, videoMode: nextMode, muted: nextMode === 'headless' });
+            }
+            if (r) { applyAccountsState(r); syncGameBounds(); }
+          };
+        });
+        farmHost.appendChild(row);
+      }
+    }
+
+    if (totalEl) {
+      const sign = totalGoldH >= 0 ? '+' : '';
+      totalEl.textContent = `${connectedCount}/4 on · 🪙/h soma: ${sign}${fmtCompact(totalGoldH)}`;
+    }
+  }
+
+  // ── Telemetria do Treinador & Farm XP/h ───────────────────────────────────
+  function resetFarmSession(accId = activeAccountId) {
+    const st = getAccState(accId);
+    st.farmSession = {
+      anchored: !!st.player.nick && Number.isFinite(st.player.xp),
+      startAt: Date.now(),
+      startXp: Number(st.player.xp) || 0,
+      startGold: Number(st.player.gold) || 0,
+      startLevel: Number(st.player.level) || 0,
+      shinies: 0,
+      bosses: 0,
+      tokens: 0,
+      events: [],
+    };
+    renderFarmPanel();
+  }
+
+  function addFarmEvent(kind, text, accId = activeAccountId) {
+    const st = getAccState(accId);
+    const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    st.farmSession.events.unshift({ kind, text, hora });
+    if (st.farmSession.events.length > 50) st.farmSession.events.pop();
+    renderFarmPanel();
+  }
+
+  function handlePlayerUpdate(accountId, payload, isWelcome) {
+    if (!payload || typeof payload !== 'object') return;
+    const accId = accountId || activeAccountId;
+    const st = getAccState(accId);
+    const oldNick = st.player.nick;
+    for (const k of ['nick', 'level', 'gold', 'diamonds', 'orbs', 'xp', 'xpNivel', 'xpProximo']) {
+      if (payload[k] !== undefined && payload[k] !== null) st.player[k] = payload[k];
+    }
+    if (payload.pvp && typeof payload.pvp === 'object') {
+      st.pvpLive = { ...st.pvpLive, ...payload.pvp };
+    }
+
+    if (st.player.nick && (!st.farmSession.anchored || (isWelcome && oldNick && oldNick !== st.player.nick))) {
+      st.farmSession.anchored = true;
+      st.farmSession.startAt = Date.now();
+      st.farmSession.startXp = Number(st.player.xp) || 0;
+      st.farmSession.startGold = Number(st.player.gold) || 0;
+      st.farmSession.startLevel = Number(st.player.level) || 0;
+    }
+
+    if (accId === activeAccountId) updatePlayerBar();
+    if (isWelcome || !oldNick) renderAccountBar();
+    renderFarmPanel();
+    if (accId === 'c1') updateDecayBanner();
+  }
+
+  function handleBattleEvents(accountId, evs) {
+    if (!Array.isArray(evs)) return;
+    const accId = accountId || activeAccountId;
+    const st = getAccState(accId);
+    const tag = accId.toUpperCase();
+    const who = st.player.nick ? `${tag} · ${st.player.nick}` : tag;
+
+    for (const e of evs) {
+      const tipo = e.tipo || e.ev;
+      if (tipo === 'capturado' && e.pokemon) {
+        if (e.pokemon.shiny) {
+          st.farmSession.shinies++;
+          const msg = `✨ Shiny capturado: ${e.pokemon.nome} Nv ${fmtNum(e.pokemon.level)} (Q ${Number(e.pokemon.quality || 1).toFixed(2)})`;
+          addFarmEvent('shiny', msg, accId);
+          if (config.alertaShiny) {
+            hub.notifyDeal({ title: `[${who}] ✨ Shiny Capturado!`, body: msg, accountId: accId });
+            if (config.sound) playBeep();
+          }
+        }
+      } else if (tipo === 'bossMorto') {
+        st.farmSession.bosses++;
+        const dropsTxt = Array.isArray(e.drops) && e.drops.length
+          ? e.drops.map((d) => `${d.nome || 'Item #' + d.itemId}×${d.qtd || 1}`).join(', ')
+          : 'sem drop';
+        const msg = `💀 Boss ${e.nome || ''}: ${dropsTxt}`;
+        addFarmEvent('boss', msg, accId);
+        if (config.alertaBoss) {
+          hub.notifyDeal({ title: `[${who}] 💀 Boss ${e.nome || ''} derrotado!`, body: dropsTxt, accountId: accId });
+        }
+      } else if (tipo === 'morte' && Array.isArray(e.drops)) {
+        for (const d of e.drops) {
+          const isToken = Number(d.itemId) === 70000 || /token|fragmento|osso|shiny/i.test(String(d.nome || ''));
+          if (isToken) {
+            st.farmSession.tokens += Number(d.qtd || 1);
+            const msg = `🥉 Drop raro: ${d.nome || 'Token'} ×${d.qtd || 1}`;
+            addFarmEvent('token', msg, accId);
+            if (config.alertaToken) {
+              hub.notifyDeal({ title: `[${who}] 🥉 Drop Raro no Farm!`, body: msg, accountId: accId });
+            }
+          }
+        }
+      } else if (tipo === 'levelup' && e.quem === 'treinador') {
+        addFarmEvent('info', `🆙 Treinador subiu para o Nível ${fmtNum(e.level)}!`, accId);
+      }
+    }
+    renderFarmPanel();
+  }
+
+  function updatePlayerBar() {
+    const st = getAccState(activeAccountId);
+    const p = st.player;
+    const code = activeAccountId.toUpperCase();
+    if (!p.nick) {
+      $('#pill-player').textContent = `[${code}] Faça login no jogo`;
+      return;
+    }
+    $('#pill-player').textContent = `[${code}] ${p.nick} · Nv ${fmtNum(p.level)} · 🪙 ${fmtCompact(p.gold)} · 💎 ${fmtNum(p.orbs)}`;
+  }
+
+  function renderFarmPanel() {
+    const st = getAccState(activeAccountId);
+    const p = st.player;
+    const sess = st.farmSession;
+    const meta = getAccMeta(activeAccountId);
+    const code = activeAccountId.toUpperCase();
+    const { dentro, faixa, pct, elapsedMs, xpHStr, goldHStr, etaStr } = calcAccRates(st);
+
+    const accTitle = $('#farm-acc-title');
+    if (accTitle) accTitle.textContent = `Farm Sessão — ${code} (${p.nick || meta?.label || 'Conta'})`;
+
+    $('#farm-xp-fill').style.width = `${pct.toFixed(1)}%`;
+    $('#hl-xp-fill').style.width = `${pct.toFixed(1)}%`;
+
+    const xpTxt = p.nick
+      ? `${fmtCompact(dentro)} / ${fmtCompact(faixa)} XP (${pct.toFixed(1)}%)`
+      : 'Aguardando login';
+    $('#farm-xp-txt').textContent = xpTxt;
+    $('#hl-xp-txt').textContent = xpTxt;
+
+    $('#farm-elapsed').textContent = sess.anchored ? fmtDuracao(elapsedMs) : '0m';
+
+    $('#f-xp-h').textContent = xpHStr;
+    $('#hl-xp-h').textContent = xpHStr;
+    $('#f-gold-h').textContent = goldHStr;
+    $('#hl-gold-h').textContent = goldHStr;
+    $('#f-eta-lv').textContent = etaStr;
+    $('#hl-eta-txt').textContent = `ETA próx. nível: ${etaStr}`;
+
+    $('#f-shinies').textContent = String(sess.shinies);
+    $('#hl-shinies').textContent = String(sess.shinies);
+    $('#f-bosses').textContent = String(sess.bosses);
+    $('#hl-bosses').textContent = String(sess.bosses);
+    $('#f-tokens').textContent = String(sess.tokens);
+    $('#hl-tokens').textContent = String(sess.tokens);
+
+    const target = Math.max(1, Number(config.targetLevel) || 3100);
+    const faltaLv = p.level > 0 ? Math.max(0, target - Number(p.level)) : null;
+    $('#f-meta-status').textContent = faltaLv === null
+      ? 'Faltam -- níveis'
+      : faltaLv === 0
+        ? `🎉 Meta Nv ${fmtNum(target)} alcançada!`
+        : `Faltam ${fmtNum(faltaLv)} níveis p/ Nv ${fmtNum(target)}`;
+    $('#hl-meta-left').textContent = faltaLv === null ? '--' : (faltaLv === 0 ? 'Meta OK!' : `${fmtNum(faltaLv)} Nv`);
+    $('#hl-trainer-line').textContent = p.nick
+      ? `[${code}] ${p.nick} · Nv ${fmtNum(p.level)} · 🪙 ${fmtCompact(p.gold)} · 💎 ${fmtNum(p.orbs)}`
+      : `Faça login na conta ${code} em Vídeo Normal e depois alterne para Sem Vídeo.`;
+
+    const evHost = $('#farm-events-list');
+    if (!sess.events.length) {
+      evHost.innerHTML = `<div class="muted">Capturas shiny, Bronze Boss Tokens e derrotas de boss (${code}) aparecerão aqui.</div>`;
+    } else {
+      evHost.innerHTML = '';
+      for (const item of sess.events.slice(0, 25)) {
+        const div = document.createElement('div');
+        div.className = `event-row ${item.kind === 'shiny' ? 'shiny' : item.kind === 'boss' ? 'boss' : ''}`;
+        div.innerHTML = `<span>${escHtml(item.text)}</span><span class="muted">${escHtml(item.hora)}</span>`;
+        evHost.appendChild(div);
+      }
+    }
+
+    renderAccountsOverview();
+  }
+
+  // ── Radar de Mercado ──────────────────────────────────────────────────────
+  function processMarketPacket(accountId, m) {
+    const accId = accountId || 'c1';
+    const ownNick = getAccState(accId).player.nick || getAccState('c1').player.nick;
+    const pokes = ev.filtrarLinhasMercadoAbertas(m, ownNick);
+    if (!pokes.length) return;
+
+    const batch = [];
+    for (const a of pokes) {
+      const { resumo, matched } = ev.avaliarAnuncio(a, config.regras, pokedex);
+      resumo.sourceAccountId = accId;
+      batch.push({ resumo, matched, em: Date.now() });
+
+      if (matched.length > 0) {
+        const key = `${resumo.anuncioId || resumo.nome}:${resumo.preco}:${resumo.moeda}`;
+        if (!seenDealKeys.has(key)) {
+          seenDealKeys.add(key);
+          feedMatches.unshift({ resumo, matched, em: Date.now() });
+          if (feedMatches.length > 100) feedMatches.pop();
+
+          const precoStr = resumo.moeda === 'orb' ? `${fmtNum(resumo.preco)} gemas` : `${fmtNum(resumo.preco)} ouro`;
+          const titulo = `🎯 Oferta: ${resumo.shiny ? '✨ ' : ''}${resumo.nome} (${precoStr})`;
+          const corpo = `P${resumo.potencia} · Q ${resumo.quality.toFixed(2)} · Nv ${fmtNum(resumo.level)} · PvP 1500: ${fmtNum(resumo.pwr1500)} (${resumo.alc}🏹)`;
+          $('#hl-last-deal').textContent = `Último alerta: ${titulo} — ${corpo}`;
+          if (config.notify) {
+            hub.notifyDeal({
+              title: titulo,
+              body: corpo,
+              accountId: accId,
+              deal: { anuncioId: resumo.anuncioId, nome: resumo.nome, speciesId: resumo.speciesId },
+            });
+          }
+          if (config.sound) playBeep();
+        }
+      }
+    }
+
+    feedAll = batch.slice(0, 40);
+    renderFeed();
+  }
+
+  function runNextScan() {
+    const ativas = config.regras.filter((r) => r.ativa !== false);
+    if (!ativas.length) {
+      $('#radar-status').textContent = 'Nenhuma regra ativa para escanear.';
+      return;
+    }
+    const regra = ativas[ruleCursor % ativas.length];
+    ruleCursor++;
+
+    const targetAcc = getAccState('c1').wsReady ? 'c1' : activeAccountId;
+    sendToGame('scan-market', {
+      busca: regra.buscaServidor || '',
+      moeda: regra.moeda || 'orb',
+      ordem: regra.ordemServidor || 'baratos',
+      soShiny: !!regra.apenasShiny,
+      soMega: !!regra.apenasMega,
+      soP5: Number(regra.potMin) === 5,
+      semOutland: !!regra.semOutland,
+      nivelMax: regra.nvMax || '',
+      potenciaMin: regra.potMin > 1 ? regra.potMin : '',
+      pausarSeAberto: config.pauseOnModal,
+    }, targetAcc);
+  }
+
+  function restartRadarTimer() {
+    if (radarTimer) clearInterval(radarTimer);
+    radarTimer = null;
+    if ($('#chk-radar-auto').checked) {
+      const ms = Math.max(10000, Number($('#sel-radar-interval').value) || 25000);
+      config.intervaloMs = ms;
+      radarTimer = setInterval(runNextScan, ms);
+      runNextScan();
+      $('#radar-status').textContent = `Radar ativo: consultando Mercado a cada ${Math.round(ms / 1000)}s.`;
+    } else {
+      $('#radar-status').textContent = 'Radar em pausa (analisa passivamente tudo que você abrir no Mercado).';
+    }
+  }
+
+  function openRuleForm(rule = null) {
+    editingRuleId = rule ? rule.id : null;
+    $('#r-nome').value = rule?.nome || '';
+    $('#r-especies').value = rule?.especies || '';
+    $('#r-busca').value = rule?.buscaServidor || '';
+    $('#r-moeda').value = rule?.moeda || 'orb';
+    $('#r-max-orb').value = String(rule?.precoMaxOrb ?? 250);
+    $('#r-max-gold').value = String(rule?.precoMaxGold ?? 0);
+    $('#r-pot').value = String(rule?.potMin ?? 1);
+    $('#r-qual').value = String(rule?.qualMin ?? 0);
+    $('#r-nota').value = String(rule?.notaMin ?? 0);
+    $('#r-pwr1500').value = String(rule?.pwr1500Min ?? 0);
+    $('#r-nvmax').value = String(rule?.nvMax ?? 0);
+    $('#r-alc').value = String(rule?.alcMin ?? 1);
+    $('#r-shiny').checked = !!rule?.apenasShiny;
+    $('#r-mega').checked = !!rule?.apenasMega;
+    $('#r-passiva').checked = !!rule?.apenasComPassiva;
+    $('#new-rule-box').style.display = 'block';
+  }
+
+  function renderRules() {
+    const host = $('#rule-list');
+    host.innerHTML = '';
+    if (!config.regras.length) {
+      host.innerHTML = '<div class="muted">Sem regras. Clique "+ Nova Regra" ou "✨ Presets".</div>';
+      return;
+    }
+    for (const r of config.regras) {
+      const el = document.createElement('div');
+      el.className = 'rule-item' + (r.ativa === false ? ' off' : '');
+      const moedaLabel = r.moeda === 'orb'
+        ? `💎 <= ${r.precoMaxOrb || '∞'}`
+        : r.moeda === 'gold'
+          ? `🪙 <= ${fmtNum(r.precoMaxGold) || '∞'}`
+          : '💎/🪙';
+      const extras = [
+        r.apenasShiny ? '✨ Shiny' : '',
+        r.apenasMega ? '🧬 Mega' : '',
+        r.potMin > 1 ? `P${r.potMin}+` : '',
+        r.qualMin > 0 ? `Q>=${r.qualMin}` : '',
+        r.notaMin > 0 ? `N>=${r.notaMin}` : '',
+        r.pwr1500Min > 0 ? `PvP1500>=${fmtCompact(r.pwr1500Min)}` : '',
+        r.alcMin >= 2 ? `${r.alcMin}🏹+` : '',
+        r.nvMax > 0 ? `Nv<=${r.nvMax}` : '',
+        r.apenasComPassiva ? 'c/ Passiva' : '',
+      ].filter(Boolean).join(' · ');
+
+      el.innerHTML = `
+        <div class="row between">
+          <b>${escHtml(r.nome)}</b>
+          <div class="row">
+            <button class="sm edit-rule" title="Editar regra">✎</button>
+            <button class="sm toggle-rule">${r.ativa === false ? 'Ligar' : 'Pausar'}</button>
+            <button class="sm danger del-rule">✕</button>
+          </div>
+        </div>
+        <div class="muted" style="margin-top:3px;">${escHtml(moedaLabel)}${extras ? ' · ' + escHtml(extras) : ''}</div>
+        <div class="muted">${r.especies ? 'Alvos: ' + escHtml(r.especies) : 'Qualquer espécie'}</div>
+      `;
+      el.querySelector('.edit-rule').onclick = () => openRuleForm(r);
+      el.querySelector('.toggle-rule').onclick = () => {
+        r.ativa = r.ativa === false;
+        saveConfig();
+        renderRules();
+      };
+      el.querySelector('.del-rule').onclick = () => {
+        config.regras = config.regras.filter((x) => x.id !== r.id);
+        saveConfig();
+        renderRules();
+      };
+      host.appendChild(el);
+    }
+  }
+
+  async function openDealInMarket(r) {
+    if (!r) return;
+    const targetAcc = r.sourceAccountId || 'c1';
+    if (targetAcc !== activeAccountId) {
+      const sw = await hub.switchAccount(targetAcc);
+      applyAccountsState(sw);
+    }
+    if (currentVideoMode === 'headless') {
+      await setVideoMode('normal', targetAcc);
+    }
+    hub.copyText(r.nome);
+    sendToGame('open-market-deal', {
+      anuncioId: r.anuncioId,
+      nome: r.nome,
+      speciesId: r.speciesId,
+    }, targetAcc);
+  }
+
+  function renderFeed() {
+    $('#cnt-matches').textContent = String(feedMatches.length);
+    $('#cnt-all').textContent = String(feedAll.length);
+    $('#btn-view-matches').classList.toggle('active', feedView === 'matches');
+    $('#btn-view-all').classList.toggle('active', feedView === 'all');
+
+    const lista = feedView === 'matches' ? feedMatches : feedAll;
+    const host = $('#feed-list');
+    host.innerHTML = '';
+
+    if (!lista.length) {
+      host.innerHTML = `<div class="muted">${feedView === 'matches' ? 'Nenhum alerta ainda. Abra o Mercado no jogo ou ative o Radar.' : 'Abra ou escaneie o Mercado para ver os anúncios analisados.'}</div>`;
+      return;
+    }
+
+    for (const item of lista) {
+      const r = item.resumo;
+      const analise = ev.analisarParaTime(r, teamProfile, pokedex);
+      const el = document.createElement('div');
+      el.className = 'deal-card clickable' + (item.matched?.length ? ' match' : '');
+      el.title = 'Clique para abrir este Pokémon no Mercado do jogo';
+      const precoCls = r.moeda === 'orb' ? 'price-orb' : 'price-gold';
+      const precoTxt = r.moeda === 'orb' ? `💎 ${fmtNum(r.preco)}` : `🪙 ${fmtCompact(r.preco)}`;
+      const alcBadge = r.alc >= 2 ? `<span class="badge rng">${r.alc}🏹</span>` : `<span class="badge">1🗡️</span>`;
+      const pasBadge = r.pas ? `<span class="badge pas">${escHtml(r.pas)}</span>` : '';
+      const cbBadge = r.custoBeneficioTxt ? `<span class="badge cb">${escHtml(r.custoBeneficioTxt)}</span>` : '';
+      const gradeBadge = `<span class="grade-badge grade-${escHtml(analise.notaEncaixe)}" title="${escHtml(analise.veredito)}">Time ${escHtml(analise.notaEncaixe)}</span>`;
+
+      el.innerHTML = `
+        <div class="row between">
+          <div>
+            ${r.shiny ? '<span class="badge shiny">✨ SHINY</span>' : ''}
+            <span class="badge ${r.potencia === 5 ? 'p5' : r.potencia === 4 ? 'p4' : ''}">P${r.potencia}</span>
+            <b>${escHtml(r.nome)}</b> <span class="muted">Nv ${fmtNum(r.level)}</span>
+          </div>
+          <span class="${precoCls}">${precoTxt}</span>
+        </div>
+        <div class="row">
+          ${gradeBadge}
+          ${alcBadge}
+          ${pasBadge}
+          ${cbBadge}
+          <span class="badge">Q ${r.quality.toFixed(3)}</span>
+          ${r.nota != null ? `<span class="badge">N ${r.nota.toFixed(2)}</span>` : ''}
+          <span class="muted">IV ${r.ivSum} (ATK ${r.ivs.atk} · SpA ${r.ivs.spAtk} · SPD ${r.ivs.speed})</span>
+        </div>
+        <div class="row between muted">
+          <span>PvP: <b>${fmtNum(r.pwrAtual)}</b> (Nv 1500: <b>${fmtNum(r.pwr1500)}</b>)</span>
+          <div class="row">
+            <button class="sm primary btn-open-market" title="Abrir este anúncio no Mercado">🛒 Abrir</button>
+            <button class="sm btn-ai" title="Copiar prompt enxuto (~130 tokens) com seu time + regras">🤖 IA</button>
+            <button class="sm btn-a" title="Fixar no Slot A do Comparador">A</button>
+            <button class="sm btn-b" title="Fixar no Slot B do Comparador">B</button>
+            <button class="sm btn-calc">Calc</button>
+          </div>
+        </div>
+        ${item.matched?.length ? `<div class="muted" style="color:#8affbd">Regra: ${item.matched.map((m) => escHtml(m.nome)).join(', ')}</div>` : ''}
+      `;
+      el.onclick = (clickEv) => {
+        if (clickEv.target.closest('button')) return;
+        openDealInMarket(r);
+      };
+      el.querySelector('.btn-open-market').onclick = (clickEv) => {
+        clickEv.stopPropagation();
+        openDealInMarket(r);
+      };
+      el.querySelector('.btn-ai').onclick = (clickEv) => {
+        clickEv.stopPropagation();
+        hub.copyText(ev.gerarPromptEnxuto(r, analise, teamProfile, pokedex));
+        const btn = clickEv.currentTarget;
+        btn.textContent = '✓';
+        setTimeout(() => { btn.textContent = '🤖 IA'; }, 1200);
+      };
+      el.querySelector('.btn-a').onclick = (clickEv) => {
+        clickEv.stopPropagation();
+        slotA = r;
+        renderComparison();
+        switchTab('calc');
+      };
+      el.querySelector('.btn-b').onclick = (clickEv) => {
+        clickEv.stopPropagation();
+        slotB = r;
+        renderComparison();
+        switchTab('calc');
+      };
+      el.querySelector('.btn-calc').onclick = (clickEv) => {
+        clickEv.stopPropagation();
+        loadInCalc(r);
+        switchTab('calc');
+      };
+      host.appendChild(el);
+    }
+  }
+
+  // ── Calculadora PvP / Outland & Comparador A x B ──────────────────────────
+  function loadInCalc(r) {
+    currentCalcRefino = r.refino || null;
+    $('#c-busca').value = r.nome;
+    $('#c-lv').value = r.level;
+    $('#c-pot').value = r.potencia;
+    $('#c-qual').value = Number(r.quality || 1).toFixed(3);
+    $('#c-shiny').value = r.shiny ? '1' : '0';
+    $('#c-iv-hp').value = r.ivs.hp;
+    $('#c-iv-atk').value = r.ivs.atk;
+    $('#c-iv-def').value = r.ivs.def;
+    $('#c-iv-spa').value = r.ivs.spAtk;
+    $('#c-iv-spd2').value = r.ivs.spDef;
+    $('#c-iv-vel').value = r.ivs.speed;
+    if (r.preco != null) $('#c-preco').value = String(r.preco || 0);
+    if (r.moeda === 'orb' || r.moeda === 'gold') $('#c-moeda').value = r.moeda;
+    updateCalc();
+  }
+
+  function alcTag(alc) {
+    return Number(alc) >= 2 ? `${alc}🏹` : '1🗡️';
+  }
+
+  function renderLocalVerdict(resumo, analise) {
+    const box = $('#local-verdict-box');
+    if (!box) return;
+    if (!resumo || !analise) {
+      box.innerHTML = '<div class="muted">Selecione ou cole um Pokémon acima para análise local imediata (0 tokens).</div>';
+      return;
+    }
+    const evoInfo = analise.espFinal && analise.espFinal.id !== analise.espAtual?.id
+      ? `${escHtml(analise.espAtual.name)} (${alcTag(analise.espAtual.alc)}) → <b>${escHtml(analise.espFinal.name)}</b> (${alcTag(analise.espFinal.alc)}) Nv 1.500: <b>${fmtNum(analise.pwr1500Final)}</b>`
+      : `Nv 1.500: <b>${fmtNum(analise.pwr1500Final)}</b>`;
+    const megaInfo = analise.espMega
+      ? ` · Mega: <b>${escHtml(analise.espMega.name)}</b> (${alcTag(analise.espMega.alc)}, ${fmtNum(analise.pwr1500Mega)})`
+      : '';
+    const prosHtml = analise.pros.map((p) => `<div class="pos">✅ ${escHtml(p)}</div>`).join('');
+    const contrasHtml = analise.contras.map((c) => `<div class="neg">⚠️ ${escHtml(c)}</div>`).join('');
+    box.innerHTML = `
+      <div class="row between" style="margin-bottom:4px;">
+        <span><span class="grade-badge grade-${escHtml(analise.notaEncaixe)}">Nota ${escHtml(analise.notaEncaixe)}</span> <b>${escHtml(analise.veredito)}</b></span>
+      </div>
+      <div class="muted" style="margin-bottom:5px;">${evoInfo}${megaInfo} · C/ IV ideal: <b>${fmtNum(analise.pwr1500IdealIvs)}</b></div>
+      ${prosHtml}
+      ${contrasHtml}
+    `;
+  }
+
+  function updateCalc() {
+    const q = $('#c-busca').value.trim().toLowerCase();
+    const esp = dexByName.get(q) || Object.values(pokedex).find((e) => e.name.toLowerCase().includes(q));
+    const host = $('#calc-result');
+    if (!esp) {
+      currentCalcSummary = null;
+      currentCalcAnalysis = null;
+      host.innerHTML = '<div class="muted">Espécie não encontrada.</div>';
+      renderLocalVerdict(null, null);
+      return;
+    }
+
+    const preco = Math.max(0, Number($('#c-preco')?.value) || 0);
+    const moeda = $('#c-moeda')?.value || 'orb';
+    const pk = {
+      speciesId: esp.id,
+      level: Math.max(1, Number($('#c-lv').value) || 1500),
+      potencia: Math.max(1, Math.min(5, Number($('#c-pot').value) || 1)),
+      quality: Math.max(0.8, Math.min(1.8, Number($('#c-qual').value) || 1)),
+      shiny: $('#c-shiny').value === '1',
+      refino: currentCalcRefino,
+      ivs: {
+        hp: Number($('#c-iv-hp').value) || 1,
+        atk: Number($('#c-iv-atk').value) || 1,
+        def: Number($('#c-iv-def').value) || 1,
+        spAtk: Number($('#c-iv-spa').value) || 1,
+        spDef: Number($('#c-iv-spd2').value) || 1,
+        speed: Number($('#c-iv-vel').value) || 1,
+      },
+    };
+
+    currentCalcSummary = ev.resumoFicha({ preco, moeda, ficha: pk }, pokedex);
+    currentCalcAnalysis = ev.analisarParaTime(currentCalcSummary, teamProfile, pokedex);
+    renderLocalVerdict(currentCalcSummary, currentCalcAnalysis);
+    const pwr2000 = ev.calcularPoderPvp(pk, esp, 2000);
+
+    host.innerHTML = `
+      <div class="row" style="margin-bottom:6px">
+        <b>#${esp.id} ${escHtml(esp.name)}</b>
+        <span class="badge">${escHtml(esp.t1)}${esp.t2 ? '/' + escHtml(esp.t2) : ''}</span>
+        <span class="badge ${esp.alc >= 2 ? 'rng' : ''}">${esp.alc >= 2 ? esp.alc + '🏹' : '1🗡️'}</span>
+        ${esp.pasNome ? `<span class="badge pas">${escHtml(esp.pasNome)}</span>` : '<span class="muted">Sem passiva</span>'}
+      </div>
+      <div class="stat-box">
+        <div class="stat-mini"><b>${fmtNum(currentCalcSummary.pwrAtual)}</b><span>PvP Nv ${fmtNum(pk.level)}</span></div>
+        <div class="stat-mini"><b>${fmtNum(currentCalcSummary.pwr1500)}</b><span>PvP Nv 1.500</span></div>
+        <div class="stat-mini"><b>${fmtNum(pwr2000)}</b><span>PvP Nv 2.000</span></div>
+        <div class="stat-mini"><b>${fmtNum(currentCalcSummary.atk1521)}</b><span>ATK Outland 1521</span></div>
+        <div class="stat-mini"><b>${currentCalcSummary.cdInvestidaSeg.toFixed(2)}s</b><span>CD Investida</span></div>
+        <div class="stat-mini"><b>${esp.bst}</b><span>BST Base</span></div>
+      </div>
+    `;
+  }
+
+  function applyPastedFicha(rawText) {
+    const parsed = ev.parseFichaTexto(rawText, pokedex);
+    if (!parsed) return false;
+    loadInCalc(parsed);
+    return true;
+  }
+
+  function fmtDiff(diff, pct, invertGood = false) {
+    if (diff === 0) return '<span class="muted">0</span>';
+    const good = invertGood ? diff < 0 : diff > 0;
+    const cls = good ? 'pos' : 'neg';
+    const sign = diff > 0 ? '+' : '';
+    const pctStr = pct !== null ? ` (${diff > 0 ? '+' : ''}${pct}%)` : '';
+    return `<span class="${cls}">${sign}${fmtNum(diff)}${pctStr}</span>`;
+  }
+
+  function renderComparison() {
+    const box = $('#cmp-ab-box');
+    if (!slotA && !slotB) {
+      box.innerHTML = '<div class="muted">Fixe um Pokémon em A (ex: seu time atual) e outro em B (ou clique A / B nos cards do Radar).</div>';
+      return;
+    }
+    const label = (s) => s ? `${s.shiny ? '✨ ' : ''}${escHtml(s.nome)} P${s.potencia} (Nv ${fmtNum(s.level)})` : '<i>Vazio</i>';
+    if (!slotA || !slotB) {
+      box.innerHTML = `
+        <div class="muted">Slot A: <b>${label(slotA)}</b></div>
+        <div class="muted" style="margin-top:4px;">Slot B: <b>${label(slotB)}</b></div>
+        <div class="muted" style="margin-top:6px;">Fixe o outro slot para ver a comparação lado a lado.</div>
+      `;
+      return;
+    }
+    const cmp = ev.compararFichas(slotA, slotB);
+    box.innerHTML = `
+      <div class="row between muted" style="margin-bottom:4px;">
+        <span><b>A:</b> ${label(slotA)}</span>
+        <span><b>B:</b> ${label(slotB)}</span>
+      </div>
+      <table class="cmp-table">
+        <thead><tr><th>Métrica</th><th style="text-align:right">A</th><th style="text-align:right">B</th><th style="text-align:right">Δ (B − A)</th></tr></thead>
+        <tbody>
+          <tr><td>PvP Atual</td><td class="num">${fmtNum(slotA.pwrAtual)}</td><td class="num">${fmtNum(slotB.pwrAtual)}</td><td class="num">${fmtDiff(cmp.pwrAtualDiff, cmp.pwrAtualPct)}</td></tr>
+          <tr><td>PvP Nv 1.500</td><td class="num">${fmtNum(slotA.pwr1500)}</td><td class="num">${fmtNum(slotB.pwr1500)}</td><td class="num">${fmtDiff(cmp.pwr1500Diff, cmp.pwr1500Pct)}</td></tr>
+          <tr><td>Outland ATK</td><td class="num">${fmtNum(slotA.atk1521)}</td><td class="num">${fmtNum(slotB.atk1521)}</td><td class="num">${fmtDiff(cmp.atk1521Diff, cmp.atk1521Pct)}</td></tr>
+          <tr><td>Alcance PvP</td><td class="num">${slotA.alc}🏹</td><td class="num">${slotB.alc}🏹</td><td class="num">${fmtDiff(cmp.alcDiff, null)}</td></tr>
+          <tr><td>IV Somado</td><td class="num">${slotA.ivSum}</td><td class="num">${slotB.ivSum}</td><td class="num">${fmtDiff(cmp.ivSumDiff, null)}</td></tr>
+          <tr><td>CD Investida</td><td class="num">${slotA.cdInvestidaSeg.toFixed(2)}s</td><td class="num">${slotB.cdInvestidaSeg.toFixed(2)}s</td><td class="num">${cmp.cdDiffSeg === 0 ? '<span class="muted">0s</span>' : `<span class="${cmp.cdDiffSeg < 0 ? 'pos' : 'neg'}">${cmp.cdDiffSeg > 0 ? '+' : ''}${cmp.cdDiffSeg}s</span>`}</td></tr>
+        </tbody>
+      </table>
+    `;
+  }
+
+  // ── PvP & Decaimento ──────────────────────────────────────────────────────
+  function updateDecayBanner() {
+    const stC1 = getAccState('c1');
+    const pvpLive = stC1.pvpLive;
+    const liveEl = $('#pvp-live-box');
+    if (pvpLive.tierId || pvpLive.posicao != null) {
+      liveEl.innerHTML = `Tier: <b>${escHtml(pvpLive.tierId || '--')}</b> · Pontos: <b>${fmtNum(pvpLive.pontos)}</b> · Posição: <b>#${fmtNum(pvpLive.posicao ?? pvpLive.posicaoFinal ?? 0)}</b>`;
+    }
+
+    if (pvpLive.decaiEm && Number.isFinite(Number(pvpLive.decaiEm))) {
+      const restMs = Number(pvpLive.decaiEm) - Date.now();
+      if (restMs > 0) {
+        const horas = restMs / 3600000;
+        const msg = `Decaimento automático do servidor em <b>${fmtDuracao(restMs)}</b>.`;
+        $('#pvp-decay-info').innerHTML = horas < 2
+          ? `<span style="color:#ffa94d">⚠️ ${msg} Jogue 1 Ranqueado para segurar os pontos!</span>`
+          : msg;
+        $('#hl-pvp-decay').textContent = `Decaimento PvP: ${fmtDuracao(restMs)} restantes`;
+        if (horas < 2 && stC1.decayNotifiedFor !== pvpLive.decaiEm) {
+          stC1.decayNotifiedFor = pvpLive.decaiEm;
+          hub.notifyDeal({ title: '⏳ PvP perto do decaimento!', body: `Faltam ${fmtDuracao(restMs)} para cair seus pontos.`, accountId: 'c1' });
+        }
+      } else {
+        $('#pvp-decay-info').innerHTML = '<b style="color:#ff5c6c">Decaimento ativo! Jogue 1 partida Ranqueada.</b>';
+        $('#hl-pvp-decay').textContent = 'Decaimento PvP: ATIVO (jogue 1 partida!)';
+      }
+      return;
+    }
+
+    if (!config.lastPvpPlayedAt) {
+      $('#pvp-decay-info').textContent = 'Sem registro ainda — abra o PvP no jogo ou marque manualmente.';
+      return;
+    }
+    const diffH = (Date.now() - config.lastPvpPlayedAt) / 3600000;
+    const restH = Math.max(0, 24 - diffH);
+    $('#pvp-decay-info').innerHTML = restH > 0
+      ? `Última partida marcada há <b>${diffH.toFixed(1)}h</b>. Faltam <b>${restH.toFixed(1)}h</b> para completar 24h.`
+      : `<b style="color:#ff5c6c">Atenção: já passaram ${diffH.toFixed(1)}h! Jogue 1 partida para evitar decaimento.</b>`;
+    $('#hl-pvp-decay').textContent = restH > 0
+      ? `Decaimento PvP (manual): faltam ${restH.toFixed(1)}h`
+      : 'Decaimento PvP (manual): prazo de 24h vencido!';
+  }
+
+  // ── Tracker PvP Oficial ───────────────────────────────────────────────────
+  function renderTracker(d) {
+    const box = $('#tracker-box');
+    if (!d || !d.jogador) {
+      box.innerHTML = '<div class="muted">Sem dados no Tracker para este nick.</div>';
+      return;
+    }
+    const j = d.jogador;
+    const r = d.rank || {};
+    const tot = d.totais || {};
+    const wrPct = ((Number(r.winrate) || 0) * 100).toFixed(1);
+    const seq = Number(r.sequencia || 0);
+    const seqTxt = seq > 0 ? `+${seq}V` : seq < 0 ? `${seq}D` : '0';
+
+    const pkRows = (d.pokemons || []).slice(0, 6).map((pk) => {
+      const wr = ((pk.winrate || 0) * 100).toFixed(1);
+      const fatia = ((pk.fatiaDano || 0) * 100).toFixed(0);
+      const sob = ((pk.sobrevivencia || 0) * 100).toFixed(0);
+      const sobCls = Number(sob) < 15 ? 'neg' : Number(sob) >= 40 ? 'pos' : '';
+      return `<tr>
+        <td><b>${escHtml(pk.nome)}</b></td>
+        <td class="num">${wr}%</td>
+        <td class="num">${fatia}%</td>
+        <td class="num">${Number(pk.abatesPorEntrada || 0).toFixed(2)}</td>
+        <td class="num"><span class="${sobCls}">${sob}%</span></td>
+      </tr>`;
+    }).join('');
+
+    const countersHtml = (d.counters || []).slice(0, 4).map((c) =>
+      `<span class="pill-mini" style="border-color:#9e3545">${escHtml(c.nome)}: <b class="neg">${((c.winrate || 0) * 100).toFixed(0)}%</b> (${c.partidas})</span>`
+    ).join(' ');
+
+    const vitimasHtml = (d.vitimas || []).slice(0, 4).map((v) =>
+      `<span class="pill-mini" style="border-color:#26734a">${escHtml(v.nome)}: <b class="pos">${((v.winrate || 0) * 100).toFixed(0)}%</b> (${v.partidas})</span>`
+    ).join(' ');
+
+    const partidasHtml = (d.partidas || []).slice(0, 6).map((p) => {
+      const cls = p.venci ? 'win' : 'loss';
+      const deltaStr = `${p.delta > 0 ? '+' : ''}${p.delta ?? 0}`;
+      const zeroDmg = (p.eu?.pks || []).filter((k) => Number(k.dano) === 0).map((k) => k.nome);
+      const zeroWarn = zeroDmg.length ? ` · <span class="neg">0 dano: ${escHtml(zeroDmg.join(', '))}</span>` : '';
+      const meuMvp = p.eu?.maior ? `${escHtml(p.eu.maior.pokemon)} (${fmtCompact(p.eu.maior.valor)})` : '--';
+      const rivalMvp = p.ele?.maior ? `${escHtml(p.ele.maior.pokemon)} (${fmtCompact(p.ele.maior.valor)})` : '--';
+      return `<div class="match-row ${cls}">
+        <div class="row between">
+          <span><b>${p.venci ? '✅ V' : '❌ D'} (${deltaStr})</b> vs ${escHtml(p.oponente?.nick || '?')} (${fmtNum(p.oponente?.pontos)})</span>
+          <span class="muted">${Math.round((p.duracaoMs || 0) / 1000)}s</span>
+        </div>
+        <div class="muted">MVP: ${meuMvp} · Rival: ${rivalMvp}${zeroWarn}</div>
+      </div>`;
+    }).join('');
+
+    box.innerHTML = `
+      <div class="row between">
+        <span><b>${escHtml(j.nick)}</b> Nv ${fmtNum(j.nivel)} · ${escHtml(r.rotulo || '--')}</span>
+        <span class="badge">${r.posicao ? '#' + fmtNum(r.posicao) : 'Sem pos.'}</span>
+      </div>
+      <div class="tracker-grid">
+        <div class="stat-mini"><b>${fmtNum(r.pontos)}</b><span>PR (Pico ${fmtNum(r.pico)})</span></div>
+        <div class="stat-mini"><b>${wrPct}%</b><span>${fmtNum(r.vitorias)}V / ${fmtNum(r.derrotas)}D</span></div>
+        <div class="stat-mini"><b>${seqTxt}</b><span>Dano méd ${fmtCompact(tot.danoMedio)}</span></div>
+      </div>
+      ${pkRows ? `<table class="cmp-table" style="margin-top:8px">
+        <thead><tr><th>Time Tracker</th><th style="text-align:right">WR</th><th style="text-align:right">Dano</th><th style="text-align:right">K/Ent</th><th style="text-align:right">Vivo</th></tr></thead>
+        <tbody>${pkRows}</tbody>
+      </table>` : ''}
+      ${countersHtml ? `<div style="margin-top:8px"><div class="muted" style="margin-bottom:3px"><b>Mais te counteram:</b></div><div class="row">${countersHtml}</div></div>` : ''}
+      ${vitimasHtml ? `<div style="margin-top:6px"><div class="muted" style="margin-bottom:3px"><b>Melhores alvos:</b></div><div class="row">${vitimasHtml}</div></div>` : ''}
+      ${partidasHtml ? `<div style="margin-top:8px"><div class="muted" style="margin-bottom:4px"><b>Últimas partidas:</b></div><div class="feed-list">${partidasHtml}</div></div>` : ''}
+    `;
+
+    const pvpC1 = getAccState('c1').pvpLive;
+    if (r.posicao != null && !pvpC1.posicao) {
+      pvpC1.posicao = r.posicao;
+      pvpC1.pontos = pvpC1.pontos ?? r.pontos;
+      pvpC1.tierId = pvpC1.tierId ?? r.tierId;
+      updateDecayBanner();
+    }
+
+    // Sincroniza perfil do time PvP real do Tracker p/ analisador local e prompt enxuto
+    const ultPks = d.partidas?.[0]?.eu?.pks;
+    if (Array.isArray(ultPks) && ultPks.length) {
+      let meleeCount = 0;
+      const slotsTxt = ultPks.map((p) => {
+        const esp = pokedex?.[p.id];
+        const alc = esp?.alc ?? 1;
+        if (alc < 2) meleeCount++;
+        const alcStr = alc < 2 ? '1🗡️' : `${alc}🏹`;
+        return `${p.shiny ? 'Shiny ' : ''}${p.nome} ${alcStr}`;
+      }).join(' | ');
+      teamProfile = {
+        ...teamProfile,
+        nick: j.nick || teamProfile.nick,
+        posicao: r.posicao ?? teamProfile.posicao,
+        winratePct: Number(((Number(r.winrate) || 0) * 100).toFixed(1)),
+        meleeCount,
+        timeResumo: slotsTxt,
+        counters: (d.counters || []).slice(0, 2).map((c) => `${c.nome} (${((c.winrate || 0) * 100).toFixed(0)}% WR)`),
+      };
+      updateCalc();
+      renderFeed();
+    }
+  }
+
+  async function loadTracker(nickArg) {
+    const nick = String(nickArg || $('#inp-tracker-nick').value || 'sucodesaco').trim();
+    if (!nick) return;
+    config.trackerNick = nick;
+    saveConfig();
+    $('#tracker-box').innerHTML = `<div class="muted">Consultando Tracker de ${escHtml(nick)}...</div>`;
+    const res = await hub.fetchTracker(nick);
+    if (!res?.ok) {
+      $('#tracker-box').innerHTML = `<div class="neg">Tracker erro: ${escHtml(res?.error || 'indisponível')}</div>`;
+      return;
+    }
+    renderTracker(res.data);
+  }
+
+  function switchTab(tabId) {
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
+    document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
+  }
+
+  // ── Controle LAN do Mini-PC Debian (Transferência e Print Sem RustDesk) ────
+  let miniRemoteState = null;
+  let miniPollTimer = null;
+  let miniPeekAccId = null;
+
+  function getMiniCreds() {
+    return {
+      endpoint: String($('#inp-mini-endpoint')?.value || config.miniEndpoint || '').trim(),
+      token: String($('#inp-mini-token')?.value || config.miniToken || '').trim(),
+    };
+  }
+
+  function stopMiniPolling() {
+    if (miniPollTimer) clearInterval(miniPollTimer);
+    miniPollTimer = null;
+    miniRemoteState = null;
+    const badge = $('#mini-conn-badge');
+    const disBtn = $('#btn-mini-disconnect');
+    if (badge) { badge.textContent = 'Desconectado'; badge.style.borderColor = '#442c3f'; }
+    if (disBtn) disBtn.style.display = 'none';
+    renderMiniPcPanel();
+  }
+
+  async function refreshMiniState(saveOnOk = false) {
+    const { endpoint, token } = getMiniCreds();
+    if (!endpoint || !token) {
+      $('#mini-conn-msg').textContent = 'Preencha IP:Porta e Token do Mini-PC.';
+      return false;
+    }
+    const r = await hub.lanCall({ endpoint, token, route: '/api/state', method: 'GET' });
+    if (!r?.ok) {
+      $('#mini-conn-badge').textContent = 'Offline';
+      $('#mini-conn-badge').style.borderColor = '#9e3545';
+      $('#mini-conn-msg').textContent = `Erro LAN: ${r?.error || 'sem resposta'}`;
+      return false;
+    }
+    miniRemoteState = r;
+    if (saveOnOk) {
+      config.miniEndpoint = endpoint;
+      config.miniToken = token;
+      saveConfig();
+    }
+    $('#mini-conn-badge').textContent = `Online (${r.mode === 'mini' ? 'Mini' : 'Full'})`;
+    $('#mini-conn-badge').style.borderColor = '#26734a';
+    $('#btn-mini-disconnect').style.display = 'inline-block';
+    $('#mini-sys-metrics').textContent = `Mini-PC RAM: ${fmtNum(r.ramMb)} MB · CPU: ${r.cpuPct}% (${escapeHost(r.hostname)})`;
+    $('#mini-conn-msg').textContent = 'Conectado pela rede local — pronto para transferir contas ou espiar.';
+    renderMiniPcPanel();
+    return true;
+  }
+
+  function escapeHost(h) {
+    return String(h || 'debian').slice(0, 24);
+  }
+
+  async function peekMiniAccount(accId) {
+    const { endpoint, token } = getMiniCreds();
+    miniPeekAccId = accId;
+    $('#mini-peek-title').textContent = `👁️ Print ao Vivo — ${accId.toUpperCase()} (Mini-PC)`;
+    $('#mini-peek-box').style.display = 'block';
+    const r = await hub.lanCall({ endpoint, token, route: `/api/snapshot?accountId=${encodeURIComponent(accId)}`, method: 'GET' });
+    if (!r?.ok || !r.dataUrl) {
+      $('#mini-conn-msg').textContent = `Snapshot falhou: ${r?.error || 'indisponível'}`;
+      return;
+    }
+    $('#mini-peek-img').src = r.dataUrl;
+  }
+
+  async function runMiniTransfer(direction, accId) {
+    const { endpoint, token } = getMiniCreds();
+    const r = await hub.lanTransfer({ direction, accountId: accId, endpoint, token });
+    if (!r?.ok) {
+      $('#mini-conn-msg').textContent = `Transferência falhou: ${r?.error || 'erro'}`;
+      return;
+    }
+    if (r.local) applyAccountsState(r.local);
+    syncGameBounds();
+    await refreshMiniState(false);
+  }
+
+  function renderMiniPcPanel() {
+    const host = $('#mini-accounts-list');
+    if (!host) return;
+    if (!miniRemoteState?.ok) {
+      host.innerHTML = '<div class="muted">Conecte ao Mini-PC acima para transferir contas (1 clique) ou espiar o jogo pela LAN.</div>';
+      return;
+    }
+
+    const remoteById = new Map((miniRemoteState.accounts || []).map((a) => [a.id, a]));
+    const { endpoint, token } = getMiniCreds();
+    host.innerHTML = '';
+
+    for (const localAcc of accountsMeta.accounts || []) {
+      const rem = remoteById.get(localAcc.id);
+      const onLocal = !!localAcc.connected;
+      const onRemote = !!rem?.connected;
+      const code = localAcc.id.toUpperCase();
+      const t = rem?.telemetry || {};
+      const p = t.player || {};
+      const fs = t.farmSession || {};
+
+      let ondeBadge = '⚪ Desligada nos 2 PCs';
+      let acoes = `<button class="sm primary m-act" data-a="conn-mini">+ Ligar no Mini-PC</button>`;
+      if (onLocal && onRemote) {
+        ondeBadge = '⚠️ Aberta nos 2 PCs';
+        acoes = `<button class="sm m-act" data-a="disc-mini">Desligar lá</button><button class="sm m-act" data-a="to-mini">Só no Mini-PC</button>`;
+      } else if (onRemote) {
+        ondeBadge = `🐧 No Mini-PC (${rem.videoMode === 'headless' ? 'Sem Vídeo' : 'Vídeo'})`;
+        acoes = `
+          <button class="sm primary m-act" data-a="to-local">📥 Puxar p/ Aqui</button>
+          <button class="sm m-act ${t.ecoActive ? 'active' : ''}" data-a="eco">🎮 Eco</button>
+          <button class="sm m-act" data-a="peek">👁️ Print</button>
+          <button class="sm m-act" data-a="reload">🔄</button>
+        `;
+      } else if (onLocal) {
+        ondeBadge = '🖥️ Aqui no PC Principal';
+        acoes = `<button class="sm primary m-act" data-a="to-mini">📤 Passar p/ Mini-PC</button>`;
+      }
+
+      const rateStr = onRemote
+        ? `${t.wsReady ? '🟢' : '🟡'} ${escHtml(p.nick || localAcc.label)} · Nv ${fmtNum(p.level)} · 🪙/h: ${fs.goldH != null ? fmtCompact(fs.goldH) : '--'} · ✨${fs.shinies || 0}`
+        : escHtml(localAcc.role);
+
+      const el = document.createElement('div');
+      el.className = 'rule-item' + (!onRemote && !onLocal ? ' off' : '');
+      el.innerHTML = `
+        <div class="row between">
+          <span><b>${code}</b> · <span class="muted">${ondeBadge}</span></span>
+          <div class="row">${acoes}</div>
+        </div>
+        <div class="muted" style="margin-top:3px;">${rateStr}</div>
+      `;
+
+      el.querySelectorAll('.m-act').forEach((btn) => {
+        btn.onclick = async () => {
+          const a = btn.dataset.a;
+          if (a === 'to-mini' || a === 'to-local') {
+            await runMiniTransfer(a, localAcc.id);
+          } else if (a === 'conn-mini') {
+            await hub.lanCall({ endpoint, token, route: '/api/connect', method: 'POST', body: { accountId: localAcc.id, videoMode: 'headless', muted: true } });
+            await refreshMiniState(false);
+          } else if (a === 'disc-mini') {
+            await hub.lanCall({ endpoint, token, route: '/api/disconnect', method: 'POST', body: { accountId: localAcc.id } });
+            await refreshMiniState(false);
+          } else if (a === 'eco') {
+            await hub.lanCall({ endpoint, token, route: '/api/command', method: 'POST', body: { action: 'toggle-eco', accountId: localAcc.id } });
+            setTimeout(() => refreshMiniState(false), 300);
+          } else if (a === 'reload') {
+            await hub.lanCall({ endpoint, token, route: '/api/command', method: 'POST', body: { action: 'reload', accountId: localAcc.id } });
+            setTimeout(() => refreshMiniState(false), 800);
+          } else if (a === 'peek') {
+            await peekMiniAccount(localAcc.id);
+          }
+        };
+      });
+
+      host.appendChild(el);
+    }
+  }
+
+  // ── Eventos e Boot ────────────────────────────────────────────────────────
+  async function boot() {
+    pokedex = await hub.loadPokedex();
+    const listEl = $('#dex-datalist');
+    for (const e of Object.values(pokedex)) {
+      dexByName.set(String(e.name).toLowerCase(), e);
+      const opt = document.createElement('option');
+      opt.value = e.name;
+      listEl.appendChild(opt);
+    }
+
+    const saved = await hub.loadConfig();
+    if (saved && typeof saved === 'object') {
+      config = { ...config, ...saved };
+      if (!Array.isArray(config.regras) || !config.regras.length) {
+        config.regras = JSON.parse(JSON.stringify(ev.PRESETS_PADRAO));
+      } else {
+        let migrado = false;
+        config.regras = config.regras.map((r) => {
+          if (r?.id === 'preset-pechincha-shiny' && Number(r.precoMaxOrb) === 80 && r.nome === 'Qualquer Shiny Barato (Gemas <= 80)') {
+            migrado = true;
+            return { ...r, nome: 'Snipe Shiny Abaixo do Piso (<= 850 💎)', precoMaxOrb: 850 };
+          }
+          if (r?.id === 'preset-ranged-anti-zard' && Number(r.precoMaxOrb) === 250 && r.apenasShiny === true && Number(r.potMin) === 1 && r.nome === 'Ranged Shiny Anti-Zard (Top 500)') {
+            migrado = true;
+            return { ...r, nome: 'Ranged Anti-Zard P4+ (<= 1.200 💎)', apenasShiny: false, potMin: 4, precoMaxOrb: 1200 };
+          }
+          if (r?.id === 'preset-outland-conta2' && Number(r.precoMaxOrb) === 120 && Number(r.precoMaxGold) === 50000000 && r.nome === 'Outland P4/P5 Barato (Conta 2 Nv<=1526)') {
+            migrado = true;
+            return { ...r, nome: 'Outland P4/P5 (<= 500 💎 / 350M 🪙)', precoMaxOrb: 500, precoMaxGold: 350000000 };
+          }
+          return r;
+        });
+        if (migrado) saveConfig();
+      }
+    }
+
+    $('#sel-radar-interval').value = String(config.intervaloMs || 25000);
+    $('#chk-notify').checked = config.notify !== false;
+    $('#chk-sound').checked = config.sound !== false;
+    $('#chk-pause-modal').checked = config.pauseOnModal !== false;
+    $('#chk-alerta-shiny').checked = config.alertaShiny !== false;
+    $('#chk-alerta-token').checked = config.alertaToken !== false;
+    $('#chk-alerta-boss').checked = !!config.alertaBoss;
+    $('#chk-auto-reload').checked = config.autoReloadOnUpdate !== false;
+    $('#chk-hunt-ext').checked = config.huntExtEnabled !== false;
+    $('#inp-tracker-nick').value = config.trackerNick || 'sucodesaco';
+    $('#inp-target-lv').value = String(config.targetLevel || 3100);
+    $('#txt-notes').value = config.notes || '';
+    if ($('#inp-mini-endpoint')) $('#inp-mini-endpoint').value = config.miniEndpoint || '';
+    if ($('#inp-mini-token')) $('#inp-mini-token').value = config.miniToken || '';
+
+    renderRules();
+    renderFeed();
+    renderFarmPanel();
+    renderComparison();
+    updateDecayBanner();
+    loadTracker(config.trackerNick || 'sucodesaco');
+
+    $('#c-busca').value = 'Omastar';
+    updateCalc();
+
+    const ro = new ResizeObserver(syncGameBounds);
+    ro.observe($('#game-pane'));
+    window.addEventListener('resize', syncGameBounds);
+    syncGameBounds();
+
+    hub.onAccountsState((state) => {
+      applyAccountsState(state);
+      syncGameBounds();
+    });
+
+    const initialAccounts = await hub.getAccountsState();
+    applyAccountsState(initialAccounts);
+
+    hub.onGameLoaded((msg) => {
+      const accId = msg?.accountId || activeAccountId;
+      getAccState(accId).loaded = true;
+      if (accId === activeAccountId) {
+        if (!getAccState(accId).wsReady) $('#ws-txt').textContent = 'Carregado';
+        syncGameBounds();
+      }
+    });
+
+    hub.onGameEvent((evMsg) => {
+      const { accountId, type, payload } = evMsg || {};
+      const accId = accountId || activeAccountId;
+      const st = getAccState(accId);
+      if (type === 'ws-status') {
+        st.wsReady = payload?.readyState === 1;
+        if (accId === activeAccountId) {
+          $('#ws-dot').className = 'dot ' + (st.wsReady ? 'online' : 'wait');
+          $('#ws-txt').textContent = st.wsReady ? 'Online' : 'Reconectando';
+          $('#hl-ws-status').textContent = st.wsReady ? '🟢 WebSocket Online' : '🟡 Reconectando...';
+        }
+        renderAccountBar();
+        renderAccountsOverview();
+      } else if (type === 'player-state') {
+        handlePlayerUpdate(accId, payload, true);
+      } else if (type === 'player-delta') {
+        handlePlayerUpdate(accId, payload, false);
+      } else if (type === 'pvp-packet') {
+        if (payload?.rank) st.pvpLive = { ...st.pvpLive, ...payload.rank };
+        if (payload?.posicao != null) st.pvpLive.posicao = payload.posicao;
+        if (payload?.posicaoFinal != null) st.pvpLive.posicaoFinal = payload.posicaoFinal;
+        if (accId === 'c1') updateDecayBanner();
+      } else if (type === 'battle-events') {
+        handleBattleEvents(accId, payload);
+      } else if (type === 'market-packet') {
+        processMarketPacket(accId, payload);
+      } else if (type === 'scan-sent') {
+        const hora = new Date(payload.em).toLocaleTimeString('pt-BR');
+        $('#radar-status').textContent = `Último scan (${accId.toUpperCase()}): ${hora} (busca="${payload.busca || '*'}")`;
+      } else if (type === 'scan-skip') {
+        if (payload?.reason === 'mercado_aberto_manual') {
+          $('#radar-status').textContent = 'Radar pausado enquanto você navega no Mercado do jogo.';
+        }
+      } else if (type === 'game-eco-state') {
+        st.ecoActive = !!payload?.ativo;
+        if (accId === activeAccountId) {
+          $('#btn-eco-jogo').classList.toggle('active', st.ecoActive);
+        }
+      } else if (type === 'mode-sync') {
+        if (accId === activeAccountId) {
+          setPerfButtons(payload?.videoMode, payload?.muted);
+          syncGameBounds();
+        }
+      } else if (type === 'update-reloading') {
+        const ver = payload?.to ? ` (${payload.to})` : '';
+        addFarmEvent('info', `🔄 Atualização detectada${ver} — recarregando automaticamente.`, accId);
+      }
+    });
+
+    setInterval(async () => {
+      const m = await hub.getMetrics();
+      $('#pill-metrics').textContent = `RAM: ${fmtNum(m.ramMb)} MB · CPU: ${m.cpuPct}%`;
+      renderFarmPanel();
+      updateDecayBanner();
+    }, 5000);
+  }
+
+  // Topbar: 60 FPS Normal vs Sem Vídeo + CPU Leve + Multi-Contas
+  async function setVideoMode(mode, accountId = activeAccountId) {
+    const opts = mode === 'headless'
+      ? { accountId, videoMode: 'headless', muted: true }
+      : { accountId, videoMode: 'normal', muted: false };
+    const r = await hub.setPerfMode(opts);
+    applyAccountsState(r);
+    syncGameBounds();
+  }
+
+  $('#btn-mode-normal').onclick = () => setVideoMode('normal');
+  $('#btn-mode-headless').onclick = () => setVideoMode('headless');
+  $('#btn-restore-video').onclick = async () => {
+    const meta = getAccMeta(activeAccountId);
+    if (meta && !meta.connected) {
+      const r = await hub.connectAccount(activeAccountId, { videoMode: 'normal', makeActive: true });
+      applyAccountsState(r);
+      syncGameBounds();
+      return;
+    }
+    setVideoMode('normal');
+  };
+  $('#btn-mute').onclick = async () => {
+    const r = await hub.setPerfMode({ accountId: activeAccountId, muted: !currentMuted });
+    applyAccountsState(r);
+  };
+  $('#btn-ultra-light').onclick = async () => {
+    const r = await hub.setPerfMode({ ultraLight: !accountsMeta.ultraLightEnabled });
+    applyAccountsState(r);
+  };
+  $('#btn-all-headless').onclick = async () => {
+    const r = await hub.setPerfMode({ applyAllVideoMode: 'headless', muted: true });
+    applyAccountsState(r);
+    syncGameBounds();
+  };
+  $('#btn-eco-jogo').onclick = () => sendToGame('toggle-game-eco', {}, activeAccountId);
+  $('#btn-clear-cache').onclick = () => hub.clearCache(activeAccountId);
+  $('#btn-reload').onclick = () => hub.reloadGame(activeAccountId);
+  $('#btn-toggle-sidebar').onclick = () => {
+    const sb = $('#sidebar');
+    sb.classList.toggle('hidden');
+    $('#btn-toggle-sidebar').classList.toggle('primary', !sb.classList.contains('hidden'));
+    requestAnimationFrame(syncGameBounds);
+  };
+
+  // Tabs & Radar
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    b.onclick = () => switchTab(b.dataset.tab);
+  });
+  $('#chk-radar-auto').onchange = restartRadarTimer;
+  $('#sel-radar-interval').onchange = () => { restartRadarTimer(); saveConfig(); };
+  $('#chk-notify').onchange = () => { config.notify = $('#chk-notify').checked; saveConfig(); };
+  $('#chk-sound').onchange = () => { config.sound = $('#chk-sound').checked; saveConfig(); };
+  $('#chk-pause-modal').onchange = () => { config.pauseOnModal = $('#chk-pause-modal').checked; saveConfig(); };
+  $('#btn-scan-now').onclick = runNextScan;
+  $('#btn-view-matches').onclick = () => { feedView = 'matches'; renderFeed(); };
+  $('#btn-view-all').onclick = () => { feedView = 'all'; renderFeed(); };
+  $('#btn-clear-feed').onclick = () => { feedMatches = []; feedAll = []; seenDealKeys.clear(); renderFeed(); };
+
+  $('#btn-toggle-form').onclick = () => {
+    const box = $('#new-rule-box');
+    if (box.style.display === 'none') openRuleForm(null);
+    else box.style.display = 'none';
+  };
+  $('#btn-cancel-rule').onclick = () => { editingRuleId = null; $('#new-rule-box').style.display = 'none'; };
+  $('#btn-save-rule').onclick = () => {
+    const dados = {
+      id: editingRuleId || ('regra-' + Date.now()),
+      nome: $('#r-nome').value.trim() || 'Regra sem nome',
+      ativa: true,
+      especies: $('#r-especies').value.trim(),
+      buscaServidor: $('#r-busca').value.trim(),
+      moeda: $('#r-moeda').value,
+      precoMaxOrb: Number($('#r-max-orb').value) || 0,
+      precoMaxGold: Number($('#r-max-gold').value) || 0,
+      potMin: Number($('#r-pot').value) || 1,
+      qualMin: Number($('#r-qual').value) || 0,
+      notaMin: Number($('#r-nota').value) || 0,
+      pwr1500Min: Number($('#r-pwr1500').value) || 0,
+      nvMax: Number($('#r-nvmax').value) || 0,
+      alcMin: Number($('#r-alc').value) || 1,
+      apenasShiny: $('#r-shiny').checked,
+      apenasMega: $('#r-mega').checked,
+      apenasComPassiva: $('#r-passiva').checked,
+      semOutland: false,
+      ordemServidor: 'baratos',
+    };
+    if (editingRuleId) {
+      const idx = config.regras.findIndex((r) => r.id === editingRuleId);
+      if (idx >= 0) {
+        dados.ativa = config.regras[idx].ativa !== false;
+        config.regras[idx] = dados;
+      } else {
+        config.regras.unshift(dados);
+      }
+    } else {
+      config.regras.unshift(dados);
+    }
+    editingRuleId = null;
+    saveConfig();
+    renderRules();
+    $('#new-rule-box').style.display = 'none';
+  };
+  $('#btn-add-presets').onclick = () => {
+    const customRules = config.regras.filter((r) => !ev.PRESETS_PADRAO.some((p) => p.id === r.id));
+    config.regras = [...JSON.parse(JSON.stringify(ev.PRESETS_PADRAO)), ...customRules];
+    saveConfig();
+    renderRules();
+  };
+
+  // Farm
+  $('#btn-reset-farm').onclick = () => resetFarmSession(activeAccountId);
+  $('#btn-clear-events').onclick = () => { getAccState(activeAccountId).farmSession.events = []; renderFarmPanel(); };
+  $('#inp-target-lv').addEventListener('change', () => {
+    config.targetLevel = Math.max(1, Number($('#inp-target-lv').value) || 3100);
+    saveConfig();
+    renderFarmPanel();
+  });
+  $('#chk-alerta-shiny').onchange = () => { config.alertaShiny = $('#chk-alerta-shiny').checked; saveConfig(); };
+  $('#chk-alerta-token').onchange = () => { config.alertaToken = $('#chk-alerta-token').checked; saveConfig(); };
+  $('#chk-alerta-boss').onchange = () => { config.alertaBoss = $('#chk-alerta-boss').checked; saveConfig(); };
+  $('#chk-auto-reload').onchange = async () => {
+    config.autoReloadOnUpdate = $('#chk-auto-reload').checked;
+    await hub.setAutoReload(config.autoReloadOnUpdate);
+    saveConfig();
+  };
+  $('#chk-hunt-ext').onchange = async () => {
+    config.huntExtEnabled = $('#chk-hunt-ext').checked;
+    await hub.setHuntExt(config.huntExtEnabled);
+    saveConfig();
+  };
+
+  // Calc & Comparador A x B & Analisador Enxuto
+  $('#c-busca').addEventListener('input', () => { currentCalcRefino = null; });
+  ['#c-busca', '#c-lv', '#c-pot', '#c-qual', '#c-shiny', '#c-preco', '#c-moeda', '#c-iv-hp', '#c-iv-atk', '#c-iv-def', '#c-iv-spa', '#c-iv-spd2', '#c-iv-vel']
+    .forEach((id) => $(id).addEventListener('input', updateCalc));
+  $('#txt-paste-ficha').addEventListener('input', () => {
+    applyPastedFicha($('#txt-paste-ficha').value);
+  });
+  $('#btn-paste-ficha').onclick = () => {
+    const txt = hub.readText();
+    if (!txt) return;
+    $('#txt-paste-ficha').value = txt;
+    if (applyPastedFicha(txt)) {
+      const b = $('#btn-paste-ficha');
+      b.textContent = '✓ Lida!';
+      setTimeout(() => { b.textContent = '📋 Colar do Clipboard'; }, 1200);
+    }
+  };
+  $('#btn-copy-ai').onclick = () => {
+    if (!currentCalcSummary) return;
+    const prompt = ev.gerarPromptEnxuto(currentCalcSummary, currentCalcAnalysis, teamProfile, pokedex);
+    hub.copyText(prompt);
+    const b = $('#btn-copy-ai');
+    b.textContent = `✓ Copiado (~${Math.ceil(prompt.length / 4)} tok)`;
+    setTimeout(() => { b.textContent = '🤖 Copiar Prompt Enxuto'; }, 1800);
+  };
+  $('#btn-pin-a').onclick = () => { if (currentCalcSummary) { slotA = currentCalcSummary; renderComparison(); } };
+  $('#btn-pin-b').onclick = () => { if (currentCalcSummary) { slotB = currentCalcSummary; renderComparison(); } };
+  $('#btn-swap-ab').onclick = () => { const t = slotA; slotA = slotB; slotB = t; renderComparison(); };
+
+  // Rotina & Tracker
+  $('#btn-tracker-fetch').onclick = () => loadTracker();
+  $('#btn-tracker-web').onclick = () => hub.openTrackerWeb($('#inp-tracker-nick').value || 'sucodesaco');
+  $('#inp-tracker-nick').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') loadTracker();
+  });
+  $('#btn-pvp-played').onclick = () => {
+    config.lastPvpPlayedAt = Date.now();
+    saveConfig();
+    updateDecayBanner();
+  };
+  $('#txt-notes').addEventListener('input', () => {
+    config.notes = $('#txt-notes').value;
+    saveConfig();
+  });
+
+  // Mini-PC LAN
+  $('#btn-mini-connect').onclick = async () => {
+    const ok = await refreshMiniState(true);
+    if (ok) {
+      if (miniPollTimer) clearInterval(miniPollTimer);
+      miniPollTimer = setInterval(() => { refreshMiniState(false); }, 5000);
+    }
+  };
+  $('#btn-mini-disconnect').onclick = stopMiniPolling;
+  $('#btn-mini-hide-all').onclick = async () => {
+    const { endpoint, token } = getMiniCreds();
+    await hub.lanCall({ endpoint, token, route: '/api/command', method: 'POST', body: { action: 'all-headless' } });
+    await refreshMiniState(false);
+  };
+  $('#btn-mini-preset-day').onclick = async () => {
+    const { endpoint, token } = getMiniCreds();
+    if (!miniRemoteState?.ok && !(await refreshMiniState(true))) return;
+    const remById = new Map((miniRemoteState.accounts || []).map((a) => [a.id, a]));
+    const locById = new Map((accountsMeta.accounts || []).map((a) => [a.id, a]));
+    if (remById.get('c1')?.connected) await runMiniTransfer('to-local', 'c1');
+    else if (!locById.get('c1')?.connected) {
+      const r = await hub.connectAccount('c1', { videoMode: 'normal', makeActive: true });
+      applyAccountsState(r);
+    }
+    for (const id of ['c2', 'c3', 'c4']) {
+      if (locById.get(id)?.connected) await runMiniTransfer('to-mini', id);
+      else if (!remById.get(id)?.connected) {
+        await hub.lanCall({ endpoint, token, route: '/api/connect', method: 'POST', body: { accountId: id, videoMode: 'headless', muted: true } });
+      }
+    }
+    await refreshMiniState(false);
+  };
+  $('#btn-mini-preset-sleep').onclick = async () => {
+    if (!miniRemoteState?.ok && !(await refreshMiniState(true))) return;
+    for (const acc of accountsMeta.accounts || []) {
+      if (acc.connected) await runMiniTransfer('to-mini', acc.id);
+    }
+    await refreshMiniState(false);
+  };
+  $('#btn-mini-peek-refresh').onclick = () => { if (miniPeekAccId) peekMiniAccount(miniPeekAccId); };
+  $('#btn-mini-peek-close').onclick = () => { miniPeekAccId = null; $('#mini-peek-box').style.display = 'none'; };
+  $('#mini-peek-img').onclick = async (e) => {
+    if (!miniPeekAccId) return;
+    const img = e.currentTarget;
+    const rect = img.getBoundingClientRect();
+    if (!rect.width || !rect.height || !img.naturalWidth || !img.naturalHeight) return;
+    const x = ((e.clientX - rect.left) / rect.width) * img.naturalWidth;
+    const y = ((e.clientY - rect.top) / rect.height) * img.naturalHeight;
+    const { endpoint, token } = getMiniCreds();
+    await hub.lanCall({ endpoint, token, route: '/api/input', method: 'POST', body: { accountId: miniPeekAccId, x, y } });
+    setTimeout(() => { if (miniPeekAccId) peekMiniAccount(miniPeekAccId); }, 380);
+  };
+
+  boot();
+})();

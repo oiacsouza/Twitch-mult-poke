@@ -1,39 +1,121 @@
 const grade = document.getElementById('grade');
 const status = document.getElementById('status');
-const btnLogin = document.getElementById('login');
-const sessaoDot = document.querySelector('#sessao-info .dot');
-const sessaoTexto = document.getElementById('sessao-texto');
-const alertaLogin = document.getElementById('alerta-login');
-const btnAlertaLogin = document.getElementById('btn-alerta-login');
-const btnAlertaToken = document.getElementById('btn-alerta-token');
-const btnAbrirToken = document.getElementById('btn-abrir-token');
+const barraContas = document.getElementById('barra-contas');
+const btnModoEco = document.getElementById('btn-modo-eco');
 const modalToken = document.getElementById('modal-token');
+const modalTitulo = document.getElementById('modal-titulo');
 const inputToken = document.getElementById('input-token');
 const btnSalvarToken = document.getElementById('btn-salvar-token');
 const btnCancelarToken = document.getElementById('btn-cancelar-token');
 
 const cards = {};
+let contasAtuais = [];
+let livesAtuais = [];
+let slotSelecionadoModal = 1;
 let intervalo = 60;
 let consultando = false;
-let usuarioAtual = null;
 
-// ─── Modal de Token ─────────────────────────────────────────────────────────
+let modoUltraEco = localStorage.getItem('modoUltraEco') === 'true';
 
-function abrirModalToken() {
-  if (modalToken) {
-    inputToken.value = '';
-    modalToken.showModal();
-    inputToken.focus();
+const UA_CHROME =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
+  'AppleWebKit/537.36 (KHTML, like Gecko) ' +
+  'Chrome/131.0.0.0 Safari/537.36';
+
+// ─── Modo Eco ───────────────────────────────────────────────────────────────
+
+function atualizarBotaoModo() {
+  if (!btnModoEco) return;
+  if (modoUltraEco) {
+    btnModoEco.textContent = '⚡ Modo: Ultra-Eco (Vídeo Miniatura 160p)';
+    btnModoEco.style.borderColor = '#00c853';
+    btnModoEco.style.color = '#00c853';
+  } else {
+    btnModoEco.textContent = '📺 Modo: Vídeo Visível 160p + Chat';
+    btnModoEco.style.borderColor = '#29b6f6';
+    btnModoEco.style.color = '#29b6f6';
   }
 }
 
-if (btnAbrirToken) btnAbrirToken.addEventListener('click', abrirModalToken);
-if (btnAlertaToken) btnAlertaToken.addEventListener('click', abrirModalToken);
+if (btnModoEco) {
+  atualizarBotaoModo();
+  btnModoEco.addEventListener('click', () => {
+    modoUltraEco = !modoUltraEco;
+    localStorage.setItem('modoUltraEco', String(modoUltraEco));
+    atualizarBotaoModo();
+    for (const cardObj of Object.values(cards)) {
+      for (const celula of Object.values(cardObj.celulas)) {
+        celula.player.executeJavaScript(`
+          if (typeof window.__setModoUltraEco === 'function') {
+            window.__setModoUltraEco(${modoUltraEco});
+          }
+        `).catch(() => {});
+      }
+    }
+  });
+}
+
+// ─── Barra Superior das 4 Contas ────────────────────────────────────────────
+
+function renderizarBarraContas() {
+  barraContas.innerHTML = '';
+
+  for (const conta of contasAtuais) {
+    const box = document.createElement('div');
+    box.className = `slot-conta ${conta.logado ? 'conectada' : ''}`;
+
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+
+    const label = document.createElement('span');
+    label.className = 'slot-nome';
+    label.textContent = conta.logado
+      ? `${conta.id}: ${conta.usuario}`
+      : `Conta ${conta.id}: Vazia`;
+
+    const btnTok = document.createElement('button');
+    btnTok.className = 'btn-secundario';
+    btnTok.textContent = '🔑 Token';
+    btnTok.title = `Colar auth-token para a Conta ${conta.id}`;
+    btnTok.addEventListener('click', () => abrirModalToken(conta.id));
+
+    const btnLog = document.createElement('button');
+    btnLog.textContent = conta.logado ? 'Trocar' : 'Entrar';
+    btnLog.addEventListener('click', () => window.twitchMod.login(conta.id));
+
+    box.append(dot, label, btnTok, btnLog);
+
+    if (conta.logado) {
+      const btnSair = document.createElement('button');
+      btnSair.className = 'btn-sair';
+      btnSair.textContent = '✕';
+      btnSair.title = `Desconectar Conta ${conta.id}`;
+      btnSair.addEventListener('click', async () => {
+        if (confirm(`Deseja desconectar a Conta ${conta.id} (${conta.usuario})?`)) {
+          await window.twitchMod.deslogarConta(conta.id);
+        }
+      });
+      box.appendChild(btnSair);
+    }
+
+    barraContas.appendChild(box);
+  }
+}
+
+// ─── Modal de Token por Slot ────────────────────────────────────────────────
+
+function abrirModalToken(slotId) {
+  slotSelecionadoModal = slotId;
+  if (modalTitulo) {
+    modalTitulo.textContent = `🔑 Conectar Conta ${slotId} com Token`;
+  }
+  inputToken.value = '';
+  modalToken.showModal();
+  inputToken.focus();
+}
 
 if (btnCancelarToken) {
-  btnCancelarToken.addEventListener('click', () => {
-    modalToken.close();
-  });
+  btnCancelarToken.addEventListener('click', () => modalToken.close());
 }
 
 if (btnSalvarToken) {
@@ -44,18 +126,16 @@ if (btnSalvarToken) {
       return;
     }
 
-    btnSalvarToken.textContent = 'Salvando…';
+    btnSalvarToken.textContent = 'Validando…';
     btnSalvarToken.disabled = true;
 
     try {
-      const res = await window.twitchMod.salvarAuthToken(val);
+      const res = await window.twitchMod.salvarAuthToken(slotSelecionadoModal, val);
       if (res && res.sucesso) {
         modalToken.close();
-        atualizarIndicadorSessao({ logado: true, usuario: res.usuario });
-        recarregarPlayers();
-        alert(`Conta ${res.usuario} conectada com sucesso! Recarregando streams...`);
+        alert(`Conta ${slotSelecionadoModal} (${res.usuario}) conectada com sucesso!`);
       } else {
-        alert('Erro ao salvar token: ' + (res?.erro || 'Tente novamente'));
+        alert('Erro ao validar token: ' + (res?.erro || 'Tente novamente'));
       }
     } catch (e) {
       alert('Erro inesperado: ' + e.message);
@@ -66,53 +146,84 @@ if (btnSalvarToken) {
   });
 }
 
-// ─── Login Tradicional ──────────────────────────────────────────────────────
+// ─── Script Injetado (160p Automático + Chat Ativo + Limpeza de RAM) ────────
 
-btnLogin.addEventListener('click', () => {
-  window.twitchMod.login();
-});
-
-if (btnAlertaLogin) {
-  btnAlertaLogin.addEventListener('click', () => {
-    window.twitchMod.login();
-  });
-}
-
-function atualizarIndicadorSessao(info) {
-  if (info && info.logado) {
-    usuarioAtual = info.usuario;
-    sessaoDot.className = 'dot logado';
-    sessaoTexto.textContent = `Logado: ${info.usuario}`;
-    btnLogin.textContent = `Trocar Conta (${info.usuario})`;
-    if (alertaLogin) alertaLogin.style.display = 'none';
-  } else {
-    usuarioAtual = null;
-    sessaoDot.className = 'dot';
-    sessaoTexto.textContent = 'Não conectado';
-    btnLogin.textContent = 'Entrar na Twitch';
-    if (alertaLogin) alertaLogin.style.display = 'block';
-  }
-}
-
-// ─── URL da stream ──────────────────────────────────────────────────────────
-
-function urlPlayer(canal) {
-  return `https://www.twitch.tv/${encodeURIComponent(canal)}`;
-}
-
-const UA_CHROME =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
-  'AppleWebKit/537.36 (KHTML, like Gecko) ' +
-  'Chrome/131.0.0.0 Safari/537.36';
-
-// ─── Script Injetado no Webview ─────────────────────────────────────────────
-
-const SCRIPT_INJECAO = `
+function gerarScriptInjecao(iniciarEmUltraEco) {
+  return `
 (function() {
-  console.log('[TwitchMod] Inicializando modo economico nativo...');
+  try {
+    localStorage.setItem('video-quality', '{"default":"160p30"}');
+    localStorage.setItem('mature', 'true');
+  } catch (e) {}
 
-  // 1. Clicar em avisos de conteúdo maduro ("Começar a assistir")
-  function dispensarAvisos() {
+  try {
+    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+  } catch (e) {}
+
+  let styleEco = document.getElementById('twitch-mod-ultra-eco');
+  if (!styleEco) {
+    styleEco = document.createElement('style');
+    styleEco.id = 'twitch-mod-ultra-eco';
+    document.head.appendChild(styleEco);
+  }
+
+  window.__setModoUltraEco = function(ativo) {
+    if (ativo) {
+      styleEco.textContent = \`
+        * { animation: none !important; transition: none !important; }
+        video {
+          width: 32px !important;
+          height: 18px !important;
+          opacity: 0.15 !important;
+          position: fixed !important;
+          bottom: 4px !important;
+          left: 4px !important;
+          z-index: 9999 !important;
+          pointer-events: none !important;
+        }
+        .video-player__container::before {
+          content: "⚡ ULTRA-ECO 160p ATIVO";
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          position: absolute;
+          inset: 0;
+          background: #0e0e10;
+          color: #00c853;
+          font-size: 20px;
+          font-weight: bold;
+          z-index: 5;
+        }
+      \`;
+    } else {
+      styleEco.textContent = '';
+    }
+  };
+
+  window.__setModoUltraEco(${Boolean(iniciarEmUltraEco)});
+
+  function limparDomPesado() {
+    const seletoresLixo = [
+      '#side-nav',
+      '[data-a-target="side-nav-bar"]',
+      '.channel-info-content ~ div',
+      '.about-section',
+      '.extensions-video-overlay-size-container'
+    ];
+    for (const sel of seletoresLixo) {
+      document.querySelectorAll(sel).forEach(el => el.remove());
+    }
+
+    const chatContainer = document.querySelector('.chat-scrollable-area__message-container');
+    if (chatContainer) {
+      while (chatContainer.children.length > 10) {
+        chatContainer.removeChild(chatContainer.firstElementChild);
+      }
+    }
+  }
+
+  function dispensarAvisosEAbrirChat() {
     const seletores = [
       '[data-a-target="content-classification-gate-overlay-start-watching-button"]',
       'button[data-a-target="player-overlay-mature-accept"]',
@@ -121,124 +232,269 @@ const SCRIPT_INJECAO = `
     ];
     for (const sel of seletores) {
       const btn = document.querySelector(sel);
-      if (btn) {
-        btn.click();
-        console.log('[TwitchMod] Clicou aviso:', sel);
-      }
+      if (btn) btn.click();
+    }
+
+    const btnExpandirChat = document.querySelector('button[data-a-target="right-column__toggle-collapse-btn"]');
+    const colunaDireita = document.querySelector('.right-column--collapsed');
+    if (colunaDireita && btnExpandirChat) {
+      btnExpandirChat.click();
     }
   }
 
-  // 2. Mudar qualidade para 160p e mutar
-  let qualidadeSetada = false;
+  let tentandoMenu = false;
+  let tentativasMenu = 0;
 
-  function forcar160p() {
+  function tentarViaReactFiber() {
+    const alvos = document.querySelectorAll('[data-a-target="video-player"], .video-player__container, .video-ref, video');
+    for (const nodo of alvos) {
+      let el = nodo;
+      while (el) {
+        const keys = Object.keys(el).filter(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+        for (const k of keys) {
+          let fiber = el[k];
+          let prof = 0;
+          while (fiber && prof < 25) {
+            prof++;
+            const p1 = fiber.memoizedProps?.mediaPlayerInstance || fiber.memoizedProps?.player;
+            const p2 = fiber.stateNode?.mediaPlayerInstance || fiber.stateNode?.player;
+            const player = p1 || p2;
+
+            if (player && typeof player.getQualities === 'function' && typeof player.setQuality === 'function') {
+              const qualities = player.getQualities() || [];
+              const validas = qualities.filter(q => q.group && q.group !== 'auto');
+              if (validas.length > 0) {
+                const menor = validas.find(q => q.group.includes('160') || (q.name && q.name.includes('160'))) ||
+                              validas[validas.length - 1];
+                if (menor) {
+                  player.setQuality(menor.group);
+                  if (typeof player.setMuted === 'function') player.setMuted(false);
+                  if (typeof player.setVolume === 'function') player.setVolume(0.05);
+                  return true;
+                }
+              }
+            }
+            fiber = fiber.return;
+          }
+        }
+        el = el.parentElement;
+      }
+    }
+    return false;
+  }
+
+  function tentarViaMenuEngrenagem() {
+    if (tentandoMenu || tentativasMenu >= 5) return;
+    const settingsBtn = document.querySelector('button[data-a-target="player-settings-button"]');
+    if (!settingsBtn) return;
+
+    tentandoMenu = true;
+    tentativasMenu++;
+    settingsBtn.click();
+
+    setTimeout(() => {
+      const itemQualidade =
+        document.querySelector('[data-a-target="player-settings-menu-item-quality"]') ||
+        Array.from(document.querySelectorAll('[data-a-target="player-settings-menu"] button, [role="menuitem"]')).find(b => {
+          const t = (b.textContent || '').toLowerCase();
+          return t.includes('qualidade') || t.includes('quality');
+        });
+
+      if (!itemQualidade) {
+        settingsBtn.click();
+        tentandoMenu = false;
+        return;
+      }
+
+      itemQualidade.click();
+
+      setTimeout(() => {
+        const opcoesSubmenu = Array.from(
+          document.querySelectorAll('[data-a-target="player-settings-submenu-quality-option"], [data-a-target="player-settings-menu"] input[type="radio"]')
+        );
+
+        let alvo = opcoesSubmenu.find(el => {
+          const container = el.closest('[data-a-target="player-settings-submenu-quality-option"]') || el.parentElement;
+          return (container?.textContent || '').includes('160p');
+        });
+
+        if (!alvo && opcoesSubmenu.length > 1) {
+          alvo = opcoesSubmenu[opcoesSubmenu.length - 1];
+        }
+
+        if (alvo) {
+          const radioOuLabel = alvo.querySelector('input[type="radio"], label') || alvo;
+          radioOuLabel.click();
+        }
+
+        setTimeout(() => {
+          const menuAberto = document.querySelector('[data-a-target="player-settings-menu"]');
+          if (menuAberto) settingsBtn.click();
+          tentandoMenu = false;
+        }, 200);
+      }, 250);
+    }, 250);
+  }
+
+  function gerenciarVideoEQualidade() {
+    try {
+      localStorage.setItem('video-quality', '{"default":"160p30"}');
+    } catch (e) {}
+
     const video = document.querySelector('video');
     if (!video) return;
 
-    video.muted = true;
-    video.volume = 0;
+    video.muted = false;
+    video.volume = 0.05;
+    if (video.paused) video.play().catch(() => {});
 
-    if (qualidadeSetada) return;
-
-    // React Fiber da Twitch
-    let el = video;
-    while (el) {
-      const fiberKey = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
-      if (fiberKey) {
-        let fiber = el[fiberKey];
-        while (fiber) {
-          const props = fiber.memoizedProps;
-          const player = props?.mediaPlayerInstance || props?.player;
-          if (player && typeof player.getQualities === 'function') {
-            const qualities = player.getQualities();
-            if (qualities && qualities.length > 0) {
-              const target = qualities.find(q => q.group && q.group.includes('160')) ||
-                             qualities[qualities.length - 1];
-              if (target) {
-                player.setQuality(target.group);
-                player.setMuted(true);
-                qualidadeSetada = true;
-                console.log('[TwitchMod] 160p setado via Fiber:', target.group);
-                return;
-              }
-            }
-          }
-          fiber = fiber.return;
-        }
-      }
-      el = el.parentElement;
-    }
-
-    // Fallback menu da Twitch
-    const settingsBtn = document.querySelector('button[data-a-target="player-settings-button"]');
-    if (settingsBtn) {
-      settingsBtn.click();
-      setTimeout(() => {
-        const botoes = Array.from(document.querySelectorAll('button'));
-        const qualBtn = botoes.find(b => {
-          const txt = (b.textContent || '').toLowerCase();
-          return txt.includes('qualidade') || txt.includes('quality');
-        });
-
-        if (qualBtn) {
-          qualBtn.click();
-          setTimeout(() => {
-            const opcoes = Array.from(document.querySelectorAll('div, span, button'));
-            const btn160 = opcoes.find(o => (o.textContent || '').trim().includes('160p'));
-            if (btn160) {
-              btn160.click();
-              qualidadeSetada = true;
-              console.log('[TwitchMod] 160p setado via Menu');
-            }
-            setTimeout(() => {
-              const fechar = document.querySelector('button[data-a-target="player-settings-button"]');
-              if (fechar) fechar.click();
-            }, 150);
-          }, 200);
-        } else {
-          settingsBtn.click();
-        }
-      }, 200);
-    }
-  }
-
-  // 3. Ativar Modo Teatro (mantém chat ativo em segundo plano)
-  function ativarModoTeatro() {
-    const teatroBtn = document.querySelector('button[data-a-target="player-theatre-mode-button"]');
-    if (teatroBtn) {
-      const emTeatro = document.body.classList.contains('theatre-mode') ||
-                       document.querySelector('.channel-root--theatre-mode') !== null;
-      if (!emTeatro) {
-        teatroBtn.click();
+    const alturaAtual = video.videoHeight || 0;
+    if (alturaAtual === 0 || alturaAtual > 180) {
+      const mudouPorFiber = tentarViaReactFiber();
+      if (!mudouPorFiber && alturaAtual > 180) {
+        tentarViaMenuEngrenagem();
       }
     }
   }
 
-  let ciclo = 0;
-  const loop = setInterval(() => {
-    ciclo++;
-    dispensarAvisos();
-    ativarModoTeatro();
-    forcar160p();
-
-    if (ciclo >= 30 && qualidadeSetada) {
-      clearInterval(loop);
-      setInterval(() => {
-        dispensarAvisos();
-        const v = document.querySelector('video');
-        if (v && (!v.muted || v.volume > 0)) {
-          v.muted = true;
-          v.volume = 0;
-        }
-      }, 30000);
-    }
-  }, 1500);
+  setInterval(() => {
+    dispensarAvisosEAbrirChat();
+    gerenciarVideoEQualidade();
+    limparDomPesado();
+  }, 2500);
 })();
 `;
+}
 
-// ─── Criar Card de Stream ───────────────────────────────────────────────────
+// ─── Criar Célula de uma Conta dentro do Card do Canal ──────────────────────
 
-function criarCard(live) {
+function criarCelulaConta(canalNome, conta) {
+  const celula = document.createElement('div');
+  celula.className = 'celula-conta';
+
+  const topo = document.createElement('div');
+  topo.className = 'celula-topo';
+
+  const nomeUser = document.createElement('span');
+  nomeUser.className = 'celula-usuario';
+  nomeUser.textContent = `👤${conta.id}: ${conta.usuario}`;
+
+  const tagChat = document.createElement('span');
+  tagChat.className = 'tag-mini';
+  tagChat.style.borderColor = '#f59e0b';
+  tagChat.style.color = '#fbbf24';
+  tagChat.textContent = '💬...';
+
+  const tagRes = document.createElement('span');
+  tagRes.className = 'tag-mini';
+  tagRes.textContent = '160p...';
+
+  const player = document.createElement('webview');
+  player.className = 'player';
+  player.setAttribute('partition', conta.partition);
+  player.setAttribute('src', `https://www.twitch.tv/${encodeURIComponent(canalNome)}`);
+  player.setAttribute('useragent', UA_CHROME);
+  player.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,backgroundThrottling=no');
+
+  player.addEventListener('dom-ready', () => {
+    player.setAudioMuted(true);
+    // Zoom 0.30 garante largura interna >1000px mesmo na grade 2x2, mantendo o Chat aberto!
+    player.setZoomFactor(0.30);
+    player.executeJavaScript(gerarScriptInjecao(modoUltraEco)).catch(() => {});
+    checarStatusCelula();
+  });
+
+  async function checarStatusCelula() {
+    try {
+      player.setAudioMuted(true);
+      const info = await player.executeJavaScript(`
+        (function() {
+          const chatContainer = document.querySelector('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [data-test-selector="chat-room-component-layout"]');
+          const video = document.querySelector('video');
+          return {
+            chatAtivo: Boolean(chatContainer),
+            alturaVideo: video ? (video.videoHeight || 0) : 0
+          };
+        })()
+      `);
+
+      if (info) {
+        if (info.chatAtivo) {
+          tagChat.style.borderColor = '#00c853';
+          tagChat.style.color = '#00c853';
+          tagChat.textContent = '💬 OK';
+        }
+        if (info.alturaVideo > 0) {
+          const baixa = info.alturaVideo <= 180;
+          tagRes.style.borderColor = baixa ? '#00c853' : '#29b6f6';
+          tagRes.style.color = baixa ? '#00c853' : '#29b6f6';
+          tagRes.textContent = `${baixa ? '🟢' : '📺'} ${info.alturaVideo}p`;
+        }
+      }
+    } catch {}
+  }
+
+  const intervalCheck = setInterval(checarStatusCelula, 4500);
+
+  player.addEventListener('new-window', (evento) => {
+    evento.preventDefault();
+    window.twitchMod.abrirExterno(evento.url);
+  });
+
+  topo.append(nomeUser, tagChat, tagRes);
+  celula.append(topo, player);
+
+  return {
+    celula,
+    player,
+    nomeUser,
+    usuario: conta.usuario,
+    intervalCheck
+  };
+}
+
+// ─── Gerenciar Card do Canal e Sincronizar as 4 Contas nele ─────────────────
+
+function sincronizarCelulasDoCanal(registroCanal) {
+  const contasLogadas = contasAtuais.filter(c => c.logado);
+
+  // Se nenhuma conta estiver logada ainda, usa o Slot 1 como padrão
+  const listaAlvo = contasLogadas.length > 0 ? contasLogadas : [contasAtuais[0]].filter(Boolean);
+  const idsAtivos = listaAlvo.map(c => String(c.id));
+
+  // Remove células de contas que foram desconectadas
+  for (const [slotId, celObj] of Object.entries(registroCanal.celulas)) {
+    if (!idsAtivos.includes(slotId)) {
+      try {
+        clearInterval(celObj.intervalCheck);
+        celObj.player.stop();
+        celObj.player.src = 'about:blank';
+      } catch {}
+      celObj.celula.remove();
+      delete registroCanal.celulas[slotId];
+    }
+  }
+
+  // Adiciona ou atualiza células das contas logadas
+  for (const conta of listaAlvo) {
+    const existente = registroCanal.celulas[conta.id];
+    if (existente) {
+      if (existente.usuario !== conta.usuario) {
+        existente.usuario = conta.usuario;
+        existente.nomeUser.textContent = `👤${conta.id}: ${conta.usuario || 'Não logado'}`;
+        try {
+          existente.player.loadURL(`https://www.twitch.tv/${encodeURIComponent(registroCanal.canal)}`);
+        } catch {}
+      }
+    } else {
+      const novaCelula = criarCelulaConta(registroCanal.canal, conta);
+      registroCanal.celulas[conta.id] = novaCelula;
+      registroCanal.subgrade.appendChild(novaCelula.celula);
+    }
+  }
+}
+
+function criarCardCanal(live) {
   const card = document.createElement('article');
   card.className = 'card';
   card.dataset.canal = live.canal;
@@ -248,102 +504,35 @@ function criarCard(live) {
 
   const canal = document.createElement('span');
   canal.className = 'canal';
-  canal.textContent = live.canal;
+  canal.textContent = `🟣 ${live.canal}`;
 
   const meta = document.createElement('span');
   meta.className = 'meta';
   meta.textContent = live.jogo || live.titulo || '';
 
-  const tagConta = document.createElement('span');
-  tagConta.className = 'modo-economico';
-  tagConta.style.borderColor = '#9147ff';
-  tagConta.style.color = '#bf94ff';
-  tagConta.textContent = 'Verificando...';
-
-  const pillEco = document.createElement('span');
-  pillEco.className = 'modo-economico';
-  pillEco.textContent = '160p MUDO';
-
   const selo = document.createElement('span');
   selo.className = 'selo';
   selo.textContent = 'AO VIVO';
 
-  // ── Webview com sessão compartilhada ──
-  const player = document.createElement('webview');
-  player.className = 'player';
-  player.setAttribute('partition', 'persist:twitch-unica');
-  player.setAttribute('src', urlPlayer(live.canal));
-  player.setAttribute('useragent', UA_CHROME);
-  player.setAttribute(
-    'webpreferences',
-    'contextIsolation=yes,nodeIntegration=no'
-  );
+  const subgrade = document.createElement('div');
+  subgrade.className = 'subgrade-contas';
 
-  player.addEventListener('dom-ready', () => {
-    player.executeJavaScript(SCRIPT_INJECAO).catch((e) => {
-      console.warn('Erro ao injetar script no webview:', e);
-    });
+  topo.append(canal, meta, selo);
+  card.append(topo, subgrade);
 
-    checarStatusWebview();
-  });
-
-  async function checarStatusWebview() {
-    try {
-      const info = await player.executeJavaScript(`
-        (function() {
-          const userBtn = document.querySelector('button[data-a-target="user-menu-toggle"]');
-          const loginBtn = document.querySelector('button[data-a-target="login-button"]');
-          const video = document.querySelector('video');
-          return {
-            logado: !!userBtn,
-            deslogado: !!loginBtn,
-            tocando: video && !video.paused && video.readyState >= 2
-          };
-        })()
-      `);
-
-      if (info) {
-        if (info.logado) {
-          tagConta.style.borderColor = '#00c853';
-          tagConta.style.color = '#00c853';
-          tagConta.textContent = usuarioAtual ? `👤 ${usuarioAtual}` : '👤 Logado';
-        } else if (info.deslogado) {
-          tagConta.style.borderColor = '#e91916';
-          tagConta.style.color = '#e91916';
-          tagConta.textContent = '⚠️ NÃO LOGADO';
-        }
-      }
-    } catch {
-      // Ignora erro de recarregamento
-    }
-  }
-
-  const intervalCheck = setInterval(checarStatusWebview, 4000);
-
-  player.addEventListener('new-window', (evento) => {
-    evento.preventDefault();
-    window.twitchMod.abrirExterno(evento.url);
-  });
-
-  player.addEventListener('did-fail-load', (evento) => {
-    if (!evento.isMainFrame || evento.errorCode === -3) {
-      return;
-    }
-    console.warn(`Falha ao carregar ${live.canal}:`, evento.errorCode, evento.errorDescription);
-  });
-
-  topo.append(canal, meta, tagConta, pillEco, selo);
-  card.append(topo, player);
-
-  return {
+  const registro = {
+    canal: live.canal,
     card,
-    player,
     meta,
-    intervalCheck
+    subgrade,
+    celulas: {}
   };
+
+  sincronizarCelulasDoCanal(registro);
+  return registro;
 }
 
-// ─── Gerenciamento de Cards ─────────────────────────────────────────────────
+// ─── Gerenciamento Geral da Grade ───────────────────────────────────────────
 
 function atualizarVazio() {
   const vazio = document.getElementById('vazio');
@@ -363,58 +552,43 @@ function atualizarVazio() {
 
 function adicionarOuAtualizar(live) {
   const existente = cards[live.canal];
-
   if (existente) {
     existente.meta.textContent = live.jogo || live.titulo || '';
+    sincronizarCelulasDoCanal(existente);
     return;
   }
 
-  cards[live.canal] = criarCard(live);
+  cards[live.canal] = criarCardCanal(live);
   grade.appendChild(cards[live.canal].card);
 }
 
-function remover(canal) {
+function removerCanal(canal) {
   const registro = cards[canal];
+  if (!registro) return;
 
-  if (!registro) {
-    return;
-  }
-
-  try {
-    if (registro.intervalCheck) clearInterval(registro.intervalCheck);
-    registro.player.stop();
-    registro.player.src = 'about:blank';
-  } catch {
-    // Webview já finalizado
+  for (const celObj of Object.values(registro.celulas)) {
+    try {
+      clearInterval(celObj.intervalCheck);
+      celObj.player.stop();
+      celObj.player.src = 'about:blank';
+    } catch {}
   }
 
   registro.card.remove();
   delete cards[canal];
 }
 
-function recarregarPlayers() {
-  for (const [canal, registro] of Object.entries(cards)) {
-    try {
-      registro.player.loadURL(urlPlayer(canal));
-    } catch (erro) {
-      console.warn(`Não foi possível recarregar ${canal}:`, erro.message);
-    }
-  }
-}
-
 // ─── Consulta Periódica de Lives ────────────────────────────────────────────
 
 async function atualizar() {
-  if (consultando) {
-    return;
-  }
-
+  if (consultando) return;
   consultando = true;
 
   try {
     status.textContent = 'Verificando lives…';
 
     const lives = await window.twitchMod.getLives();
+    livesAtuais = lives;
     const online = lives.map(live => live.canal.toLowerCase());
 
     for (const live of lives) {
@@ -424,19 +598,16 @@ async function atualizar() {
 
     for (const canal of Object.keys(cards)) {
       if (!online.includes(canal)) {
-        remover(canal);
+        removerCanal(canal);
       }
     }
 
     atualizarVazio();
 
+    const qtdContas = contasAtuais.filter(c => c.logado).length;
     const hora = new Date().toLocaleTimeString('pt-BR');
-
-    status.textContent = online.length
-      ? `${online.length} live(s) ao vivo — atualizado às ${hora}`
-      : `Nenhuma live ao vivo — atualizado às ${hora}`;
+    status.textContent = `${online.length} live(s) × ${qtdContas} conta(s) — ${hora}`;
   } catch (erro) {
-    console.error(erro);
     status.textContent = `Erro: ${erro.message}`;
   } finally {
     consultando = false;
@@ -445,8 +616,8 @@ async function atualizar() {
 
 async function iniciar() {
   try {
-    const loginInfo = await window.twitchMod.checarLogin();
-    atualizarIndicadorSessao(loginInfo);
+    contasAtuais = await window.twitchMod.checarContas();
+    renderizarBarraContas();
 
     const cfg = await window.twitchMod.getConfig();
     intervalo = Math.max(30, Number(cfg.intervalo) || 60);
@@ -454,15 +625,17 @@ async function iniciar() {
     await atualizar();
     setInterval(atualizar, intervalo * 1000);
   } catch (erro) {
-    console.error(erro);
-    status.textContent = `Erro de configuração: ${erro.message}`;
+    status.textContent = `Erro: ${erro.message}`;
   }
 }
 
-if (typeof window.twitchMod.aoAtualizarLogin === 'function') {
-  window.twitchMod.aoAtualizarLogin((info) => {
-    atualizarIndicadorSessao(info);
-    setTimeout(recarregarPlayers, 1500);
+if (typeof window.twitchMod.aoAtualizarContas === 'function') {
+  window.twitchMod.aoAtualizarContas((novasContas) => {
+    contasAtuais = novasContas;
+    renderizarBarraContas();
+    for (const registro of Object.values(cards)) {
+      sincronizarCelulasDoCanal(registro);
+    }
   });
 }
 
