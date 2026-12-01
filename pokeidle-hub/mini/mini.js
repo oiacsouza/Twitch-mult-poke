@@ -173,7 +173,9 @@
 
     setInterval(async () => {
       const m = await hub.getMetrics();
-      $('#m-metrics').textContent = `RAM: ${m.ramMb} MB · CPU: ${m.cpuPct}%`;
+      const cpuStr = m.sysCpuPct != null ? `${m.sysCpuPct}%` : `${m.cpuPct}%`;
+      const tempStr = m.tempC != null ? ` · 🌡️ ${m.tempC}°C` : '';
+      $('#m-metrics').textContent = `RAM: ${m.ramMb} MB · CPU: ${cpuStr}${tempStr}`;
       state = await hub.getAccountsState();
       render();
     }, 5000);

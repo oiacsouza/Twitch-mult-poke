@@ -1202,7 +1202,10 @@
     $('#mini-conn-badge').textContent = `Online (${r.mode === 'mini' ? 'Mini' : 'Full'})`;
     $('#mini-conn-badge').style.borderColor = '#26734a';
     $('#btn-mini-disconnect').style.display = 'inline-block';
-    $('#mini-sys-metrics').textContent = `Mini-PC RAM: ${fmtNum(r.ramMb)} MB · CPU: ${r.cpuPct}% (${escapeHost(r.hostname)})`;
+    const cpuTxt = r.sysCpuPct != null ? `${r.sysCpuPct}%` : `${r.cpuPct}%`;
+    const tempTxt = r.tempC != null ? ` · 🌡️ ${r.tempC}°C` : '';
+    const osRamTxt = r.sysRamUsedMb != null ? ` · RAM OS: ${fmtNum(r.sysRamUsedMb)}/${fmtNum(r.sysRamTotalMb)} MB` : '';
+    $('#mini-sys-metrics').textContent = `Mini-PC CPU: ${cpuTxt}${tempTxt}${osRamTxt} · Hub: ${fmtNum(r.ramMb)} MB (${escapeHost(r.hostname)})`;
     $('#mini-conn-msg').textContent = 'Conectado pela rede local — pronto para transferir contas ou espiar.';
     renderMiniPcPanel();
     return true;
@@ -1267,7 +1270,7 @@
         ondeBadge = `🐧 No Mini-PC (${rem.videoMode === 'headless' ? 'Sem Vídeo' : 'Vídeo'})`;
         acoes = `
           <button class="sm primary m-act" data-a="to-local">📥 Puxar p/ Aqui</button>
-          <button class="sm m-act ${t.ecoActive ? 'active' : ''}" data-a="eco">🎮 Eco</button>
+          <button class="sm m-act ${t.ecoActive ? 'active' : ''}" data-a="eco">${t.ecoActive ? '⚡ Ultra' : '🎮 Eco'}</button>
           <button class="sm m-act" data-a="peek">👁️ Print</button>
           <button class="sm m-act" data-a="reload">🔄</button>
         `;

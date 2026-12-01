@@ -713,6 +713,69 @@ ipcMain.handle('hub:reload-game', (_ev, targetAccountId) => {
   return false;
 });
 
+let prevSysCpuSample = null;
+
+function lerCpuSistemaPct() {
+  try {
+    const cpus = require('os').cpus();
+    if (!cpus || !cpus.length) return null;
+    let idle = 0;
+    let total = 0;
+    for (const c of cpus) {
+      const t = c.times || {};
+      idle += t.idle || 0;
+      total += (t.user || 0) + (t.nice || 0) + (t.sys || 0) + (t.idle || 0) + (t.irq || 0);
+    }
+    if (!prevSysCpuSample) {
+      prevSysCpuSample = { idle, total };
+      return null;
+    }
+    const dTotal = total - prevSysCpuSample.total;
+    const dIdle = idle - prevSysCpuSample.idle;
+    prevSysCpuSample = { idle, total };
+    if (dTotal <= 0) return null;
+    return Number((((dTotal - dIdle) / dTotal) * 100).toFixed(1));
+  } catch {
+    return null;
+  }
+}
+
+function lerTempCpuLinux() {
+  if (process.platform !== 'linux') return null;
+  let maxC = null;
+  try {
+    const dirs = fs.readdirSync('/sys/class/thermal');
+    for (const d of dirs) {
+      if (!d.startsWith('thermal_zone')) continue;
+      const raw = fs.readFileSync(`/sys/class/thermal/${d}/temp`, 'utf8').trim();
+      const c = Number(raw) / 1000;
+      if (Number.isFinite(c) && c >= 15 && c <= 115 && (maxC === null || c > maxC)) {
+        maxC = Math.round(c);
+      }
+    }
+  } catch {}
+  return maxC;
+}
+
+function lerRamSistemaMb() {
+  const osMod = require('os');
+  const totalMb = Math.round(osMod.totalmem() / (1024 * 1024));
+  if (process.platform === 'linux') {
+    try {
+      const txt = fs.readFileSync('/proc/meminfo', 'utf8');
+      const mTot = txt.match(/^MemTotal:\s+(\d+)\s+kB/m);
+      const mAvail = txt.match(/^MemAvailable:\s+(\d+)\s+kB/m);
+      if (mTot && mAvail) {
+        const totMb = Math.round(Number(mTot[1]) / 1024);
+        const availMb = Math.round(Number(mAvail[1]) / 1024);
+        return { usedMb: Math.max(0, totMb - availMb), totalMb: totMb };
+      }
+    } catch {}
+  }
+  const freeMb = Math.round(osMod.freemem() / (1024 * 1024));
+  return { usedMb: Math.max(0, totalMb - freeMb), totalMb };
+}
+
 function getMetricsSnapshot() {
   const appMetrics = app.getAppMetrics();
   let ramMb = 0;
@@ -722,9 +785,14 @@ function getMetricsSnapshot() {
     cpuPct += m.cpu?.percentCPUUsage || 0;
   }
   const cur = getAccount(activeAccountId);
+  const sysRam = lerRamSistemaMb();
   return {
     ramMb: Math.round(ramMb),
     cpuPct: Number(cpuPct.toFixed(1)),
+    sysCpuPct: lerCpuSistemaPct(),
+    tempC: lerTempCpuLinux(),
+    sysRamUsedMb: sysRam.usedMb,
+    sysRamTotalMb: sysRam.totalMb,
     processCount: appMetrics.length,
     accountId: cur.id,
     videoMode: cur.videoMode,
