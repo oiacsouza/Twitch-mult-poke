@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('twitchMod', {
   deslogarConta: (slotId) => ipcRenderer.invoke('deslogar-conta', slotId),
   login: (slotId) => ipcRenderer.send('login', slotId),
   abrirExterno: (url) => ipcRenderer.send('abrir-externo', url),
+  setWebviewFps: (fps) => ipcRenderer.send('set-webview-fps', fps),
   aoAtualizarContas: (callback) => {
     ipcRenderer.on('twitch-contas-atualizadas', (_evento, dados) => {
       callback(dados);

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, session, webContents } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -888,6 +888,29 @@ ipcMain.handle('salvar-auth-token', async (_evento, slotId, tokenString) => {
   }
 });
 
+let currentWebviewFps = 2;
+
+ipcMain.on('set-webview-fps', (_ev, fpsRaw) => {
+  const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 2)));
+  currentWebviewFps = fps;
+  for (const wc of webContents.getAllWebContents()) {
+    try {
+      if (!wc.isDestroyed() && wc.getType() === 'webview') {
+        wc.setFrameRate(fps);
+      }
+    } catch {}
+  }
+});
+
+app.on('web-contents-created', (_ev, contents) => {
+  if (contents.getType() === 'webview') {
+    try {
+      contents.setFrameRate(currentWebviewFps);
+      contents.setAudioMuted(true);
+    } catch {}
+  }
+});
+
 ipcMain.on('login', (_evento, slotId) => {
   abrirLoginSlot(slotId || 1);
 });
@@ -931,6 +954,7 @@ app.whenReady().then(async () => {
     });
 
     janelaPrincipal.loadFile(path.join(__dirname, 'public', 'index.html'));
+    try { janelaPrincipal.webContents.setFrameRate(10); } catch {}
 
     janelaPrincipal.webContents.setWindowOpenHandler(({ url }) => {
       shell.openExternal(url);
@@ -947,25 +971,36 @@ app.whenReady().then(async () => {
       });
       setTimeout(async () => {
         try {
-          const summary = await janelaPrincipal.webContents.executeJavaScript(`(() => ({
-            status: document.getElementById('status')?.textContent || '',
-            painelAtivo: document.getElementById('painel-oculto')?.classList.contains('ativo'),
-            contas: document.querySelectorAll('#barra-contas .slot-conta.conectada').length,
-            painelCards: document.querySelectorAll('#painel-oculto .painel-card').length,
-            webviews: document.querySelectorAll('webview').length,
-            m3u8Test: true
-          }))()`);
+          const summary = await janelaPrincipal.webContents.executeJavaScript(`(() => {
+            const wvs = Array.from(document.querySelectorAll('webview'));
+            const carregados = wvs.filter((w) => /^https?:\\/\\//i.test(w.getAttribute('src') || '')).length;
+            return {
+              status: document.getElementById('status')?.textContent || '',
+              painelAtivo: document.getElementById('painel-oculto')?.classList.contains('ativo'),
+              contas: document.querySelectorAll('#barra-contas .slot-conta.conectada').length,
+              painelCards: document.querySelectorAll('#painel-oculto .painel-card').length,
+              webviews: wvs.length,
+              webviewsLoaded: carregados,
+              m3u8Test: true
+            };
+          })()`);
           const m3u8Fake = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nhttp://hi\n#EXT-X-STREAM-INF:BANDWIDTH=230000,RESOLUTION=284x160\nhttp://lo\n';
           const filtered = manterMenorVarianteM3U8(m3u8Fake);
           const m3u8Ok = filtered.includes('http://lo') && !filtered.includes('http://hi');
-          const ok = uiErrors === 0 && summary.contas === 4 && summary.painelAtivo && summary.webviews >= 2 && m3u8Ok;
+          const ok =
+            uiErrors === 0 &&
+            summary.contas === 4 &&
+            summary.painelAtivo &&
+            summary.webviews >= 2 &&
+            summary.webviewsLoaded === summary.webviews &&
+            m3u8Ok;
           console.log('[TWITCH_SMOKE]', JSON.stringify({ ...summary, uiErrors, m3u8Ok, PASS: ok }));
           app.exit(ok ? 0 : 2);
         } catch (err) {
           console.error('[TWITCH_SMOKE] erro:', err);
           app.exit(1);
         }
-      }, 9500);
+      }, 15000);
     }
   } catch (erro) {
     console.error('Erro ao iniciar:', erro);

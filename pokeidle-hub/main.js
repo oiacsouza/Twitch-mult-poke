@@ -413,6 +413,9 @@ async function conectarConta(accountId, opts = {}) {
   acc.view = view;
   acc.connected = true;
   acc.autoEcoDone = false;
+  acc.autoEcoTries = 0;
+  acc.autoEcoManualOff = false;
+  acc.lastAutoEcoAt = 0;
   acc.telemetry = createEmptyTelemetry();
   if (opts.makeActive || opts.switchTo) activeAccountId = acc.id;
 
@@ -441,6 +444,9 @@ function desconectarConta(accountId) {
   acc.view = null;
   acc.connected = false;
   acc.autoEcoDone = false;
+  acc.autoEcoTries = 0;
+  acc.autoEcoManualOff = false;
+  acc.lastAutoEcoAt = 0;
   acc.telemetry = createEmptyTelemetry();
   if (activeAccountId === accountId) {
     const prox = ACCOUNT_SLOTS.find((s) => accounts.get(s.id)?.connected);
@@ -469,13 +475,21 @@ function atualizarTelemetriaConta(acc, type, payload) {
       t.farmSession.startGold = Number(t.player.gold) || 0;
       t.farmSession.startLevel = Number(t.player.level) || 0;
     }
-    if (IS_MINI && type === 'player-state' && acc.videoMode === 'headless' && !acc.autoEcoDone) {
-      acc.autoEcoDone = true;
-      setTimeout(() => {
-        if (acc.view && !acc.view.webContents.isDestroyed() && acc.videoMode === 'headless') {
-          acc.view.webContents.send('game:command', 'set-game-eco', { active: true });
-        }
-      }, 1400);
+    if (typeof payload.ecoActive === 'boolean') {
+      t.ecoActive = payload.ecoActive;
+    }
+    if (IS_MINI && acc.videoMode === 'headless' && !t.ecoActive && !acc.autoEcoManualOff && (acc.autoEcoTries || 0) < 3) {
+      const agora = Date.now();
+      if (type === 'player-state' || (agora - (acc.lastAutoEcoAt || 0) > 8000)) {
+        acc.autoEcoDone = true;
+        acc.autoEcoTries = (acc.autoEcoTries || 0) + 1;
+        acc.lastAutoEcoAt = agora;
+        setTimeout(() => {
+          if (acc.view && !acc.view.webContents.isDestroyed() && acc.videoMode === 'headless' && !acc.telemetry.ecoActive) {
+            acc.view.webContents.send('game:command', 'set-game-eco', { active: true });
+          }
+        }, type === 'player-state' ? 1600 : 400);
+      }
     }
   } else if (type === 'battle-events' && Array.isArray(payload)) {
     for (const e of payload) {
@@ -541,6 +555,8 @@ ipcMain.on('game:event', (ev, payload) => {
 ipcMain.on('hub:game-command', (_ev, cmd, args, targetAccountId) => {
   const acc = getAccount(targetAccountId || activeAccountId);
   if (acc?.view && !acc.view.webContents.isDestroyed()) {
+    if (cmd === 'toggle-game-eco') acc.autoEcoManualOff = !!acc.telemetry?.ecoActive;
+    else if (cmd === 'set-game-eco') acc.autoEcoManualOff = args?.active === false;
     acc.view.webContents.send('game:command', cmd, args || {});
   }
 });
@@ -866,8 +882,10 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
         if (action === 'reload' && acc?.view && !acc.view.webContents.isDestroyed()) {
           acc.view.webContents.reload();
         } else if (action === 'toggle-eco' && acc?.view && !acc.view.webContents.isDestroyed()) {
+          acc.autoEcoManualOff = !!acc.telemetry?.ecoActive;
           acc.view.webContents.send('game:command', 'toggle-game-eco', {});
         } else if (action === 'set-eco' && acc?.view && !acc.view.webContents.isDestroyed()) {
+          acc.autoEcoManualOff = active === false;
           acc.view.webContents.send('game:command', 'set-game-eco', { active: active !== false });
         } else if ((action === 'video-headless' || action === 'video-normal') && acc) {
           acc.videoMode = action === 'video-normal' ? 'normal' : 'headless';

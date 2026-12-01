@@ -123,20 +123,22 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
 
       const abrirConfigDesempenho = (cb) => {
-        const btnCfg = document.querySelector('.menu-topo button[data-modal="configuracoes"]');
+        const btnCfg = document.querySelector('#btn-config, .menu-topo button[data-modal="configuracoes"]');
         if (!btnCfg) return false;
         btnCfg.click();
         setTimeout(() => {
           try {
             document.querySelector('#cfg-aba-desempenho, .cfg-cat[data-cfg-cat="desempenho"]')?.click();
             cb();
-            const btnFechar = document.querySelector('#modal-fechar');
-            if (btnFechar && btnFechar.offsetParent !== null) btnFechar.click();
+            const modal = document.querySelector('#modal');
+            if (modal && !modal.classList.contains('hidden')) {
+              document.querySelector('#modal-fechar')?.click();
+            }
           } catch {}
           setTimeout(() => {
             postToPreload('game-eco-state', { ativo: detectarEcoOuUltraAtivo() });
           }, 120);
-        }, 140);
+        }, 160);
         return true;
       };
 
@@ -144,7 +146,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         // Sai primeiro do antigo modo economia caso esteja ativo para migrar limpo ao Modo Ultra
         if (ecoOn) {
           const btnSairEco = document.querySelector('#eco-sair');
-          if (btnSairEco && btnSairEco.offsetParent !== null) btnSairEco.click();
+          if (btnSairEco) btnSairEco.click();
         }
         const disparou = abrirConfigDesempenho(() => {
           const swOpt = document.querySelector('#cfg-otimizado');
@@ -165,9 +167,9 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } else {
         const btnSairUltra = document.querySelector('#ultra-sair');
         const btnSairEco = document.querySelector('#eco-sair');
-        if (btnSairUltra && btnSairUltra.offsetParent !== null) {
+        if (ultraOn && btnSairUltra) {
           btnSairUltra.click();
-        } else if (btnSairEco && btnSairEco.offsetParent !== null) {
+        } else if (ecoOn && btnSairEco) {
           btnSairEco.click();
         } else {
           abrirConfigDesempenho(() => {
@@ -181,7 +183,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
       setTimeout(() => {
         postToPreload('game-eco-state', { ativo: detectarEcoOuUltraAtivo() });
-      }, 240);
+      }, 260);
     } catch {}
   }
   const EVENTOS_BATALHA_UTEIS = new Set([
@@ -375,6 +377,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           xpNivel: m.estado.xpNivel,
           xpProximo: m.estado.xpProximo,
           pvp: m.estado.pvp || null,
+          ecoActive: detectarEcoOuUltraAtivo(),
         });
       } else if (m.t === 'estado' && m.estado) {
         postToPreload('player-delta', {
@@ -387,6 +390,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           xpNivel: m.estado.xpNivel,
           xpProximo: m.estado.xpProximo,
           pvp: m.estado.pvp,
+          ecoActive: detectarEcoOuUltraAtivo(),
         });
       } else if (m.t === 'market') {
         if (m.aba === 'anuncio') {

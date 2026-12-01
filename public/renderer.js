@@ -86,6 +86,7 @@ function atualizarVisualModoOculto() {
     btnOcultarPlayers.style.borderColor = modoOculto ? '#00c853' : '#4b4b54';
     btnOcultarPlayers.style.color = modoOculto ? '#00c853' : '#e4e4e7';
   }
+  try { window.twitchMod?.setWebviewFps?.(modoOculto ? 2 : 15); } catch {}
   renderizarPainelOculto();
 }
 
@@ -516,7 +517,13 @@ function renderizarPainelOculto() {
         <div style="color:#adadb8;font-size:11px;">Player: ${tempoStr}</div>
       `;
       cellEl.querySelector('.btn-rec').onclick = () => {
-        try { c.player.reload(); } catch {}
+        try {
+          if (!c.player.getAttribute('src') && c.loadItem?.url) {
+            c.player.setAttribute('src', c.loadItem.url);
+          } else {
+            c.player.reload();
+          }
+        } catch {}
       };
       grid.appendChild(cellEl);
     }
@@ -527,17 +534,39 @@ function renderizarPainelOculto() {
 // Fila sequencial estrita: só inicia o próximo <webview> quando o anterior terminar dom-ready + pausa curta
 const filaCarga = [];
 let carregandoWebview = false;
+let filaTimerAgendado = null;
+
+function agendarProcessamentoFila(ms = 120) {
+  if (filaTimerAgendado) return;
+  filaTimerAgendado = setTimeout(() => {
+    filaTimerAgendado = null;
+    processarFilaCarga();
+  }, ms);
+}
 
 function processarFilaCarga() {
   if (carregandoWebview || !filaCarga.length) return;
   filaCarga.sort((a, b) => Number(a.contaId) - Number(b.contaId));
   const item = filaCarga.shift();
-  if (!item || !item.player || !item.player.isConnected || item.cancelado) {
-    setTimeout(processarFilaCarga, 50);
+  if (!item || !item.player || item.cancelado) {
+    agendarProcessamentoFila(80);
+    return;
+  }
+  if (!item.player.isConnected) {
+    if ((item.retries = (item.retries || 0) + 1) <= 30) {
+      filaCarga.unshift(item);
+      agendarProcessamentoFila(150);
+      return;
+    }
+    agendarProcessamentoFila(80);
     return;
   }
 
   carregandoWebview = true;
+  if (item.registroCel && !item.registroCel.chatOk) {
+    item.registroCel.chatTxt = '⏳ abrindo...';
+    agendarRenderPainelOculto();
+  }
   let liberou = false;
   const liberar = () => {
     if (liberou) return;
@@ -547,10 +576,10 @@ function processarFilaCarga() {
     setTimeout(() => {
       carregandoWebview = false;
       processarFilaCarga();
-    }, 2200);
+    }, 1200);
   };
   const onPronto = () => liberar();
-  const maxTimer = setTimeout(liberar, 11000);
+  const maxTimer = setTimeout(liberar, 8000);
   item.player.addEventListener('dom-ready', onPronto, { once: true });
   try {
     item.player.setAttribute('src', item.url);
@@ -559,10 +588,11 @@ function processarFilaCarga() {
   }
 }
 
-function agendarCargaWebview(player, url, contaId) {
-  const item = { player, url, contaId, cancelado: false };
+function agendarCargaWebview(player, url, contaId, registroCel = null) {
+  const item = { player, url, contaId, registroCel, cancelado: false, retries: 0 };
   filaCarga.push(item);
-  processarFilaCarga();
+  // Aguarda card ser anexado ao DOM (#grade.appendChild) antes de disparar
+  agendarProcessamentoFila(120);
   return item;
 }
 
@@ -638,7 +668,7 @@ function criarCelulaConta(canalNome, conta) {
   };
 
   const url = `https://www.twitch.tv/${encodeURIComponent(canalNome)}`;
-  registroCel.loadItem = agendarCargaWebview(player, url, conta.id);
+  registroCel.loadItem = agendarCargaWebview(player, url, conta.id, registroCel);
 
   player.addEventListener('dom-ready', () => {
     player.setAudioMuted(true);
@@ -646,6 +676,8 @@ function criarCelulaConta(canalNome, conta) {
     player.setZoomFactor(0.35);
     aplicarCssEcoCelula(registroCel);
     player.executeJavaScript(gerarScriptInjecao()).catch(() => {});
+    if (!registroCel.chatOk) registroCel.chatTxt = '🔄 chat...';
+    agendarRenderPainelOculto();
     checarStatusCelula();
   });
 
@@ -985,7 +1017,7 @@ async function iniciar() {
     intervalo = Math.max(30, Number(cfg.intervalo) || 60);
     if (selPerfilFarm) selPerfilFarm.value = perfilFarm;
 
-    await atualizarSaldosBg();
+    atualizarSaldosBg().then(() => agendarRenderPainelOculto());
     await atualizar();
     setInterval(atualizar, intervalo * 1000);
     setInterval(atualizarSaldosBg, 180 * 1000);
