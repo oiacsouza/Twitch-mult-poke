@@ -25,8 +25,8 @@ app.commandLine.appendSwitch('log-level', '3');
 // Agrupa os webviews do domínio twitch.tv por sessão (reduz drasticamente o uso de RAM)
 app.commandLine.appendSwitch('process-per-site');
 
-// Desativa gravação de cache de vídeo no HD mecânico
-app.commandLine.appendSwitch('disk-cache-size', '1');
+// Mantém cache leve de JS/V8 (64MB) para não recompilar Twitch a cada boot, sem cachear vídeo no HDD
+app.commandLine.appendSwitch('disk-cache-size', '67108864');
 app.commandLine.appendSwitch('media-cache-size', '1');
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 if (process.platform === 'linux') {
@@ -510,6 +510,8 @@ function configurarTodasSessoes() {
     '*://*.jtvnw.net/badges/*',
     '*://*.jtvnw.net/jtv_user_pictures/*',
     '*://*.jtvnw.net/previews-ttv/*',
+    '*://*.jtvnw.net/ttv-boxart/*',
+    '*://*.jtvnw.net/ttv-static-images/*',
     '*://clips-media-assets2.twitch.tv/*'
   ];
 

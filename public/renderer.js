@@ -18,14 +18,17 @@ let slotSelecionadoModal = 1;
 let intervalo = 60;
 let maxLivesSimultaneas = 2;
 let maxContasAtivas = 4;
+let modoRodizio = true;
+let rodizioSecIndex = 0;
 let consultando = false;
 let saldosCache = { saldosPorConta: {}, parceirosMap: {} };
-let proximoSlotCargaAt = 0;
+let lastPainelRenderAt = 0;
+let painelRenderTimer = null;
 
-// Padrão Ultra-Eco + Painel Oculto ligados para não matar a CPU do Mini-PC
+// Padrão: Painel Oculto + Ultra-Eco + C1 Fixa + Rodízio C2-C4 (só 3 players pro i3-5005U)
 let modoUltraEco = localStorage.getItem('modoUltraEco') !== 'false';
 let modoOculto = localStorage.getItem('ocultarPlayers') !== 'false';
-let perfilFarm = localStorage.getItem('perfilFarm') || '4-2';
+let perfilFarm = localStorage.getItem('perfilFarm') || 'rot-1';
 
 const ULTRA_ECO_CSS = `
   *, *::before, *::after {
@@ -61,7 +64,14 @@ const UA_CHROME =
   'Chrome/131.0.0.0 Safari/537.36';
 
 function aplicarPerfilFarm(val) {
-  perfilFarm = val || '4-2';
+  perfilFarm = val || 'rot-1';
+  if (perfilFarm === 'rot-1') {
+    modoRodizio = true;
+    maxContasAtivas = 4;
+    maxLivesSimultaneas = 2;
+    return;
+  }
+  modoRodizio = false;
   const [cStr, lStr] = String(perfilFarm).split('-');
   maxContasAtivas = Math.max(1, Math.min(4, Number(cStr) || 4));
   maxLivesSimultaneas = Math.max(1, Math.min(2, Number(lStr) || 2));
@@ -427,7 +437,7 @@ function gerarScriptInjecao() {
     gerenciarVideoEQualidade();
     coletarBauEVerificarErros();
     limparDomPesado();
-  }, 3500);
+  }, 6000);
 })();
 `;
 }
@@ -449,6 +459,22 @@ function escHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
+}
+
+function agendarRenderPainelOculto(imediato = false) {
+  if (!painelOculto || !modoOculto) return;
+  const agora = Date.now();
+  if (imediato || agora - lastPainelRenderAt >= 2800) {
+    lastPainelRenderAt = agora;
+    if (painelRenderTimer) { clearTimeout(painelRenderTimer); painelRenderTimer = null; }
+    renderizarPainelOculto();
+  } else if (!painelRenderTimer) {
+    painelRenderTimer = setTimeout(() => {
+      painelRenderTimer = null;
+      lastPainelRenderAt = Date.now();
+      renderizarPainelOculto();
+    }, 2800 - (agora - lastPainelRenderAt));
+  }
 }
 
 function renderizarPainelOculto() {
@@ -498,34 +524,52 @@ function renderizarPainelOculto() {
   }
 }
 
+// Fila sequencial estrita: só inicia o próximo <webview> quando o anterior terminar dom-ready + pausa curta
+const filaCarga = [];
+let carregandoWebview = false;
+
+function processarFilaCarga() {
+  if (carregandoWebview || !filaCarga.length) return;
+  filaCarga.sort((a, b) => Number(a.contaId) - Number(b.contaId));
+  const item = filaCarga.shift();
+  if (!item || !item.player || !item.player.isConnected || item.cancelado) {
+    setTimeout(processarFilaCarga, 50);
+    return;
+  }
+
+  carregandoWebview = true;
+  let liberou = false;
+  const liberar = () => {
+    if (liberou) return;
+    liberou = true;
+    item.player.removeEventListener('dom-ready', onPronto);
+    clearTimeout(maxTimer);
+    setTimeout(() => {
+      carregandoWebview = false;
+      processarFilaCarga();
+    }, 2200);
+  };
+  const onPronto = () => liberar();
+  const maxTimer = setTimeout(liberar, 11000);
+  item.player.addEventListener('dom-ready', onPronto, { once: true });
+  try {
+    item.player.setAttribute('src', item.url);
+  } catch {
+    liberar();
+  }
+}
+
 function agendarCargaWebview(player, url, contaId) {
-  const agora = Date.now();
-  const ehConta1 = Number(contaId) === 1;
-  const passoMs = 3200;
-  let delay = 0;
-  if (ehConta1 && proximoSlotCargaAt <= agora + 1000) {
-    delay = 0;
-    proximoSlotCargaAt = agora + passoMs;
-  } else {
-    const inicio = Math.max(agora, proximoSlotCargaAt);
-    delay = inicio - agora;
-    proximoSlotCargaAt = inicio + passoMs;
-  }
-  if (delay <= 80) {
-    player.setAttribute('src', url);
-    return null;
-  }
-  return setTimeout(() => {
-    try {
-      if (player.isConnected) player.setAttribute('src', url);
-    } catch {}
-  }, delay);
+  const item = { player, url, contaId, cancelado: false };
+  filaCarga.push(item);
+  processarFilaCarga();
+  return item;
 }
 
 function desligarCelula(celObj) {
   if (!celObj) return;
   try {
-    if (celObj.loadTimer) clearTimeout(celObj.loadTimer);
+    if (celObj.loadItem) celObj.loadItem.cancelado = true;
     if (celObj.intervalCheck) clearInterval(celObj.intervalCheck);
     celObj.player?.stop?.();
     if (celObj.player) celObj.player.src = 'about:blank';
@@ -589,12 +633,12 @@ function criarCelulaConta(canalNome, conta) {
     baus: 0,
     ultimoTempoVideo: -1,
     ticksTravado: 0,
-    loadTimer: null,
+    loadItem: null,
     intervalCheck: null,
   };
 
   const url = `https://www.twitch.tv/${encodeURIComponent(canalNome)}`;
-  registroCel.loadTimer = agendarCargaWebview(player, url, conta.id);
+  registroCel.loadItem = agendarCargaWebview(player, url, conta.id);
 
   player.addEventListener('dom-ready', () => {
     player.setAudioMuted(true);
@@ -661,11 +705,11 @@ function criarCelulaConta(canalNome, conta) {
         registroCel.saldoTxt = `💰${Number(sAtual).toLocaleString('pt-BR')}`;
         tagSaldo.textContent = registroCel.saldoTxt;
       }
-      renderizarPainelOculto();
+      agendarRenderPainelOculto();
     } catch {}
   }
 
-  registroCel.intervalCheck = setInterval(checarStatusCelula, 5000);
+  registroCel.intervalCheck = setInterval(checarStatusCelula, 15000);
 
   player.addEventListener('new-window', (evento) => {
     evento.preventDefault();
@@ -680,14 +724,26 @@ function criarCelulaConta(canalNome, conta) {
 
 // ─── Gerenciar Card do Canal e Sincronizar as Contas nele ───────────────────
 
-function sincronizarCelulasDoCanal(registroCanal) {
+function sincronizarCelulasDoCanal(registroCanal, idxCanal = null) {
   const contasLogadas = contasAtuais.filter(c => c.logado);
 
   // Prioriza Conta 1 primeiro e limita conforme perfil escolhido (i3-5005U)
   const ordenadas = (contasLogadas.length > 0 ? contasLogadas : [contasAtuais[0]].filter(Boolean))
     .slice()
     .sort((a, b) => Number(a.id) - Number(b.id));
-  const listaAlvo = ordenadas.slice(0, maxContasAtivas);
+
+  let listaAlvo = [];
+  if (modoRodizio) {
+    const pos = idxCanal !== null ? idxCanal : Math.max(0, Object.keys(cards).indexOf(registroCanal.canal));
+    const principal = ordenadas[0];
+    const secundarias = ordenadas.slice(1);
+    if (principal) listaAlvo.push(principal);
+    if (pos === 0 && secundarias.length > 0) {
+      listaAlvo.push(secundarias[rodizioSecIndex % secundarias.length]);
+    }
+  } else {
+    listaAlvo = ordenadas.slice(0, maxContasAtivas);
+  }
   const idsAtivos = listaAlvo.map(c => String(c.id));
 
   for (const [slotId, celObj] of Object.entries(registroCanal.celulas)) {
@@ -714,10 +770,10 @@ function sincronizarCelulasDoCanal(registroCanal) {
       registroCanal.subgrade.appendChild(novaCelula.celula);
     }
   }
-  renderizarPainelOculto();
+  agendarRenderPainelOculto();
 }
 
-function criarCardCanal(live) {
+function criarCardCanal(live, idxCanal = 0) {
   const card = document.createElement('article');
   card.className = 'card';
   card.dataset.canal = live.canal;
@@ -751,7 +807,7 @@ function criarCardCanal(live) {
     celulas: {}
   };
 
-  sincronizarCelulasDoCanal(registro);
+  sincronizarCelulasDoCanal(registro, idxCanal);
   return registro;
 }
 
@@ -773,15 +829,15 @@ function atualizarVazio() {
   }
 }
 
-function adicionarOuAtualizar(live) {
+function adicionarOuAtualizar(live, idxCanal = 0) {
   const existente = cards[live.canal];
   if (existente) {
     existente.meta.textContent = live.jogo || live.titulo || '';
-    sincronizarCelulasDoCanal(existente);
+    sincronizarCelulasDoCanal(existente, idxCanal);
     return;
   }
 
-  cards[live.canal] = criarCardCanal(live);
+  cards[live.canal] = criarCardCanal(live, idxCanal);
   grade.appendChild(cards[live.canal].card);
 }
 
@@ -895,8 +951,8 @@ async function atualizar() {
     const ativasFarm = escolherMelhoresLives(livesAtuais);
     const idsAtivas = ativasFarm.map((live) => live.canal.toLowerCase());
 
-    for (const live of ativasFarm) {
-      adicionarOuAtualizar(live);
+    for (let i = 0; i < ativasFarm.length; i++) {
+      adicionarOuAtualizar(ativasFarm[i], i);
     }
 
     for (const canal of Object.keys(cards)) {
@@ -907,11 +963,12 @@ async function atualizar() {
 
     atualizarVazio();
     atualizarTotalBausUi();
-    renderizarPainelOculto();
+    agendarRenderPainelOculto(true);
 
-    const qtdContas = Math.min(maxContasAtivas, contasAtuais.filter(c => c.logado).length);
+    const totalPlayers = Object.values(cards).reduce((s, r) => s + Object.keys(r.celulas).length, 0);
     const hora = new Date().toLocaleTimeString('pt-BR');
-    status.textContent = `Farm 24/7: ${idsAtivas.length}/${livesAtuais.length} lives (${idsAtivas.join(', ') || 'nenhuma'}) · ${qtdContas} contas — ${hora}`;
+    const tagModo = modoRodizio ? `Rodízio (C1+sec)` : `${maxContasAtivas} contas`;
+    status.textContent = `Farm: ${idsAtivas.length}/${livesAtuais.length} lives · ${totalPlayers} players (${tagModo}) — ${hora}`;
   } catch (erro) {
     status.textContent = `Erro: ${erro.message}`;
   } finally {
@@ -926,15 +983,19 @@ async function iniciar() {
 
     const cfg = await window.twitchMod.getConfig();
     intervalo = Math.max(30, Number(cfg.intervalo) || 60);
-    if (!localStorage.getItem('perfilFarm') && cfg.maxLivesSimultaneas) {
-      aplicarPerfilFarm(`4-${cfg.maxLivesSimultaneas}`);
-      if (selPerfilFarm) selPerfilFarm.value = perfilFarm;
-    }
+    if (selPerfilFarm) selPerfilFarm.value = perfilFarm;
 
     await atualizarSaldosBg();
     await atualizar();
     setInterval(atualizar, intervalo * 1000);
     setInterval(atualizarSaldosBg, 180 * 1000);
+    // No modo rodízio leve, alterna C2 -> C3 -> C4 a cada 60 min mantendo C1 fixa 24/7
+    setInterval(() => {
+      if (modoRodizio) {
+        rodizioSecIndex++;
+        atualizar();
+      }
+    }, 60 * 60 * 1000);
   } catch (erro) {
     status.textContent = `Erro: ${erro.message}`;
   }
