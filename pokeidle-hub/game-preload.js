@@ -57,73 +57,131 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     };
   }
 
-  function aplicarModoUltraLight(enabled, rafMs) {
+  function aplicarModoUltraLight(enabled, rafMs, opts = {}) {
     ultraLightOn = !!enabled;
     const parsedRaf = Number(rafMs);
-    if (Number.isFinite(parsedRaf) && parsedRaf >= 30 && parsedRaf <= 2000) {
+    if (Number.isFinite(parsedRaf) && parsedRaf >= 30 && parsedRaf <= 2500) {
       ultraRafMinMs = parsedRaf;
     } else {
       ultraRafMinMs = 95;
     }
     const styleId = 'pokeidle-hub-lowcpu-css';
+    const headlessId = 'pokeidle-hub-headless-css';
     let st = document.getElementById(styleId);
+    let stHidden = document.getElementById(headlessId);
     if (ultraLightOn) {
-      try { localStorage.setItem('cfg-otimizado', '1'); } catch {}
+      try {
+        if (localStorage.getItem('cfg-otimizado') !== '1') localStorage.setItem('cfg-otimizado', '1');
+        if (localStorage.getItem('cfg-janelas-cenario') !== '0') localStorage.setItem('cfg-janelas-cenario', '0');
+        if (localStorage.getItem('cfg-luz-horario') !== '0') localStorage.setItem('cfg-luz-horario', '0');
+        if (localStorage.getItem('cfg-golpes-hud') !== '0') localStorage.setItem('cfg-golpes-hud', '0');
+      } catch {}
       if (!st) {
         st = document.createElement('style');
         st.id = styleId;
         st.textContent =
           '*, *::before, *::after {' +
-          'animation-duration: 0.001ms !important;' +
-          'animation-iteration-count: 1 !important;' +
-          'transition-duration: 0.001ms !important;' +
+          'animation: none !important;' +
+          'transition: none !important;' +
           'box-shadow: none !important;' +
           'text-shadow: none !important;' +
           'backdrop-filter: none !important;' +
           '} canvas { image-rendering: pixelated; }';
         (document.head || document.documentElement).appendChild(st);
       }
-    } else if (st) {
-      st.remove();
+      if (opts && opts.hidden) {
+        if (!stHidden) {
+          stHidden = document.createElement('style');
+          stHidden.id = headlessId;
+          stHidden.textContent = '#chat, .campo-cenario, #toast { display: none !important; }';
+          (document.head || document.documentElement).appendChild(stHidden);
+        }
+      } else if (stHidden) {
+        stHidden.remove();
+      }
+    } else {
+      if (st) st.remove();
+      if (stHidden) stHidden.remove();
     }
+  }
+
+  function detectarEcoOuUltraAtivo() {
+    const root = document.documentElement;
+    return root.classList.contains('modo-ultra') || root.classList.contains('modo-economia');
   }
 
   function definirEcoJogo(ligar) {
     try {
-      const ativoAntes = document.documentElement.classList.contains('modo-economia') || localStorage.getItem('cfg-economia') === '1';
+      const root = document.documentElement;
+      const ultraOn = root.classList.contains('modo-ultra');
+      const ecoOn = root.classList.contains('modo-economia');
+      const ativoAntes = ultraOn || ecoOn;
       const desejado = typeof ligar === 'boolean' ? ligar : !ativoAntes;
-      if (desejado === ativoAntes) {
+      if ((desejado && ultraOn) || (!desejado && !ativoAntes)) {
         postToPreload('game-eco-state', { ativo: ativoAntes });
         return;
       }
-      if (desejado) {
-        const btnEco = document.querySelector('#hunt-eco, #arena-eco');
-        if (btnEco && btnEco.offsetParent !== null) {
-          btnEco.click();
-        } else {
-          document.querySelector('.menu-topo button[data-modal="configuracoes"]')?.click();
+
+      const abrirConfigDesempenho = (cb) => {
+        const btnCfg = document.querySelector('.menu-topo button[data-modal="configuracoes"]');
+        if (!btnCfg) return false;
+        btnCfg.click();
+        setTimeout(() => {
+          try {
+            document.querySelector('#cfg-aba-desempenho, .cfg-cat[data-cfg-cat="desempenho"]')?.click();
+            cb();
+            const btnFechar = document.querySelector('#modal-fechar');
+            if (btnFechar && btnFechar.offsetParent !== null) btnFechar.click();
+          } catch {}
           setTimeout(() => {
-            const swEco = document.querySelector('#cfg-economia');
-            if (swEco && !swEco.classList.contains('on')) swEco.click();
-            const swOpt = document.querySelector('#cfg-otimizado');
-            if (swOpt && !swOpt.classList.contains('on')) swOpt.click();
-            document.querySelector('#modal-fechar')?.click();
-          }, 140);
+            postToPreload('game-eco-state', { ativo: detectarEcoOuUltraAtivo() });
+          }, 120);
+        }, 140);
+        return true;
+      };
+
+      if (desejado) {
+        // Sai primeiro do antigo modo economia caso esteja ativo para migrar limpo ao Modo Ultra
+        if (ecoOn) {
+          const btnSairEco = document.querySelector('#eco-sair');
+          if (btnSairEco && btnSairEco.offsetParent !== null) btnSairEco.click();
+        }
+        const disparou = abrirConfigDesempenho(() => {
+          const swOpt = document.querySelector('#cfg-otimizado');
+          if (swOpt && !swOpt.classList.contains('on')) swOpt.click();
+          const swUltra = document.querySelector('#cfg-ultra');
+          const swEco = document.querySelector('#cfg-economia');
+          if (swUltra) {
+            if (swEco && swEco.classList.contains('on')) swEco.click();
+            if (!swUltra.classList.contains('on')) swUltra.click();
+          } else if (swEco && !swEco.classList.contains('on')) {
+            swEco.click();
+          }
+        });
+        if (!disparou) {
+          const btnEco = document.querySelector('#hunt-eco, #arena-eco');
+          if (btnEco && btnEco.offsetParent !== null) btnEco.click();
         }
       } else {
-        const btnSair = document.querySelector('#eco-sair');
-        if (btnSair && btnSair.offsetParent !== null) {
-          btnSair.click();
+        const btnSairUltra = document.querySelector('#ultra-sair');
+        const btnSairEco = document.querySelector('#eco-sair');
+        if (btnSairUltra && btnSairUltra.offsetParent !== null) {
+          btnSairUltra.click();
+        } else if (btnSairEco && btnSairEco.offsetParent !== null) {
+          btnSairEco.click();
         } else {
-          document.querySelector('.menu-topo button[data-modal="configuracoes"]')?.click();
-          setTimeout(() => {
+          abrirConfigDesempenho(() => {
+            const swUltra = document.querySelector('#cfg-ultra');
+            if (swUltra && swUltra.classList.contains('on')) swUltra.click();
             const swEco = document.querySelector('#cfg-economia');
             if (swEco && swEco.classList.contains('on')) swEco.click();
-            document.querySelector('#modal-fechar')?.click();
-          }, 140);
+          });
+          return;
         }
       }
-      postToPreload('game-eco-state', { ativo: desejado });
+      setTimeout(() => {
+        postToPreload('game-eco-state', { ativo: detectarEcoOuUltraAtivo() });
+      }, 240);
     } catch {}
   }
   const EVENTOS_BATALHA_UTEIS = new Set([
@@ -176,11 +234,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     }
   }
   const iniciarObservadorVersao = () => {
-    const root = document.body || document.documentElement;
-    if (!root) return;
-    const mo = new MutationObserver(checarBannerVersao);
-    mo.observe(root, { subtree: true, attributes: true, attributeFilter: ['class'] });
-    setInterval(checarBannerVersao, 3000);
+    // Polling leve a cada 5s evita MutationObserver(subtree) disparando em todo tick de batalha/chat
+    setInterval(checarBannerVersao, 5000);
   };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', iniciarObservadorVersao, { once: true });
@@ -301,6 +356,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function inspecionarMensagemRecebida(raw) {
     try {
       if (typeof raw !== 'string') return;
+      const head = raw.slice(0, 48);
+      if (head.includes('"t":"chat"') || head.includes('"t": "chat"') || head.includes('"t":"pong"')) return;
       const m = JSON.parse(raw);
       if (!m || typeof m !== 'object') return;
 
@@ -372,7 +429,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     if (cmd === 'set-auto-reload') {
       autoReloadOnUpdate = args?.enabled !== false;
     } else if (cmd === 'set-ultra-light') {
-      aplicarModoUltraLight(!!args?.enabled, args?.rafMs);
+      aplicarModoUltraLight(!!args?.enabled, args?.rafMs, args);
     } else if (cmd === 'set-game-eco') {
       definirEcoJogo(typeof args?.active === 'boolean' ? args.active : undefined);
     } else if (cmd === 'scan-market') {

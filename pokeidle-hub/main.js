@@ -223,7 +223,7 @@ function findAccountByWebContents(wc) {
 
 function calcularRafMs(acc) {
   if (!ultraLightEnabled) return 16;
-  if (acc.videoMode === 'headless') return 500;
+  if (acc.videoMode === 'headless') return 1500;
   return IS_MINI ? 250 : 95;
 }
 
@@ -316,11 +316,14 @@ function sincronizarVisibilidadeContas() {
       const mostrar = acc.id === activeAccountId && acc.videoMode !== 'headless';
       acc.view.setVisible(mostrar);
       acc.view.webContents.setBackgroundThrottling(false);
+      acc.view.webContents.setFrameRate(mostrar ? (IS_MINI ? 8 : 60) : 1);
       acc.view.webContents.setAudioMuted(!!acc.muted);
-      acc.view.setBounds(mostrar ? lastGameBounds : { x: 0, y: 0, width: 320, height: 240 });
+      acc.view.setBounds(mostrar ? lastGameBounds : { x: 0, y: 0, width: 80, height: 80 });
       acc.view.webContents.send('game:command', 'set-ultra-light', {
         enabled: ultraLightEnabled,
         rafMs: calcularRafMs(acc),
+        hidden: !mostrar,
+        mini: IS_MINI,
       });
     } catch {}
   }
@@ -396,6 +399,8 @@ async function conectarConta(accountId, opts = {}) {
     wc.send('game:command', 'set-ultra-light', {
       enabled: ultraLightEnabled,
       rafMs: calcularRafMs(acc),
+      hidden: acc.videoMode === 'headless' || acc.id !== activeAccountId,
+      mini: IS_MINI,
     });
     enviarParaUI('hub:game-loaded', {
       accountId: acc.id,
@@ -730,6 +735,7 @@ async function capturarSnapshotConta(accountId) {
     if (precisaMostrarTemp) {
       activeAccountId = acc.id;
       acc.videoMode = 'normal';
+      wc.setFrameRate(15);
       acc.view.setVisible(true);
       acc.view.setBounds({ x: 0, y: 0, width: 960, height: 600 });
       await new Promise((r) => setTimeout(r, 280));
@@ -770,6 +776,7 @@ async function enviarInputConta({ accountId, x, y }) {
     if (precisaMostrarTemp) {
       activeAccountId = acc.id;
       acc.videoMode = 'normal';
+      wc.setFrameRate(15);
       acc.view.setVisible(true);
       acc.view.setBounds({ x: 0, y: 0, width: 960, height: 600 });
       await new Promise((r) => setTimeout(r, 120));
@@ -1022,6 +1029,7 @@ app.whenReady().then(async () => {
   });
 
   mainWindow.loadFile(path.join(__dirname, IS_MINI ? 'mini' : 'ui', 'index.html'));
+  if (IS_MINI) mainWindow.webContents.setFrameRate(10);
 
   if (IS_SMOKE) {
     await conectarConta('c1', { makeActive: true, videoMode: 'normal', muted: false });
