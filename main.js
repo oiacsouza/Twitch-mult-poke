@@ -9,16 +9,14 @@ if (process.argv.includes('--no-gpu') || process.env.TWITCH_NO_GPU === '1') {
 // ── Otimizações Extremas para Mini-PC (i3-5005U + 8GB RAM + HD 1TB) ──────────
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
-app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch(
   'disable-features',
-  'CalculateNativeWinOcclusion,TranslateUI,BackForwardCache,OptimizationHints,MediaRouter',
+  'TranslateUI,BackForwardCache,OptimizationHints,MediaRouter',
 );
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('mute-audio');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
 app.commandLine.appendSwitch('disable-smooth-scrolling');
-app.commandLine.appendSwitch('disable-gpu-vsync');
 app.commandLine.appendSwitch('disable-breakpad');
 app.commandLine.appendSwitch('log-level', '3');
 
@@ -512,6 +510,10 @@ function configurarTodasSessoes() {
     '*://*.jtvnw.net/previews-ttv/*',
     '*://*.jtvnw.net/ttv-boxart/*',
     '*://*.jtvnw.net/ttv-static-images/*',
+    '*://*.jtvnw.net/s3_vods/*',
+    '*://*.jtvnw.net/cf_vods/*',
+    '*://*.sentry.io/*',
+    '*://*.bugsnag.com/*',
     '*://clips-media-assets2.twitch.tv/*'
   ];
 
@@ -536,45 +538,12 @@ function configurarTodasSessoes() {
       callback({ cancel: true });
     });
 
-    // Trava a live em 160p30 direto no manifesto M3U8 antes do player baixar 1080p
-    ses.protocol.handle('https', async (request) => {
-      if (
-        request.url.startsWith('https://usher.ttvnw.net/api/v2/channel/hls/') ||
-        request.url.startsWith('https://usher.ttvnw.net/api/channel/hls/')
-      ) {
-        try {
-          const res = await ses.fetch(request, { bypassCustomProtocolHandlers: true });
-          const txt = await res.text();
-          return new Response(manterMenorVarianteM3U8(txt), {
-            status: res.status,
-            statusText: res.statusText,
-            headers: res.headers,
-          });
-        } catch {}
-      }
-      return ses.fetch(request, { bypassCustomProtocolHandlers: true });
-    });
-
+    // Qualidade 144p/160p é travada nativamente via localStorage(document_start) + React Fiber sem proxy IPC HTTPS
     setInterval(() => {
       ses.clearCache().catch(() => {});
     }, 60 * 60 * 1000);
   }
 }
-
-// ─── Trava de 1 FPS e mudo de SO nos Webviews para aliviar o i3-5005U ───────
-app.on('web-contents-created', (_event, contents) => {
-  if (contents.getType() === 'webview') {
-    const aplicarLimites = () => {
-      try {
-        contents.setAudioMuted(true);
-        contents.setFrameRate(1);
-        contents.setBackgroundThrottling(false);
-      } catch {}
-    };
-    contents.on('dom-ready', aplicarLimites);
-    contents.on('did-finish-load', aplicarLimites);
-  }
-});
 
 async function verificarSlot(slot) {
   try {
@@ -888,10 +857,10 @@ ipcMain.handle('salvar-auth-token', async (_evento, slotId, tokenString) => {
   }
 });
 
-let currentWebviewFps = 2;
+let currentWebviewFps = 1;
 
 ipcMain.on('set-webview-fps', (_ev, fpsRaw) => {
-  const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 2)));
+  const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 1)));
   currentWebviewFps = fps;
   for (const wc of webContents.getAllWebContents()) {
     try {
@@ -904,10 +873,14 @@ ipcMain.on('set-webview-fps', (_ev, fpsRaw) => {
 
 app.on('web-contents-created', (_ev, contents) => {
   if (contents.getType() === 'webview') {
-    try {
-      contents.setFrameRate(currentWebviewFps);
-      contents.setAudioMuted(true);
-    } catch {}
+    const aplicarLimites = () => {
+      try {
+        contents.setFrameRate(currentWebviewFps);
+        contents.setAudioMuted(true);
+      } catch {}
+    };
+    aplicarLimites();
+    contents.once('dom-ready', aplicarLimites);
   }
 });
 
@@ -943,14 +916,13 @@ app.whenReady().then(async () => {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: false,
-        webviewTag: true,
-        backgroundThrottling: false
+        webviewTag: true
       }
     });
 
     janelaPrincipal.webContents.on('will-attach-webview', (_ev, webPreferences) => {
       webPreferences.preload = webviewPreloadPath;
-      webPreferences.backgroundThrottling = false;
+      webPreferences.backgroundThrottling = true;
     });
 
     janelaPrincipal.loadFile(path.join(__dirname, 'public', 'index.html'));

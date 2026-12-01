@@ -66,7 +66,7 @@
         ? `<button class="on act" data-a="conn">+ Conectar (Sem Vídeo)</button>`
         : `
           <button class="act ${visibleNow ? 'on' : ''}" data-a="peek">${visibleNow ? '🙈 Ocultar' : '👁️ Ver'}</button>
-          <button class="act ${t.ecoActive ? 'on' : ''}" data-a="eco">🎮 Eco</button>
+          <button class="act ${t.ecoActive ? 'on' : ''}" data-a="eco">${t.ecoActive ? '⚡ Ultra' : '🎮 Eco'}</button>
           <button class="act" data-a="reload" title="Recarregar">🔄</button>
           <button class="act danger" data-a="disc" title="Desconectar">✕</button>
         `;

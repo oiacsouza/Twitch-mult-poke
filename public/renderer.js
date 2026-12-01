@@ -52,6 +52,9 @@ const ULTRA_ECO_CSS = `
   .channel-leaderboard {
     display: none !important;
   }
+  .chat-list--default {
+    contain: strict !important;
+  }
   body, .tw-root--theme-light, .tw-root--theme-dark {
     background: #0e0e10 !important;
     color: #efeff1 !important;
@@ -86,7 +89,7 @@ function atualizarVisualModoOculto() {
     btnOcultarPlayers.style.borderColor = modoOculto ? '#00c853' : '#4b4b54';
     btnOcultarPlayers.style.color = modoOculto ? '#00c853' : '#e4e4e7';
   }
-  try { window.twitchMod?.setWebviewFps?.(modoOculto ? 2 : 15); } catch {}
+  try { window.twitchMod?.setWebviewFps?.(modoOculto ? 1 : 15); } catch {}
   renderizarPainelOculto();
 }
 
@@ -273,7 +276,7 @@ function gerarScriptInjecao() {
 
     const chatContainer = document.querySelector('.chat-scrollable-area__message-container');
     if (chatContainer) {
-      while (chatContainer.children.length > 5) {
+      while (chatContainer.children.length > 2) {
         chatContainer.removeChild(chatContainer.firstElementChild);
       }
     }
@@ -645,7 +648,7 @@ function criarCelulaConta(canalNome, conta) {
   player.className = 'player';
   player.setAttribute('partition', conta.partition);
   player.setAttribute('useragent', UA_CHROME);
-  player.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,backgroundThrottling=no');
+  player.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no');
 
   const registroCel = {
     contaId: conta.id,

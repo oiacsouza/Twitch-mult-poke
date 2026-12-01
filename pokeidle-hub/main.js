@@ -14,8 +14,12 @@ if (NO_GPU) {
 // Mantém temporizadores e WebSocket ativos mesmo com vídeo oculto ou janela minimizada
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
-app.commandLine.appendSwitch('disable-renderer-backgrounding');
-app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+if (!IS_MINI) {
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+} else {
+  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=224');
+}
 app.commandLine.appendSwitch('log-level', '3');
 
 // Flags leves críticas para Mini-PC Debian / baixo hardware
@@ -508,6 +512,15 @@ function atualizarTelemetriaConta(acc, type, payload) {
 }
 
 // IPCs entre Game Preload <-> Main <-> UI
+ipcMain.on('hub:get-boot-opts', (ev) => {
+  const acc = findAccountByWebContents(ev.sender);
+  ev.returnValue = {
+    mini: IS_MINI,
+    hidden: !acc || acc.videoMode === 'headless' || acc.id !== activeAccountId,
+    ultraLight: ultraLightEnabled,
+  };
+});
+
 ipcMain.on('game:event', (ev, payload) => {
   const acc = findAccountByWebContents(ev.sender);
   if (!acc) return;

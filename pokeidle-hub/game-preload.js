@@ -2,11 +2,32 @@ const { ipcRenderer, webFrame } = require('electron');
 
 // Só injeta ponte passiva no domínio oficial do jogo
 if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle.io')) {
+  let bootOpts = { mini: false, hidden: false, ultraLight: false };
+  try {
+    bootOpts = ipcRenderer.sendSync('hub:get-boot-opts') || bootOpts;
+  } catch {}
+
   const pageHook = `
 (() => {
   if (window.__pokeidleHubBridge) return;
   window.__pokeidleHubBridge = true;
   window.__pokeidleHubAutoUpdate = true;
+
+  const __BOOT_MINI__ = ${Boolean(bootOpts.mini)};
+  const __BOOT_HIDDEN__ = ${Boolean(bootOpts.hidden)};
+  const __BOOT_ULTRA__ = ${Boolean(bootOpts.ultraLight)};
+
+  // Garante no millisecond 0 (antes do app.js rodar) que Mini-PC em Sem Vídeo inicie direto no Modo Ultra sem montar Economia/Sprites
+  if (__BOOT_MINI__ && __BOOT_HIDDEN__) {
+    try {
+      if (localStorage.getItem('cfg-economia') !== '0') localStorage.setItem('cfg-economia', '0');
+      if (localStorage.getItem('cfg-ultra') !== '1') localStorage.setItem('cfg-ultra', '1');
+      if (localStorage.getItem('cfg-otimizado') !== '1') localStorage.setItem('cfg-otimizado', '1');
+      if (localStorage.getItem('cfg-janelas-cenario') !== '0') localStorage.setItem('cfg-janelas-cenario', '0');
+      if (localStorage.getItem('cfg-luz-horario') !== '0') localStorage.setItem('cfg-luz-horario', '0');
+      if (localStorage.getItem('cfg-golpes-hud') !== '0') localStorage.setItem('cfg-golpes-hud', '0');
+    } catch {}
+  }
 
   const OrigWS = window.WebSocket;
   const origFetch = window.fetch;
@@ -15,8 +36,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   let activeSocket = null;
   let lastMarketQueryAt = 0;
   let autoReloadOnUpdate = true;
-  let ultraLightOn = false;
-  let ultraRafMinMs = 95;
+  let ultraLightOn = __BOOT_ULTRA__ || (__BOOT_MINI__ && __BOOT_HIDDEN__);
+  let ultraRafMinMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 1500 : (__BOOT_MINI__ ? 250 : 95);
   let bootVersao = null;
   let reloadDisparado = false;
   let pendingOpenDeal = null;
@@ -93,7 +114,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         if (!stHidden) {
           stHidden = document.createElement('style');
           stHidden.id = headlessId;
-          stHidden.textContent = '#chat, .campo-cenario, #toast { display: none !important; }';
+          stHidden.textContent = '#chat, #chat-painel, #p-chat, .campo-cenario, #cena-wrap, #toast { display: none !important; }';
           (document.head || document.documentElement).appendChild(stHidden);
         }
       } else if (stHidden) {
@@ -103,6 +124,11 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       if (st) st.remove();
       if (stHidden) stHidden.remove();
     }
+  }
+  if (ultraLightOn) {
+    const iniciarCssBoot = () => aplicarModoUltraLight(true, ultraRafMinMs, { hidden: __BOOT_HIDDEN__, mini: __BOOT_MINI__ });
+    if (document.documentElement) iniciarCssBoot();
+    document.addEventListener('DOMContentLoaded', iniciarCssBoot, { once: true });
   }
 
   function detectarEcoOuUltraAtivo() {
