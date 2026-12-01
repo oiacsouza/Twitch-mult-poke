@@ -145,6 +145,66 @@
       overflow: auto;
     }
 
+    #grade.players-ocultos {
+      position: fixed;
+      left: -4500px;
+      top: 0;
+      width: 640px;
+      height: 480px;
+      opacity: 0.01;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    #painel-oculto {
+      flex: 1;
+      padding: 14px;
+      overflow: auto;
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    #painel-oculto.ativo {
+      display: flex;
+    }
+
+    .painel-card {
+      background: #141418;
+      border: 1px solid #2d2d35;
+      border-radius: 8px;
+      padding: 10px 14px;
+    }
+
+    .painel-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .painel-cell {
+      background: #1c1c22;
+      border: 1px solid #30303a;
+      border-radius: 6px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+    }
+
+    select.ctrl-sel {
+      min-height: 26px;
+      background: #2f2f35;
+      color: #efeff1;
+      border: 1px solid #4b4b54;
+      border-radius: 4px;
+      padding: 0 6px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
     .card {
       position: relative;
       display: flex;
@@ -305,14 +365,23 @@
     <div id="barra-contas"></div>
 
     <div id="controles-direita">
+      <select id="sel-perfil-farm" class="ctrl-sel" title="Ajuste quantas contas e lives rodar no Mini-PC">
+        <option value="4-2">4 Contas · 2 Lives (Máx Pontos)</option>
+        <option value="4-1">4 Contas · 1 Live (CPU Metade)</option>
+        <option value="2-2">C1 + C2 · 2 Lives (Leve)</option>
+        <option value="1-2">Só C1 Principal (Foco Total)</option>
+      </select>
       <span id="lbl-baus-total" class="tag-mini" style="border-color:#00c853;color:#00c853;background:rgba(0,200,83,0.12);">🎁 0 baús</span>
       <button class="btn-secundario" id="btn-auditar-saldos">🪙 Saldos &amp; Parceiros</button>
+      <button class="btn-secundario" id="btn-ocultar-players">🙈 Painel Sem Vídeo</button>
       <button class="btn-secundario" id="btn-modo-eco">
-        ⚡ Modo: Ultra-Eco (160p Mini)
+        ⚡ Ultra-Eco: ON
       </button>
       <span id="status">Iniciando…</span>
     </div>
   </header>
+
+  <section id="painel-oculto"></section>
 
   <main id="grade">
     <div id="vazio">Verificando quais canais estão ao vivo…</div>

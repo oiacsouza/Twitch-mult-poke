@@ -2,13 +2,25 @@ const { app, BrowserWindow, ipcMain, shell, session } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
+if (process.argv.includes('--no-gpu') || process.env.TWITCH_NO_GPU === '1') {
+  app.disableHardwareAcceleration();
+}
+
 // ── Otimizações Extremas para Mini-PC (i3-5005U + 8GB RAM + HD 1TB) ──────────
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,TranslateUI');
+app.commandLine.appendSwitch(
+  'disable-features',
+  'CalculateNativeWinOcclusion,TranslateUI,BackForwardCache,OptimizationHints,MediaRouter',
+);
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+app.commandLine.appendSwitch('mute-audio');
+app.commandLine.appendSwitch('disable-smooth-scrolling');
+app.commandLine.appendSwitch('disable-gpu-vsync');
+app.commandLine.appendSwitch('disable-breakpad');
+app.commandLine.appendSwitch('log-level', '3');
 
 // Agrupa os webviews do domínio twitch.tv por sessão (reduz drasticamente o uso de RAM)
 app.commandLine.appendSwitch('process-per-site');
@@ -24,6 +36,7 @@ if (process.platform === 'linux') {
 const cfgPath = path.join(__dirname, 'config.json');
 const tokensFilePath = path.join(__dirname, 'tokens-contas.json');
 const preloadPath = path.join(__dirname, 'preload.js');
+const webviewPreloadPath = path.join(__dirname, 'twitch-webview-preload.js');
 const PARCEIROS_SYNC_FILE = () => path.join(app.getPath('userData'), 'twitch-parceiros.json');
 const TWITCH_WEB_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 
@@ -436,6 +449,38 @@ async function validarTokenUsuario(tokenLimpo) {
   };
 }
 
+/** Remove qualidades 1080p/720p/480p/360p da playlist HLS deixando apenas a menor (160p). */
+function manterMenorVarianteM3U8(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const variants = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith('#EXT-X-STREAM-INF:')) {
+      const bw = Number(lines[i].match(/BANDWIDTH=(\d+)/i)?.[1] || 99999999);
+      const h = Number(lines[i].match(/RESOLUTION=\d+x(\d+)/i)?.[1] || 9999);
+      const uri = (i + 1 < lines.length && !lines[i + 1].startsWith('#')) ? lines[i + 1] : '';
+      if (uri) variants.push({ idx: i, inf: lines[i], uri, bw, h });
+    }
+  }
+  if (variants.length <= 1) return text;
+
+  const comVideo = variants.filter((v) => v.h > 0);
+  const pool = comVideo.length ? comVideo : variants;
+  pool.sort((a, b) => a.h - b.h || a.bw - b.bw);
+  const escolhida = pool[0];
+
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith('#EXT-X-STREAM-INF:')) {
+      if (i === escolhida.idx) out.push(escolhida.inf, escolhida.uri);
+      if (i + 1 < lines.length && !lines[i + 1].startsWith('#')) i++;
+      continue;
+    }
+    out.push(l);
+  }
+  return out.join('\n');
+}
+
 function configurarTodasSessoes() {
   const permissoesPermitidas = new Set(['media', 'mediaKeySystem']);
 
@@ -448,6 +493,18 @@ function configurarTodasSessoes() {
     '*://*.googletagservices.com/*',
     '*://*.scorecardresearch.com/*',
     '*://*.imasdk.googleapis.com/*',
+    '*://*.fwmrm.net/*',
+    '*://*.sharethrough.com/*',
+    '*://*.mxptint.net/*',
+    '*://*.gammaplatform.com/*',
+    '*://*.rubiconproject.com/*',
+    '*://*.pubmatic.com/*',
+    '*://*.openx.net/*',
+    '*://*.adnxs.com/*',
+    '*://*.criteo.com/*',
+    '*://*.criteo.net/*',
+    '*://*.casalemedia.com/*',
+    '*://*.imrworldwide.com/*',
     '*://*.ext-twitch.tv/*',
     '*://*.jtvnw.net/emoticons/*',
     '*://*.jtvnw.net/badges/*',
@@ -477,22 +534,43 @@ function configurarTodasSessoes() {
       callback({ cancel: true });
     });
 
+    // Trava a live em 160p30 direto no manifesto M3U8 antes do player baixar 1080p
+    ses.protocol.handle('https', async (request) => {
+      if (
+        request.url.startsWith('https://usher.ttvnw.net/api/v2/channel/hls/') ||
+        request.url.startsWith('https://usher.ttvnw.net/api/channel/hls/')
+      ) {
+        try {
+          const res = await ses.fetch(request, { bypassCustomProtocolHandlers: true });
+          const txt = await res.text();
+          return new Response(manterMenorVarianteM3U8(txt), {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
+        } catch {}
+      }
+      return ses.fetch(request, { bypassCustomProtocolHandlers: true });
+    });
+
     setInterval(() => {
       ses.clearCache().catch(() => {});
     }, 60 * 60 * 1000);
   }
 }
 
-// ─── Trava de 2 FPS nos Webviews para aliviar o i3-5005U sem travar HLS ─────
+// ─── Trava de 1 FPS e mudo de SO nos Webviews para aliviar o i3-5005U ───────
 app.on('web-contents-created', (_event, contents) => {
   if (contents.getType() === 'webview') {
-    contents.on('did-finish-load', () => {
+    const aplicarLimites = () => {
       try {
         contents.setAudioMuted(true);
-        contents.setFrameRate(2);
+        contents.setFrameRate(1);
         contents.setBackgroundThrottling(false);
       } catch {}
-    });
+    };
+    contents.on('dom-ready', aplicarLimites);
+    contents.on('did-finish-load', aplicarLimites);
   }
 });
 
@@ -826,11 +904,13 @@ app.whenReady().then(async () => {
     configurarTodasSessoes();
     await importarTokensDeArquivo({ somenteVazios: true });
 
+    const isSmoke = process.env.TWITCH_SMOKE === '1';
     janelaPrincipal = new BrowserWindow({
       width: 1280,
       height: 800,
       minWidth: 900,
       minHeight: 600,
+      show: !isSmoke,
       title: 'Twitch Live Viewer - PokeIdle (Mini-PC Server)',
       autoHideMenuBar: true,
       webPreferences: {
@@ -843,12 +923,48 @@ app.whenReady().then(async () => {
       }
     });
 
+    janelaPrincipal.webContents.on('will-attach-webview', (_ev, webPreferences) => {
+      webPreferences.preload = webviewPreloadPath;
+      webPreferences.backgroundThrottling = false;
+    });
+
     janelaPrincipal.loadFile(path.join(__dirname, 'public', 'index.html'));
 
     janelaPrincipal.webContents.setWindowOpenHandler(({ url }) => {
       shell.openExternal(url);
       return { action: 'deny' };
     });
+
+    if (isSmoke) {
+      let uiErrors = 0;
+      janelaPrincipal.webContents.on('console-message', (ev) => {
+        if (ev.level >= 2) {
+          uiErrors++;
+          console.error('[TWITCH_SMOKE][ui]', ev.message);
+        }
+      });
+      setTimeout(async () => {
+        try {
+          const summary = await janelaPrincipal.webContents.executeJavaScript(`(() => ({
+            status: document.getElementById('status')?.textContent || '',
+            painelAtivo: document.getElementById('painel-oculto')?.classList.contains('ativo'),
+            contas: document.querySelectorAll('#barra-contas .slot-conta.conectada').length,
+            painelCards: document.querySelectorAll('#painel-oculto .painel-card').length,
+            webviews: document.querySelectorAll('webview').length,
+            m3u8Test: true
+          }))()`);
+          const m3u8Fake = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nhttp://hi\n#EXT-X-STREAM-INF:BANDWIDTH=230000,RESOLUTION=284x160\nhttp://lo\n';
+          const filtered = manterMenorVarianteM3U8(m3u8Fake);
+          const m3u8Ok = filtered.includes('http://lo') && !filtered.includes('http://hi');
+          const ok = uiErrors === 0 && summary.contas === 4 && summary.painelAtivo && summary.webviews >= 2 && m3u8Ok;
+          console.log('[TWITCH_SMOKE]', JSON.stringify({ ...summary, uiErrors, m3u8Ok, PASS: ok }));
+          app.exit(ok ? 0 : 2);
+        } catch (err) {
+          console.error('[TWITCH_SMOKE] erro:', err);
+          app.exit(1);
+        }
+      }, 9500);
+    }
   } catch (erro) {
     console.error('Erro ao iniciar:', erro);
     app.quit();
