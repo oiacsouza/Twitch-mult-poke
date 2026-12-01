@@ -304,6 +304,9 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       const m = JSON.parse(raw);
       if (!m || typeof m !== 'object') return;
 
+      if ((m.t === 'welcome' || m.t === 'estado') && Array.isArray(m.estado?.twitch?.oficiais)) {
+        postToPreload('twitch-partners', m.estado.twitch.oficiais);
+      }
       if (m.t === 'welcome' && m.estado) {
         postToPreload('player-state', {
           nick: m.estado.nick,

@@ -17,9 +17,23 @@ app.commandLine.appendSwitch('process-per-site');
 app.commandLine.appendSwitch('disk-cache-size', '1');
 app.commandLine.appendSwitch('media-cache-size', '1');
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('disable-dev-shm-usage');
+}
 
 const cfgPath = path.join(__dirname, 'config.json');
+const tokensFilePath = path.join(__dirname, 'tokens-contas.json');
 const preloadPath = path.join(__dirname, 'preload.js');
+const PARCEIROS_SYNC_FILE = () => path.join(app.getPath('userData'), 'twitch-parceiros.json');
+const TWITCH_WEB_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
+
+// Lista oficial verificada dos 21 parceiros atuais com recompensas do PokéIdle ativas
+const CANAIS_PADRAO_POKEIDLE = [
+  'surskity11', 'rodil', 'faturetosl', 'mecmeno', 'guaxilol1', 'denissnidertv',
+  'clovaobengala', 'patopapao', 'tftoddy', 'kennzy', 'cogu', 'matta',
+  'dersin2k', 'daniels', 'axtlol', 'biscoitao', 'luccatv', 'techzz',
+  'yetz', 'revolta', 'ookina'
+];
 
 const SLOTS_CONTAS = [
   { id: 1, nomeSlot: 'Conta 1', partition: 'persist:twitch-unica' },
@@ -140,29 +154,90 @@ function fecharIrcDoSlot(slotId) {
 
 // ─── Configuração e API Helix ───────────────────────────────────────────────
 
+function lerCanaisSincronizadosPokeIdle() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(PARCEIROS_SYNC_FILE(), 'utf8'));
+    if (Array.isArray(raw?.oficiais) && raw.oficiais.length > 0) {
+      return raw.oficiais
+        .filter((p) => p && p.login && p.ativo !== false)
+        .map((p) => String(p.login).trim().toLowerCase())
+        .filter(Boolean);
+    }
+  } catch {}
+  return [];
+}
+
 function lerCfg() {
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  let raw = {};
+  try {
+    if (fs.existsSync(cfgPath)) {
+      raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    }
+  } catch {}
 
-  if (!cfg.clientId || !cfg.clientSecret) {
-    throw new Error('Preencha clientId e clientSecret no config.json.');
-  }
+  const clientId = String(raw.clientId || '').trim();
+  const clientSecret = String(raw.clientSecret || '').trim();
+  const temCredenciaisHelix = Boolean(
+    clientId && clientSecret && !clientId.includes('SEU_CLIENT') && !clientSecret.includes('SEU_CLIENT'),
+  );
 
-  if (!Array.isArray(cfg.canais)) {
-    throw new Error('"canais" deve ser uma lista no config.json.');
-  }
+  const listaConfig = Array.isArray(raw.canais)
+    ? raw.canais.map((c) => String(c).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const listaSync = lerCanaisSincronizadosPokeIdle();
 
-  cfg.canais = [...new Set(
-    cfg.canais
-      .map(c => String(c).trim().toLowerCase())
-      .filter(Boolean)
-  )].slice(0, 10);
+  // Mescla config + parceiros sincronizados + padrão oficial (removendo xdaren_ se veio de lista antiga sem PokéIdle)
+  const combinados = listaSync.length > 0
+    ? [...new Set([...listaSync, ...CANAIS_PADRAO_POKEIDLE])]
+    : [...new Set([...CANAIS_PADRAO_POKEIDLE, ...listaConfig.filter((c) => c !== 'xdaren_')])];
 
-  cfg.intervalo = Math.max(30, Number(cfg.intervalo) || 60);
+  return {
+    clientId: temCredenciaisHelix ? clientId : '',
+    clientSecret: temCredenciaisHelix ? clientSecret : '',
+    canais: combinados.slice(0, 100),
+    maxLivesSimultaneas: Math.max(1, Math.min(2, Number(raw.maxLivesSimultaneas) || 2)),
+    intervalo: Math.max(30, Number(raw.intervalo) || 60),
+    usandoSyncAoVivo: listaSync.length > 0,
+  };
+}
 
-  return cfg;
+async function consultarLivesGql(canais) {
+  const query = `
+    query LivesPokeIdle($logins: [String!]) {
+      users(logins: $logins) {
+        login
+        stream {
+          id
+          title
+          viewersCount
+          game { name }
+        }
+      }
+    }
+  `;
+  const resp = await fetch('https://gql.twitch.tv/gql', {
+    method: 'POST',
+    headers: {
+      'Client-Id': TWITCH_WEB_CLIENT_ID,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ query, variables: { logins: canais.slice(0, 100) } }),
+  });
+  const json = await resp.json().catch(() => null);
+  const users = Array.isArray(json?.data?.users) ? json.data.users : [];
+  return users
+    .filter((u) => u && u.login && u.stream?.id)
+    .map((u) => ({
+      canal: u.login.toLowerCase(),
+      titulo: u.stream.title || '',
+      jogo: u.stream.game?.name || '',
+      espectadores: Number(u.stream.viewersCount || 0),
+    }))
+    .sort((a, b) => b.espectadores - a.espectadores);
 }
 
 async function obterToken(cfg) {
+  if (!cfg.clientId || !cfg.clientSecret) return null;
   if (token && Date.now() < tokenExpiraEm - 60_000) {
     return token;
   }
@@ -193,52 +268,124 @@ async function obterToken(cfg) {
 
 async function consultarLives(cfg) {
   if (!cfg.canais.length) return [];
-
-  const accessToken = await obterToken(cfg);
-  const params = new URLSearchParams();
-
-  for (const canal of cfg.canais) {
-    params.append('user_login', canal);
+  if (!cfg.clientId || !cfg.clientSecret) {
+    return consultarLivesGql(cfg.canais);
   }
 
-  let resposta = await fetch(
-    `https://api.twitch.tv/helix/streams?${params.toString()}`,
-    {
-      headers: {
-        'Client-Id': cfg.clientId,
-        Authorization: `Bearer ${accessToken}`
-      }
+  try {
+    const accessToken = await obterToken(cfg);
+    const params = new URLSearchParams();
+    for (const canal of cfg.canais.slice(0, 100)) {
+      params.append('user_login', canal);
     }
-  );
 
-  if (resposta.status === 401) {
-    token = null;
-    tokenExpiraEm = 0;
-
-    const novoToken = await obterToken(cfg);
-
-    resposta = await fetch(
+    let resposta = await fetch(
       `https://api.twitch.tv/helix/streams?${params.toString()}`,
       {
         headers: {
           'Client-Id': cfg.clientId,
-          Authorization: `Bearer ${novoToken}`
+          Authorization: `Bearer ${accessToken}`
         }
       }
     );
+
+    if (resposta.status === 401) {
+      token = null;
+      tokenExpiraEm = 0;
+      const novoToken = await obterToken(cfg);
+      resposta = await fetch(
+        `https://api.twitch.tv/helix/streams?${params.toString()}`,
+        {
+          headers: {
+            'Client-Id': cfg.clientId,
+            Authorization: `Bearer ${novoToken}`
+          }
+        }
+      );
+    }
+
+    const dados = await resposta.json();
+    if (resposta.ok && Array.isArray(dados.data)) {
+      return dados.data
+        .map((live) => ({
+          canal: live.user_login.toLowerCase(),
+          titulo: live.title || '',
+          jogo: live.game_name || '',
+          espectadores: Number(live.viewer_count || 0),
+        }))
+        .sort((a, b) => b.espectadores - a.espectadores);
+    }
+  } catch {}
+
+  return consultarLivesGql(cfg.canais);
+}
+
+async function consultarRecompensasESaldosGql(canais, contasLogadas) {
+  const tokenBase = contasLogadas.find((c) => c.logado && c.token)?.token;
+  const parceirosMap = {};
+  const saldosPorConta = {};
+
+  if (!tokenBase || !canais.length) {
+    return { parceirosMap, saldosPorConta };
   }
 
-  const dados = await resposta.json();
+  const query = `
+    query AuditarCanaisPokeIdle($logins: [String!]) {
+      users(logins: $logins) {
+        login
+        stream { id viewersCount }
+        channel {
+          communityPointsSettings {
+            isEnabled
+            customRewards { title cost isEnabled }
+          }
+          self { communityPoints { balance } }
+        }
+      }
+    }
+  `;
 
-  if (!resposta.ok || !Array.isArray(dados.data)) {
-    throw new Error(`Falha ao verificar lives: HTTP ${resposta.status}`);
+  for (const conta of contasLogadas) {
+    if (!conta.logado || !conta.token) continue;
+    try {
+      const resp = await fetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        headers: {
+          'Client-Id': TWITCH_WEB_CLIENT_ID,
+          Authorization: `OAuth ${conta.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ query, variables: { logins: canais.slice(0, 100) } }),
+      });
+      const json = await resp.json().catch(() => null);
+      const users = Array.isArray(json?.data?.users) ? json.data.users : [];
+      saldosPorConta[conta.id] = {};
+
+      for (const u of users) {
+        if (!u?.login) continue;
+        const login = u.login.toLowerCase();
+        const saldo = Number(u.channel?.self?.communityPoints?.balance ?? 0);
+        saldosPorConta[conta.id][login] = saldo;
+
+        if (!parceirosMap[login]) {
+          const cps = u.channel?.communityPointsSettings;
+          const rws = (cps?.customRewards || []).filter((r) => r && r.isEnabled);
+          const pokeRws = rws.filter((r) => /pokeidle|secret\s*lure|capture\s*boost/i.test(r.title || ''));
+          const temPacote1h = pokeRws.some((r) => Number(r.cost) <= 1000 && !/\(\s*\d+\s*h/i.test(r.title || ''));
+          parceirosMap[login] = {
+            aoVivo: Boolean(u.stream?.id),
+            espectadores: Number(u.stream?.viewersCount || 0),
+            pontosAtivos: Boolean(cps?.isEnabled),
+            temRecompensaPokeIdle: pokeRws.length > 0,
+            temPacote1h,
+            qtdRecompensasPokeIdle: pokeRws.length,
+          };
+        }
+      }
+    } catch {}
   }
 
-  return dados.data.map(live => ({
-    canal: live.user_login.toLowerCase(),
-    titulo: live.title || '',
-    jogo: live.game_name || ''
-  }));
+  return { parceirosMap, saldosPorConta };
 }
 
 async function validarTokenUsuario(tokenLimpo) {
@@ -332,17 +479,17 @@ function configurarTodasSessoes() {
 
     setInterval(() => {
       ses.clearCache().catch(() => {});
-    }, 5 * 60 * 1000);
+    }, 60 * 60 * 1000);
   }
 }
 
-// ─── Trava de 1 FPS nos Webviews para aliviar o i3-5005U ────────────────────
+// ─── Trava de 2 FPS nos Webviews para aliviar o i3-5005U sem travar HLS ─────
 app.on('web-contents-created', (_event, contents) => {
   if (contents.getType() === 'webview') {
     contents.on('did-finish-load', () => {
       try {
         contents.setAudioMuted(true);
-        contents.setFrameRate(1);
+        contents.setFrameRate(2);
         contents.setBackgroundThrottling(false);
       } catch {}
     });
@@ -461,17 +608,34 @@ function abrirLoginSlot(slotId) {
   janela.loadURL('https://www.twitch.tv/login');
 }
 
+let cacheParceirosGql = { atualizadoEm: 0, parceirosMap: {}, saldosPorConta: {} };
+
+async function obterAuditoriaCanais(forcar = false) {
+  const agora = Date.now();
+  if (!forcar && cacheParceirosGql.atualizadoEm > 0 && agora - cacheParceirosGql.atualizadoEm < 120_000) {
+    return cacheParceirosGql;
+  }
+  const cfg = lerCfg();
+  const contas = await verificarTodasContas();
+  const res = await consultarRecompensasESaldosGql(cfg.canais, contas);
+  cacheParceirosGql = { atualizadoEm: agora, ...res };
+  return cacheParceirosGql;
+}
+
 ipcMain.handle('config', () => {
   const cfg = lerCfg();
   return {
     canais: cfg.canais,
-    intervalo: cfg.intervalo
+    maxLivesSimultaneas: cfg.maxLivesSimultaneas,
+    intervalo: cfg.intervalo,
+    usandoSyncAoVivo: cfg.usandoSyncAoVivo,
   };
 });
 
 ipcMain.handle('live', async () => {
   const cfg = lerCfg();
   const lives = await consultarLives(cfg);
+  const auditoria = await obterAuditoriaCanais(false).catch(() => ({ parceirosMap: {}, saldosPorConta: {} }));
   const canaisOnline = lives.map(l => l.canal);
 
   const contas = await verificarTodasContas();
@@ -481,7 +645,19 @@ ipcMain.handle('live', async () => {
     }
   }
 
-  return lives;
+  return lives.map((l) => {
+    const meta = auditoria.parceirosMap?.[l.canal] || {};
+    return {
+      ...l,
+      pontosAtivos: meta.pontosAtivos !== false,
+      temRecompensaPokeIdle: meta.temRecompensaPokeIdle !== false,
+      temPacote1h: Boolean(meta.temPacote1h),
+    };
+  });
+});
+
+ipcMain.handle('saldos-canais', async () => {
+  return obterAuditoriaCanais(true);
 });
 
 ipcMain.handle('checar-contas', async () => {
@@ -504,94 +680,129 @@ ipcMain.handle('deslogar-conta', async (_evento, slotId) => {
   }
 });
 
+async function aplicarTokenNoSlot(slot, tokenString) {
+  let tokenLimpo = String(tokenString || '').trim();
+  tokenLimpo = tokenLimpo.replace(/^["']|["']$/g, '').replace(/^oauth:\s*/i, '');
+
+  if (!tokenLimpo || tokenLimpo.length < 10) {
+    return { sucesso: false, erro: 'Token inválido ou muito curto.' };
+  }
+
+  const validacao = await validarTokenUsuario(tokenLimpo);
+  if (!validacao.valido) {
+    return {
+      sucesso: false,
+      erro: 'A Twitch recusou este auth-token. Verifique se copiou o valor completo.'
+    };
+  }
+
+  const { login: nomeUsuario, userId, displayName } = validacao;
+  const ses = session.fromPartition(slot.partition);
+  const expiraUmAno = Math.floor(Date.now() / 1000) + (365 * 24 * 60 * 60);
+
+  await ses.cookies.set({
+    url: 'https://www.twitch.tv',
+    name: 'auth-token',
+    value: tokenLimpo,
+    domain: '.twitch.tv',
+    path: '/',
+    secure: true,
+    httpOnly: false,
+    sameSite: 'no_restriction',
+    expirationDate: expiraUmAno
+  });
+
+  const twilightPayload = encodeURIComponent(JSON.stringify({
+    authToken: tokenLimpo,
+    displayName: displayName,
+    id: String(userId),
+    login: nomeUsuario,
+    roles: { isStaff: false },
+    version: 2
+  }));
+
+  await ses.cookies.set({
+    url: 'https://www.twitch.tv',
+    name: 'twilight-user',
+    value: twilightPayload,
+    domain: '.twitch.tv',
+    path: '/',
+    secure: true,
+    httpOnly: false,
+    sameSite: 'no_restriction',
+    expirationDate: expiraUmAno
+  });
+
+  for (const nomeCookie of ['login', 'name']) {
+    await ses.cookies.set({
+      url: 'https://www.twitch.tv',
+      name: nomeCookie,
+      value: nomeUsuario,
+      domain: '.twitch.tv',
+      path: '/',
+      secure: true,
+      sameSite: 'no_restriction',
+      expirationDate: expiraUmAno
+    });
+  }
+
+  await ses.cookies.flushStore();
+  return { sucesso: true, usuario: nomeUsuario, token: tokenLimpo, slotId: slot.id };
+}
+
+async function importarTokensDeArquivo({ somenteVazios = true } = {}) {
+  if (!fs.existsSync(tokensFilePath)) return { importados: 0 };
+  let mapa = null;
+  try {
+    mapa = JSON.parse(fs.readFileSync(tokensFilePath, 'utf8'));
+  } catch {
+    return { importados: 0 };
+  }
+  if (!mapa || typeof mapa !== 'object') return { importados: 0 };
+
+  const atuais = await verificarTodasContas();
+  let importados = 0;
+  for (const slot of SLOTS_CONTAS) {
+    const cur = atuais.find((c) => c.id === slot.id);
+    if (somenteVazios && cur?.logado) continue;
+    const rawTok = mapa[String(slot.id)];
+    if (!rawTok || String(rawTok).includes('COLE_')) continue;
+    const res = await aplicarTokenNoSlot(slot, rawTok);
+    if (res.sucesso) importados++;
+  }
+  if (importados > 0) {
+    await notificarContasAtualizadas();
+  }
+  return { importados };
+}
+
+ipcMain.handle('importar-tokens', async () => {
+  return importarTokensDeArquivo({ somenteVazios: false });
+});
+
 ipcMain.handle('salvar-auth-token', async (_evento, slotId, tokenString) => {
   try {
     const slot = SLOTS_CONTAS.find(s => s.id === Number(slotId)) || SLOTS_CONTAS[0];
-    let tokenLimpo = String(tokenString || '').trim();
-    tokenLimpo = tokenLimpo.replace(/^["']|["']$/g, '').replace(/^oauth:\s*/i, '');
+    const res = await aplicarTokenNoSlot(slot, tokenString);
+    if (!res.sucesso) return res;
 
-    if (!tokenLimpo || tokenLimpo.length < 10) {
-      return { sucesso: false, erro: 'Token inválido ou muito curto.' };
-    }
-
-    const validacao = await validarTokenUsuario(tokenLimpo);
-    if (!validacao.valido) {
-      return {
-        sucesso: false,
-        erro: 'A Twitch recusou este auth-token. Verifique se copiou o valor completo.'
-      };
-    }
-
-    const { login: nomeUsuario, userId, displayName } = validacao;
-    const ses = session.fromPartition(slot.partition);
-    const expiraUmAno = Math.floor(Date.now() / 1000) + (365 * 24 * 60 * 60);
-
-    await ses.cookies.set({
-      url: 'https://www.twitch.tv',
-      name: 'auth-token',
-      value: tokenLimpo,
-      domain: '.twitch.tv',
-      path: '/',
-      secure: true,
-      httpOnly: false,
-      sameSite: 'no_restriction',
-      expirationDate: expiraUmAno
-    });
-
-    const twilightPayload = encodeURIComponent(JSON.stringify({
-      authToken: tokenLimpo,
-      displayName: displayName,
-      id: String(userId),
-      login: nomeUsuario,
-      roles: { isStaff: false },
-      version: 2
-    }));
-
-    await ses.cookies.set({
-      url: 'https://www.twitch.tv',
-      name: 'twilight-user',
-      value: twilightPayload,
-      domain: '.twitch.tv',
-      path: '/',
-      secure: true,
-      httpOnly: false,
-      sameSite: 'no_restriction',
-      expirationDate: expiraUmAno
-    });
-
-    await ses.cookies.set({
-      url: 'https://www.twitch.tv',
-      name: 'login',
-      value: nomeUsuario,
-      domain: '.twitch.tv',
-      path: '/',
-      secure: true,
-      sameSite: 'no_restriction',
-      expirationDate: expiraUmAno
-    });
-
-    await ses.cookies.set({
-      url: 'https://www.twitch.tv',
-      name: 'name',
-      value: nomeUsuario,
-      domain: '.twitch.tv',
-      path: '/',
-      secure: true,
-      sameSite: 'no_restriction',
-      expirationDate: expiraUmAno
-    });
-
-    await ses.cookies.flushStore();
+    // Salva também em tokens-contas.json local (ignorado pelo Git) para backups/reinícios
+    try {
+      const atual = fs.existsSync(tokensFilePath)
+        ? JSON.parse(fs.readFileSync(tokensFilePath, 'utf8'))
+        : {};
+      atual[String(slot.id)] = res.token;
+      fs.writeFileSync(tokensFilePath, JSON.stringify(atual, null, 2) + '\n', 'utf8');
+    } catch {}
 
     const contas = await notificarContasAtualizadas();
-
     const cfg = lerCfg();
     consultarLives(cfg).then(lives => {
       const canaisOnline = lives.map(l => l.canal);
-      sincronizarPresencaNoChatSlot(slot.id, nomeUsuario, tokenLimpo, canaisOnline);
+      sincronizarPresencaNoChatSlot(slot.id, res.usuario, res.token, canaisOnline);
     }).catch(() => {});
 
-    return { sucesso: true, usuario: nomeUsuario, slotId: slot.id, contas };
+    return { sucesso: true, usuario: res.usuario, slotId: slot.id, contas };
   } catch (err) {
     return { sucesso: false, erro: err.message };
   }
@@ -613,6 +824,7 @@ ipcMain.on('abrir-externo', (_evento, url) => {
 app.whenReady().then(async () => {
   try {
     configurarTodasSessoes();
+    await importarTokensDeArquivo({ somenteVazios: true });
 
     janelaPrincipal = new BrowserWindow({
       width: 1280,

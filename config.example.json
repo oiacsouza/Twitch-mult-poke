@@ -3,16 +3,28 @@
   "clientSecret": "SEU_CLIENT_SECRET_AQUI",
   "canais": [
     "surskity11",
+    "rodil",
+    "faturetosl",
+    "mecmeno",
+    "guaxilol1",
+    "denissnidertv",
+    "clovaobengala",
+    "patopapao",
     "tftoddy",
+    "kennzy",
+    "cogu",
+    "matta",
+    "dersin2k",
+    "daniels",
     "axtlol",
     "biscoitao",
     "luccatv",
-    "xdaren_",
-    "clovaobengala",
-    "patopapao",
-    "matta",
-    "cogu"
+    "techzz",
+    "yetz",
+    "revolta",
+    "ookina"
   ],
+  "maxLivesSimultaneas": 2,
   "intervalo": 60,
   "porta": 3000
 }

@@ -305,8 +305,10 @@
     <div id="barra-contas"></div>
 
     <div id="controles-direita">
+      <span id="lbl-baus-total" class="tag-mini" style="border-color:#00c853;color:#00c853;background:rgba(0,200,83,0.12);">🎁 0 baús</span>
+      <button class="btn-secundario" id="btn-auditar-saldos">🪙 Saldos &amp; Parceiros</button>
       <button class="btn-secundario" id="btn-modo-eco">
-        📺 Modo: Vídeo 160p + Chat
+        ⚡ Modo: Ultra-Eco (160p Mini)
       </button>
       <span id="status">Iniciando…</span>
     </div>
@@ -315,6 +317,14 @@
   <main id="grade">
     <div id="vazio">Verificando quais canais estão ao vivo…</div>
   </main>
+
+  <dialog id="modal-saldos" style="background:#18181b;color:#efeff1;border:1px solid #3a3a41;border-radius:8px;padding:18px 20px;max-width:760px;width:92vw;max-height:82vh;overflow:auto;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <h3 style="margin:0;font-size:15px;">🪙 Parceiros Oficiais &amp; Saldos por Conta</h3>
+      <button class="btn-secundario" id="btn-fechar-saldos">Fechar</button>
+    </div>
+    <div id="conteudo-saldos" style="font-size:12px;color:#d4d4d8;">Carregando via Twitch GQL…</div>
+  </dialog>
 
   <dialog id="modal-token">
     <h3 id="modal-titulo">🔑 Conectar Conta com Token</h3>

@@ -3,7 +3,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('twitchMod', {
   getConfig: () => ipcRenderer.invoke('config'),
   getLives: () => ipcRenderer.invoke('live'),
+  getSaldosCanais: () => ipcRenderer.invoke('saldos-canais'),
   checarContas: () => ipcRenderer.invoke('checar-contas'),
+  importarTokensArquivo: () => ipcRenderer.invoke('importar-tokens'),
   salvarAuthToken: (slotId, token) => ipcRenderer.invoke('salvar-auth-token', slotId, token),
   deslogarConta: (slotId) => ipcRenderer.invoke('deslogar-conta', slotId),
   login: (slotId) => ipcRenderer.send('login', slotId),

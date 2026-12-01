@@ -23,6 +23,7 @@ if (process.platform === 'linux' || IS_MINI) {
   app.commandLine.appendSwitch('disable-dev-shm-usage');
   app.commandLine.appendSwitch('disable-smooth-scrolling');
   app.commandLine.appendSwitch('disable-breakpad');
+  app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
   app.commandLine.appendSwitch('no-default-browser-check');
   app.commandLine.appendSwitch(
     'disable-features',
@@ -506,6 +507,25 @@ ipcMain.on('game:event', (ev, payload) => {
         acc.view.webContents.reloadIgnoringCache();
       }
     }, 800);
+    return;
+  }
+
+  if (payload?.type === 'twitch-partners' && Array.isArray(payload.payload)) {
+    try {
+      const oficiais = payload.payload
+        .filter((p) => p && p.login)
+        .map((p) => ({
+          login: String(p.login).trim().toLowerCase(),
+          nome: String(p.nome || p.login),
+          ativo: p.ativo !== false,
+          aoVivo: !!p.aoVivo,
+        }));
+      fs.writeFileSync(
+        path.join(app.getPath('userData'), 'twitch-parceiros.json'),
+        JSON.stringify({ atualizadoEm: Date.now(), oficiais }, null, 2),
+        'utf8',
+      );
+    } catch {}
     return;
   }
 

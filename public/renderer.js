@@ -13,9 +13,12 @@ let contasAtuais = [];
 let livesAtuais = [];
 let slotSelecionadoModal = 1;
 let intervalo = 60;
+let maxLivesSimultaneas = 2;
 let consultando = false;
+let saldosCache = { saldosPorConta: {}, parceirosMap: {} };
 
-let modoUltraEco = localStorage.getItem('modoUltraEco') === 'true';
+// Padrão Ultra-Eco ligado no Mini-PC (a menos que usuário desative manualmente)
+let modoUltraEco = localStorage.getItem('modoUltraEco') !== 'false';
 
 const UA_CHROME =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
@@ -357,16 +360,48 @@ function gerarScriptInjecao(iniciarEmUltraEco) {
     }
   }
 
+  function coletarBauEVerificarErros() {
+    // Coleta baú verde (+50 pontos a cada 15 min) com segurança para não abrir a loja
+    const botoes = document.querySelectorAll(
+      'button[aria-label*="Claim Bonus" i], button[aria-label*="Resgatar bônus" i], [data-test-selector="community-points-summary"] button'
+    );
+    for (const b of botoes) {
+      if (b.disabled) continue;
+      const temIconeBau = Boolean(b.querySelector('.claimable-bonus__icon, [class*="claimable-bonus"]'));
+      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+      if (temIconeBau || aria.includes('claim bonus') || aria.includes('resgatar bônus') || aria.includes('recompensa de pontos')) {
+        b.click();
+        window.__twitchModBaus = (window.__twitchModBaus || 0) + 1;
+      }
+    }
+
+    // Se player exibiu erro (#1000/#2000/#3000/#4000), clica no reload nativo do player
+    const btnErro = document.querySelector('[data-a-target="player-error-reload-button"], button[data-test-selector="player-reload-button"]');
+    if (btnErro) btnErro.click();
+  }
+
   setInterval(() => {
     dispensarAvisosEAbrirChat();
     gerenciarVideoEQualidade();
+    coletarBauEVerificarErros();
     limparDomPesado();
-  }, 2500);
+  }, 3500);
 })();
 `;
 }
 
 // ─── Criar Célula de uma Conta dentro do Card do Canal ──────────────────────
+
+function atualizarTotalBausUi() {
+  let total = 0;
+  for (const reg of Object.values(cards)) {
+    for (const cel of Object.values(reg.celulas)) {
+      total += Number(cel.baus || 0);
+    }
+  }
+  const el = document.getElementById('lbl-baus-total');
+  if (el) el.textContent = `🎁 ${total} baú(s)`;
+}
 
 function criarCelulaConta(canalNome, conta) {
   const celula = document.createElement('div');
@@ -389,12 +424,37 @@ function criarCelulaConta(canalNome, conta) {
   tagRes.className = 'tag-mini';
   tagRes.textContent = '160p...';
 
+  const tagBau = document.createElement('span');
+  tagBau.className = 'tag-mini';
+  tagBau.style.borderColor = '#00c853';
+  tagBau.style.color = '#00c853';
+  tagBau.textContent = '🎁0';
+
+  const tagSaldo = document.createElement('span');
+  tagSaldo.className = 'tag-mini';
+  tagSaldo.style.borderColor = '#a855f7';
+  tagSaldo.style.color = '#d8b4fe';
+  const saldoIni = saldosCache.saldosPorConta?.[conta.id]?.[canalNome];
+  tagSaldo.textContent = saldoIni !== undefined ? `💰${saldoIni.toLocaleString('pt-BR')}` : '💰--';
+
   const player = document.createElement('webview');
   player.className = 'player';
   player.setAttribute('partition', conta.partition);
   player.setAttribute('src', `https://www.twitch.tv/${encodeURIComponent(canalNome)}`);
   player.setAttribute('useragent', UA_CHROME);
   player.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,backgroundThrottling=no');
+
+  const registroCel = {
+    celula,
+    player,
+    nomeUser,
+    tagSaldo,
+    usuario: conta.usuario,
+    baus: 0,
+    ultimoTempoVideo: -1,
+    ticksTravado: 0,
+    intervalCheck: null,
+  };
 
   player.addEventListener('dom-ready', () => {
     player.setAudioMuted(true);
@@ -413,7 +473,10 @@ function criarCelulaConta(canalNome, conta) {
           const video = document.querySelector('video');
           return {
             chatAtivo: Boolean(chatContainer),
-            alturaVideo: video ? (video.videoHeight || 0) : 0
+            alturaVideo: video ? (video.videoHeight || 0) : 0,
+            tempoVideo: video ? (video.currentTime || 0) : 0,
+            pausado: video ? Boolean(video.paused) : true,
+            baus: Number(window.__twitchModBaus || 0)
           };
         })()
       `);
@@ -430,27 +493,41 @@ function criarCelulaConta(canalNome, conta) {
           tagRes.style.color = baixa ? '#00c853' : '#29b6f6';
           tagRes.textContent = `${baixa ? '🟢' : '📺'} ${info.alturaVideo}p`;
         }
+        if (info.baus !== registroCel.baus) {
+          registroCel.baus = info.baus;
+          tagBau.textContent = `🎁${info.baus}`;
+          atualizarTotalBausUi();
+        }
+        // Watchdog anti-travamento: se o tempo do vídeo congelou por ~54s, recarrega só esta célula
+        if (info.tempoVideo > 0 && Math.abs(info.tempoVideo - registroCel.ultimoTempoVideo) > 0.2) {
+          registroCel.ultimoTempoVideo = info.tempoVideo;
+          registroCel.ticksTravado = 0;
+        } else {
+          registroCel.ticksTravado++;
+          if (registroCel.ticksTravado >= 12) {
+            registroCel.ticksTravado = 0;
+            player.reload();
+          }
+        }
+      }
+      const sAtual = saldosCache.saldosPorConta?.[conta.id]?.[canalNome];
+      if (sAtual !== undefined) {
+        tagSaldo.textContent = `💰${Number(sAtual).toLocaleString('pt-BR')}`;
       }
     } catch {}
   }
 
-  const intervalCheck = setInterval(checarStatusCelula, 4500);
+  registroCel.intervalCheck = setInterval(checarStatusCelula, 4500);
 
   player.addEventListener('new-window', (evento) => {
     evento.preventDefault();
     window.twitchMod.abrirExterno(evento.url);
   });
 
-  topo.append(nomeUser, tagChat, tagRes);
+  topo.append(nomeUser, tagChat, tagRes, tagBau, tagSaldo);
   celula.append(topo, player);
 
-  return {
-    celula,
-    player,
-    nomeUser,
-    usuario: conta.usuario,
-    intervalCheck
-  };
+  return registroCel;
 }
 
 // ─── Gerenciar Card do Canal e Sincronizar as 4 Contas nele ─────────────────
@@ -578,7 +655,90 @@ function removerCanal(canal) {
   delete cards[canal];
 }
 
-// ─── Consulta Periódica de Lives ────────────────────────────────────────────
+// ─── Consulta Periódica de Lives (Top 2 Sticky = Limite real de pontos Twitch)
+
+function escolherMelhoresLives(lives) {
+  const elegiveis = lives.filter((l) => l.pontosAtivos !== false && l.temRecompensaPokeIdle !== false);
+  const pool = elegiveis.length > 0 ? elegiveis : lives;
+  const mapaPool = new Map(pool.map((l) => [l.canal.toLowerCase(), l]));
+
+  // Mantém as streams já abertas (sticky) para não zerar timer de 5m e baú de 15m
+  const escolhidas = [];
+  for (const canalAberto of Object.keys(cards)) {
+    const live = mapaPool.get(canalAberto);
+    if (live && escolhidas.length < maxLivesSimultaneas) {
+      escolhidas.push(live);
+    }
+  }
+
+  // Completa até 2 streams priorizando quem tem pacote 1h (300/500/1000) e título de PokeIdle
+  const restantes = pool
+    .filter((l) => !escolhidas.some((e) => e.canal.toLowerCase() === l.canal.toLowerCase()))
+    .sort((a, b) => {
+      const pA = (a.temPacote1h ? 4 : 0) + (/poke/i.test(a.titulo) ? 2 : 0);
+      const pB = (b.temPacote1h ? 4 : 0) + (/poke/i.test(b.titulo) ? 2 : 0);
+      if (pB !== pA) return pB - pA;
+      return Number(b.espectadores || 0) - Number(a.espectadores || 0);
+    });
+
+  while (escolhidas.length < maxLivesSimultaneas && restantes.length > 0) {
+    escolhidas.push(restantes.shift());
+  }
+  return escolhidas;
+}
+
+async function atualizarSaldosBg() {
+  if (typeof window.twitchMod.getSaldosCanais !== 'function') return;
+  try {
+    const res = await window.twitchMod.getSaldosCanais();
+    if (res) saldosCache = res;
+  } catch {}
+}
+
+async function abrirModalSaldos() {
+  const modal = document.getElementById('modal-saldos');
+  const box = document.getElementById('conteudo-saldos');
+  if (!modal || !box) return;
+  box.innerHTML = 'Consultando todos os parceiros e saldos na Twitch GQL…';
+  modal.showModal();
+  await atualizarSaldosBg();
+
+  const pMap = saldosCache.parceirosMap || {};
+  const sContas = saldosCache.saldosPorConta || {};
+  const contasLog = contasAtuais.filter((c) => c.logado);
+  const canais = Object.keys(pMap).sort((a, b) => Number(!!pMap[b]?.aoVivo) - Number(!!pMap[a]?.aoVivo));
+  if (!canais.length) {
+    box.innerHTML = 'Conecte ao menos 1 conta para consultar os saldos via Twitch GQL.';
+    return;
+  }
+
+  const headContas = contasLog.map((c) => `<th style="text-align:right;padding:4px 6px;">C${c.id}</th>`).join('');
+  const linhas = canais.map((canal) => {
+    const info = pMap[canal] || {};
+    const statusTxt = info.aoVivo ? `🟢 ${info.espectadores}` : '⚫ off';
+    const pokeBadge = info.temRecompensaPokeIdle
+      ? (info.temPacote1h ? '✅ 1h–10h' : '🟡 só 10h')
+      : '❌ sem PokéIdle';
+    const colsSaldo = contasLog.map((c) => {
+      const v = sContas[c.id]?.[canal] ?? 0;
+      return `<td style="text-align:right;padding:4px 6px;">${Number(v).toLocaleString('pt-BR')}</td>`;
+    }).join('');
+    return `<tr style="border-bottom:1px solid #2d2d35;">
+      <td style="padding:4px 6px;"><b>${canal}</b></td>
+      <td style="padding:4px 6px;">${statusTxt}</td>
+      <td style="padding:4px 6px;">${pokeBadge}</td>
+      ${colsSaldo}
+    </tr>`;
+  }).join('');
+
+  box.innerHTML = `<table style="width:100%;border-collapse:collapse;">
+    <thead><tr style="border-bottom:1px solid #444;"><th style="text-align:left;padding:4px 6px;">Canal</th><th style="text-align:left;padding:4px 6px;">Live</th><th style="text-align:left;padding:4px 6px;">Bônus PokéIdle</th>${headContas}</tr></thead>
+    <tbody>${linhas}</tbody>
+  </table>`;
+}
+
+document.getElementById('btn-auditar-saldos')?.addEventListener('click', abrirModalSaldos);
+document.getElementById('btn-fechar-saldos')?.addEventListener('click', () => document.getElementById('modal-saldos')?.close());
 
 async function atualizar() {
   if (consultando) return;
@@ -588,25 +748,26 @@ async function atualizar() {
     status.textContent = 'Verificando lives…';
 
     const lives = await window.twitchMod.getLives();
-    livesAtuais = lives;
-    const online = lives.map(live => live.canal.toLowerCase());
+    livesAtuais = lives.map((l) => ({ ...l, canal: l.canal.toLowerCase() }));
+    const ativasFarm = escolherMelhoresLives(livesAtuais);
+    const idsAtivas = ativasFarm.map((live) => live.canal.toLowerCase());
 
-    for (const live of lives) {
-      live.canal = live.canal.toLowerCase();
+    for (const live of ativasFarm) {
       adicionarOuAtualizar(live);
     }
 
     for (const canal of Object.keys(cards)) {
-      if (!online.includes(canal)) {
+      if (!idsAtivas.includes(canal)) {
         removerCanal(canal);
       }
     }
 
     atualizarVazio();
+    atualizarTotalBausUi();
 
     const qtdContas = contasAtuais.filter(c => c.logado).length;
     const hora = new Date().toLocaleTimeString('pt-BR');
-    status.textContent = `${online.length} live(s) × ${qtdContas} conta(s) — ${hora}`;
+    status.textContent = `Farm 24/7: ${idsAtivas.length}/${livesAtuais.length} lives (${idsAtivas.join(', ') || 'nenhuma'}) · ${qtdContas} contas — ${hora}`;
   } catch (erro) {
     status.textContent = `Erro: ${erro.message}`;
   } finally {
@@ -621,9 +782,12 @@ async function iniciar() {
 
     const cfg = await window.twitchMod.getConfig();
     intervalo = Math.max(30, Number(cfg.intervalo) || 60);
+    maxLivesSimultaneas = Math.max(1, Math.min(2, Number(cfg.maxLivesSimultaneas) || 2));
 
+    await atualizarSaldosBg();
     await atualizar();
     setInterval(atualizar, intervalo * 1000);
+    setInterval(atualizarSaldosBg, 180 * 1000);
   } catch (erro) {
     status.textContent = `Erro: ${erro.message}`;
   }
