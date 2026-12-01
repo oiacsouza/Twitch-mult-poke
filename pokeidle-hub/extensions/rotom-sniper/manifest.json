@@ -1,0 +1,38 @@
+{
+   "action": {
+      "default_icon": {
+         "128": "icons/icon128.png",
+         "16": "icons/icon16.png",
+         "32": "icons/icon32.png",
+         "48": "icons/icon48.png"
+      },
+      "default_title": "Rotom Sniper (Cockpit)"
+   },
+   "background": {
+      "service_worker": "background.js"
+   },
+   "content_scripts": [ {
+      "js": [ "content_script.js" ],
+      "matches": [ "https://pokeidle.io/*" ],
+      "run_at": "document_start"
+   } ],
+   "description": "Assistente PokéIdle: Sniper do Mercado da Comunidade com radar de Shiny, P5 e Nota e catálogo do RMT sempre atualizado.",
+   "host_permissions": [ "https://pokeidle.io/*" ],
+   "icons": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+   },
+   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3wETUyxLWUQNt5cUcWbdqPlWN5izMMOtju/qdyawsZLTxGbVKWW8wr1A7M3j++xUuHJsp59DXMIPJ7VUbhDb9accAqB+xKhrMghhcDPsUze22zWCg6aYCTS0V6Ca0ei9HrMCQch1kkWExUl9yGl4XOgrQG7FCqUQa9OuUCnYBMMfpl+EKSh20INQB7lTAM66FKu/MOctmYxMJ+TyE7klDzaZT3kuP7oLaVPE8vaUek3cFq5ptM8pIyRb7VZoskcAGulRkN3KKcB2zef5zro7SO4ZgTrfDoc0/LNaJ4J+sObnZCHY49EyK+AFoUVjoqS8AvHrXN7Nk7Kflbdi/nutswIDAQAB",
+   "manifest_version": 3,
+   "name": "Rotom Sniper - Assistente PokéIdle",
+   "permissions": [ "storage", "tabs" ],
+   "short_name": "Rotom Sniper",
+   "update_url": "https://clients2.google.com/service/update2/crx",
+   "version": "1.5.6",
+   "web_accessible_resources": [ {
+      "matches": [ "https://pokeidle.io/*" ],
+      "resources": [ "items_db.js", "injected.js" ]
+   } ]
+}

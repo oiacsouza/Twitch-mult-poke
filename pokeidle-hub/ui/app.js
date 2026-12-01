@@ -17,6 +17,7 @@
     alertaBoss: false,
     autoReloadOnUpdate: true,
     huntExtEnabled: true,
+    rotomExtEnabled: true,
     trackerNick: 'sucodesaco',
     targetLevel: 3100,
     lastPvpPlayedAt: 0,
@@ -1366,6 +1367,7 @@
     $('#chk-alerta-boss').checked = !!config.alertaBoss;
     $('#chk-auto-reload').checked = config.autoReloadOnUpdate !== false;
     $('#chk-hunt-ext').checked = config.huntExtEnabled !== false;
+    $('#chk-rotom-ext').checked = config.rotomExtEnabled !== false;
     $('#inp-tracker-nick').value = config.trackerNick || 'sucodesaco';
     $('#inp-target-lv').value = String(config.targetLevel || 3100);
     $('#txt-notes').value = config.notes || '';
@@ -1487,6 +1489,16 @@
     const r = await hub.setPerfMode({ accountId: activeAccountId, muted: !currentMuted });
     applyAccountsState(r);
   };
+  $('#btn-rotom-cockpit').onclick = async () => {
+    const res = await hub.openRotomCockpit(activeAccountId);
+    if (!res?.ok) {
+      addFarmEvent('info', `🎯 Não foi possível abrir Cockpit Rotom (${res?.error || 'erro'}).`, activeAccountId);
+    } else if (!$('#chk-rotom-ext').checked) {
+      $('#chk-rotom-ext').checked = true;
+      config.rotomExtEnabled = true;
+      saveConfig();
+    }
+  };
   $('#btn-ultra-light').onclick = async () => {
     const r = await hub.setPerfMode({ ultraLight: !accountsMeta.ultraLightEnabled });
     applyAccountsState(r);
@@ -1590,6 +1602,11 @@
   $('#chk-hunt-ext').onchange = async () => {
     config.huntExtEnabled = $('#chk-hunt-ext').checked;
     await hub.setHuntExt(config.huntExtEnabled);
+    saveConfig();
+  };
+  $('#chk-rotom-ext').onchange = async () => {
+    config.rotomExtEnabled = $('#chk-rotom-ext').checked;
+    await hub.setRotomExt(config.rotomExtEnabled);
     saveConfig();
   };
 

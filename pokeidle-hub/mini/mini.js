@@ -129,6 +129,7 @@
   async function boot() {
     appInfo = await hub.getAppInfo();
     $('#chk-hunt').checked = !!appInfo?.huntExtEnabled;
+    if ($('#chk-rotom')) $('#chk-rotom').checked = !!appInfo?.rotomExtEnabled;
     renderLanBanner();
 
     state = await hub.getAccountsState();
@@ -162,6 +163,11 @@
     $('#chk-hunt').onchange = async () => {
       await hub.setHuntExt($('#chk-hunt').checked);
     };
+    if ($('#chk-rotom')) {
+      $('#chk-rotom').onchange = async () => {
+        await hub.setRotomExt($('#chk-rotom').checked);
+      };
+    }
     $('#btn-copy-lan').onclick = () => {
       const ip = appInfo?.lanServer?.ips?.[0] || '127.0.0.1';
       const port = appInfo?.lanServer?.port || 4789;

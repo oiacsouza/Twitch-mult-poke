@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
   },
   setAutoReload: (enabled) => ipcRenderer.invoke('hub:set-auto-reload', enabled),
   setHuntExt: (enabled) => ipcRenderer.invoke('hub:set-hunt-ext', enabled),
+  setRotomExt: (enabled) => ipcRenderer.invoke('hub:set-rotom-ext', enabled),
+  openRotomCockpit: (accountId) => ipcRenderer.invoke('hub:open-rotom-cockpit', accountId),
   fetchTracker: (nick) => ipcRenderer.invoke('hub:fetch-tracker', nick),
   openTrackerWeb: (nick) => ipcRenderer.send('hub:open-tracker-web', nick),
   setGameBounds: (bounds) => ipcRenderer.send('hub:set-game-bounds', bounds),

@@ -45,6 +45,8 @@ const GAME_URL = 'https://pokeidle.io/app';
 const UI_PRELOAD = path.join(__dirname, 'preload.js');
 const GAME_PRELOAD = path.join(__dirname, 'game-preload.js');
 const HUNT_EXT_DIR = path.join(__dirname, 'extensions', 'hunt-for-pokeidle');
+const ROTOM_EXT_DIR = path.join(__dirname, 'extensions', 'rotom-sniper');
+const EXTENSION_DIRS = { hunt: HUNT_EXT_DIR, rotom: ROTOM_EXT_DIR };
 const APP_ICON = path.join(__dirname, 'assets', 'pokeidle.png');
 const WATCHLIST_FILE = () => path.join(app.getPath('userData'), IS_MINI ? 'pokeidle-mini-config.json' : 'pokeidle-hub-config.json');
 
@@ -67,6 +69,7 @@ let mainWindow = null;
 let activeAccountId = IS_MINI ? 'c2' : 'c1';
 let autoReloadEnabled = true;
 let huntExtEnabled = !IS_MINI;
+let rotomExtEnabled = !IS_MINI;
 let ultraLightEnabled = IS_MINI;
 let lanEnabled = IS_MINI;
 let lanPort = Number(process.env.POKEIDLE_LAN_PORT) || 4789;
@@ -85,7 +88,8 @@ function createEmptyTelemetry() {
 }
 
 const configuredPartitions = new Set();
-const huntExtByPartition = new Map();
+const extIdByKey = new Map();
+const rotomCockpitByPartition = new Map();
 const accounts = new Map(
   ACCOUNT_SLOTS.map((slot) => [
     slot.id,
@@ -143,40 +147,83 @@ function ehUrlAuthPermitida(urlStr) {
   }
 }
 
-async function sincronizarExtensaoHuntParticao(particao, ativar) {
+async function sincronizarExtensaoParticao(kind, particao, ativar) {
+  const dir = EXTENSION_DIRS[kind];
+  if (!dir) return false;
   const ses = session.fromPartition(particao);
-  const loadedId = huntExtByPartition.get(particao) || null;
+  const key = `${kind}:${particao}`;
+  const loadedId = extIdByKey.get(key) || null;
   if (ativar) {
     if (loadedId) return true;
     try {
-      if (fs.existsSync(path.join(HUNT_EXT_DIR, 'manifest.json'))) {
-        const ext = await ses.extensions.loadExtension(HUNT_EXT_DIR, { allowFileAccess: false });
-        huntExtByPartition.set(particao, ext.id);
+      if (fs.existsSync(path.join(dir, 'manifest.json'))) {
+        const ext = await ses.extensions.loadExtension(dir, { allowFileAccess: false });
+        extIdByKey.set(key, ext.id);
         return true;
       }
     } catch (e) {
-      console.error(`[PokeIdle Hub] Erro ao carregar extensão /hunt (${particao}):`, e.message);
+      console.error(`[PokeIdle Hub] Erro ao carregar extensão ${kind} (${particao}):`, e.message);
     }
     return false;
   } else if (loadedId) {
     try {
       await ses.extensions.removeExtension(loadedId);
     } catch {}
-    huntExtByPartition.delete(particao);
+    extIdByKey.delete(key);
     return true;
   }
   return true;
 }
 
-async function sincronizarExtensaoHunt(ativar) {
-  huntExtEnabled = !!ativar;
+async function sincronizarExtensao(kind, ativar) {
+  if (kind === 'hunt') huntExtEnabled = !!ativar;
+  else if (kind === 'rotom') rotomExtEnabled = !!ativar;
   const alvos = new Set([...configuredPartitions, ACCOUNT_SLOTS[0].partition]);
   let ok = true;
   for (const particao of alvos) {
-    const res = await sincronizarExtensaoHuntParticao(particao, huntExtEnabled);
+    const res = await sincronizarExtensaoParticao(kind, particao, !!ativar);
     if (!res) ok = false;
   }
   return ok;
+}
+
+async function abrirCockpitRotom(accountId) {
+  const acc = getAccount(accountId || activeAccountId);
+  if (!acc) return { ok: false, error: 'Conta inválida' };
+  const existing = rotomCockpitByPartition.get(acc.partition);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return { ok: true, reused: true };
+  }
+  rotomExtEnabled = true;
+  await configurarSessaoParticao(acc.partition);
+  await sincronizarExtensaoParticao('rotom', acc.partition, true);
+  const extId = extIdByKey.get(`rotom:${acc.partition}`);
+  if (!extId) return { ok: false, error: 'Extensão Rotom Sniper não encontrada' };
+
+  const win = new BrowserWindow({
+    width: 1160,
+    height: 760,
+    minWidth: 820,
+    minHeight: 560,
+    show: !IS_SMOKE,
+    title: `Rotom Sniper — ${acc.label}`,
+    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
+    autoHideMenuBar: true,
+    backgroundColor: '#130b10',
+    webPreferences: {
+      partition: acc.partition,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  rotomCockpitByPartition.set(acc.partition, win);
+  win.on('closed', () => rotomCockpitByPartition.delete(acc.partition));
+  await win.loadURL(`chrome-extension://${extId}/cockpit.html`);
+  return { ok: true, extId };
 }
 
 async function configurarSessaoParticao(particao) {
@@ -208,7 +255,8 @@ async function configurarSessaoParticao(particao) {
       });
     }
   }
-  await sincronizarExtensaoHuntParticao(particao, huntExtEnabled);
+  await sincronizarExtensaoParticao('hunt', particao, huntExtEnabled);
+  await sincronizarExtensaoParticao('rotom', particao, rotomExtEnabled);
 }
 
 function getAccount(id = activeAccountId) {
@@ -282,6 +330,7 @@ function persistirEstadoContasConfig() {
     ...atual,
     ultraLightEnabled,
     huntExtEnabled,
+    rotomExtEnabled,
     autoReloadOnUpdate: autoReloadEnabled,
     lanEnabled,
     lanPort,
@@ -409,7 +458,8 @@ async function conectarConta(accountId, opts = {}) {
     enviarParaUI('hub:game-loaded', {
       accountId: acc.id,
       url: wc.getURL(),
-      huntExtLoaded: !!huntExtByPartition.get(acc.partition),
+      huntExtLoaded: !!extIdByKey.get(`hunt:${acc.partition}`),
+      rotomExtLoaded: !!extIdByKey.get(`rotom:${acc.partition}`),
     });
     broadcastAccountsState();
   });
@@ -657,16 +707,20 @@ ipcMain.handle('hub:set-auto-reload', (_ev, enabled) => {
   return autoReloadEnabled;
 });
 
-ipcMain.handle('hub:set-hunt-ext', async (_ev, enabled) => {
-  const ok = await sincronizarExtensaoHunt(!!enabled);
+async function alternarExtensaoERecarregar(kind, enabled) {
+  const ok = await sincronizarExtensao(kind, !!enabled);
   persistirEstadoContasConfig();
   for (const acc of accounts.values()) {
     if (acc.view && !acc.view.webContents.isDestroyed()) {
       acc.view.webContents.reload();
     }
   }
-  return { ok, active: huntExtEnabled };
-});
+  return { ok, active: kind === 'hunt' ? huntExtEnabled : rotomExtEnabled };
+}
+
+ipcMain.handle('hub:set-hunt-ext', (_ev, enabled) => alternarExtensaoERecarregar('hunt', enabled));
+ipcMain.handle('hub:set-rotom-ext', (_ev, enabled) => alternarExtensaoERecarregar('rotom', enabled));
+ipcMain.handle('hub:open-rotom-cockpit', (_ev, accountId) => abrirCockpitRotom(accountId));
 
 ipcMain.handle('hub:fetch-tracker', async (_ev, nickRaw) => {
   const nick = String(nickRaw || '').trim().replace(/[^a-zA-Z0-9_.\- ]/g, '').slice(0, 24);
@@ -799,6 +853,7 @@ function getMetricsSnapshot() {
     muted: cur.muted,
     ultraLight: ultraLightEnabled,
     huntExtActive: huntExtEnabled,
+    rotomExtActive: rotomExtEnabled,
     isMini: IS_MINI,
     noGpu: NO_GPU,
     platform: process.platform,
@@ -812,6 +867,7 @@ ipcMain.handle('hub:get-app-info', () => ({
   noGpu: NO_GPU,
   platform: process.platform,
   huntExtEnabled,
+  rotomExtEnabled,
   ultraLightEnabled,
   lanEnabled,
   lanPort,
@@ -919,6 +975,7 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
         activeAccountId,
         ultraLightEnabled,
         huntExtEnabled,
+        rotomExtEnabled,
         accounts: getAccountsSnapshot(),
       }),
       connectAccount: async (accountId, body = {}) => {
@@ -955,9 +1012,14 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
           return { ultraLightEnabled, accounts: getAccountsSnapshot() };
         }
         if (action === 'hunt-ext') {
-          await sincronizarExtensaoHunt(!!enabled);
+          await sincronizarExtensao('hunt', !!enabled);
           persistirEstadoContasConfig();
           return { huntExtEnabled };
+        }
+        if (action === 'rotom-ext') {
+          await sincronizarExtensao('rotom', !!enabled);
+          persistirEstadoContasConfig();
+          return { rotomExtEnabled };
         }
         const acc = getAccount(accountId || activeAccountId);
         if (action === 'reload' && acc?.view && !acc.view.webContents.isDestroyed()) {
@@ -1081,6 +1143,8 @@ app.whenReady().then(async () => {
   if (typeof cfg?.autoReloadOnUpdate === 'boolean') autoReloadEnabled = cfg.autoReloadOnUpdate;
   if (typeof cfg?.huntExtEnabled === 'boolean') huntExtEnabled = cfg.huntExtEnabled;
   else if (IS_MINI) huntExtEnabled = false;
+  if (typeof cfg?.rotomExtEnabled === 'boolean') rotomExtEnabled = cfg.rotomExtEnabled;
+  else if (IS_MINI) rotomExtEnabled = false;
   if (typeof cfg?.ultraLightEnabled === 'boolean') ultraLightEnabled = cfg.ultraLightEnabled;
   else if (IS_MINI) ultraLightEnabled = true;
 
@@ -1155,7 +1219,7 @@ app.whenReady().then(async () => {
   if (IS_SMOKE) {
     const c1 = accounts.get('c1');
     const dexSize = Object.keys(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'pokedex.json'), 'utf8'))).length;
-    console.log(`[SMOKE] mode=${IS_MINI ? 'mini' : 'full'} pokedex=${dexSize} huntExtLoaded=${!!huntExtByPartition.get(c1.partition)} slots=${ACCOUNT_SLOTS.length} lanOk=${lanServerInfo.ok}`);
+    console.log(`[SMOKE] mode=${IS_MINI ? 'mini' : 'full'} pokedex=${dexSize} huntExtLoaded=${!!extIdByKey.get('hunt:' + c1.partition)} rotomExtLoaded=${!!extIdByKey.get('rotom:' + c1.partition)} slots=${ACCOUNT_SLOTS.length} lanOk=${lanServerInfo.ok}`);
     mainWindow.webContents.on('did-finish-load', () => {
       console.log('[SMOKE] UI carregada');
     });
@@ -1181,6 +1245,7 @@ app.whenReady().then(async () => {
             autoReloadWatcher: !!window.__pokeidleHubAutoUpdate,
             huntObj: !!window.__pokeidleHunt,
             huntHook: !!window.__pokeidleHunt?.hookInstalado,
+            rotomItemsDb: Array.isArray(window.POKEIDLE_ITEMS_DB) && window.POKEIDLE_ITEMS_DB.length > 0,
             wsConstructOk,
             url: location.href,
             hasWs: typeof WebSocket,
@@ -1189,6 +1254,29 @@ app.whenReady().then(async () => {
           };
         })()`, true);
         console.log('[SMOKE] game probe:', JSON.stringify(probe));
+
+        let rotomCockpitOk = true;
+        if (!IS_MINI && probe.rotomItemsDb) {
+          const openRes = await abrirCockpitRotom('c1');
+          const cWin = rotomCockpitByPartition.get(c1.partition);
+          let cockpitProbe = { ok: false };
+          if (openRes?.ok && cWin && !cWin.isDestroyed()) {
+            cockpitProbe = await cWin.webContents.executeJavaScript(`new Promise((resolve) => {
+              const title = document.title;
+              if (typeof chrome === 'undefined' || !chrome.tabs?.query) {
+                return resolve({ ok: true, title, tabsSupported: false, foundPokeidleTab: false });
+              }
+              chrome.tabs.query({}, (tabs) => {
+                const list = Array.isArray(tabs) ? tabs.map((t) => ({ id: t.id, url: t.url })) : [];
+                const pokeTab = list.find((t) => t.url && t.url.includes('pokeidle.io'));
+                resolve({ ok: !!title, title, tabsSupported: true, foundPokeidleTab: !!pokeTab, tabsCount: list.length });
+              });
+            })`, true).catch((e) => ({ ok: false, err: e.message }));
+            cWin.close();
+          }
+          rotomCockpitOk = !!cockpitProbe?.ok;
+          console.log('[SMOKE] rotomCockpit:', JSON.stringify(cockpitProbe));
+        }
 
         const trRes = await fetch('https://pokeidle.io/tracker/api/jogador?nick=sucodesaco', {
           headers: { accept: 'application/json' },
@@ -1212,9 +1300,11 @@ app.whenReady().then(async () => {
         console.log(`[SMOKE] headlessTicks=${ticks} noElectronUA=${!/Electron/i.test(probe.ua)} snapOk=${!!snapRes.ok} lanApiOk=${lanApiOk}`);
 
         const huntExpected = IS_MINI ? true : (!!probe.huntObj && !!probe.huntHook);
+        const rotomExpected = IS_MINI ? true : (!!probe.rotomItemsDb && !!rotomCockpitOk);
         const ok = !!probe.hooked
           && !!probe.autoReloadWatcher
           && huntExpected
+          && rotomExpected
           && !!probe.wsConstructOk
           && !!trRes?.jogador?.nick
           && probe.hasWs === 'function'
