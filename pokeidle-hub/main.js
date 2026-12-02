@@ -1,11 +1,23 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, shell, session, Notification } = require('electron');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const lanBridge = require('./shared/lan-bridge');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
 const IS_SMOKE = process.env.POKEIDLE_HUB_SMOKE === '1';
+
+if (process.env.POKEIDLE_HUB_USER_DATA) {
+  app.setPath('userData', process.env.POKEIDLE_HUB_USER_DATA);
+} else if (IS_SMOKE) {
+  app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'pokeidle-hub-smoke-')));
+}
+
+if (!IS_SMOKE && !app.requestSingleInstanceLock()) {
+  app.exit(0);
+  process.exit(0);
+}
 
 if (NO_GPU) {
   app.disableHardwareAcceleration();
@@ -90,6 +102,62 @@ function createEmptyTelemetry() {
 const configuredPartitions = new Set();
 const extIdByKey = new Map();
 const rotomCockpitByPartition = new Map();
+let quittingInProgress = false;
+let didFlushOnQuit = false;
+let lastStorageFlushAt = 0;
+
+async function flushSessoesPersistentes(timeoutMs = 1500) {
+  const alvos = new Set([...configuredPartitions]);
+  if (!alvos.size) return;
+  const jobs = [];
+  for (const particao of alvos) {
+    try {
+      const ses = session.fromPartition(particao);
+      try { ses.flushStorageData(); } catch {}
+      jobs.push(ses.cookies.flushStore().catch(() => {}));
+    } catch {}
+  }
+  await Promise.race([
+    Promise.allSettled(jobs),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+function agendarFlushSessao(minIntervalMs = 45000) {
+  const agora = Date.now();
+  if (agora - lastStorageFlushAt < minIntervalMs) return;
+  lastStorageFlushAt = agora;
+  flushSessoesPersistentes(800).catch(() => {});
+}
+
+function encerrarJanelasEViewsSecundarias() {
+  for (const win of [...rotomCockpitByPartition.values()]) {
+    try {
+      if (win && !win.isDestroyed()) win.destroy();
+    } catch {}
+  }
+  rotomCockpitByPartition.clear();
+
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win !== mainWindow && !win.isDestroyed()) {
+      try { win.destroy(); } catch {}
+    }
+  }
+
+  for (const acc of accounts.values()) {
+    if (acc.view) {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.contentView.removeChildView(acc.view);
+        }
+      } catch {}
+      try {
+        if (!acc.view.webContents.isDestroyed()) acc.view.webContents.close();
+      } catch {}
+      acc.view = null;
+    }
+  }
+}
 const accounts = new Map(
   ACCOUNT_SLOTS.map((slot) => [
     slot.id,
@@ -221,6 +289,7 @@ async function abrirCockpitRotom(accountId) {
     },
   });
   rotomCockpitByPartition.set(acc.partition, win);
+  win.on('page-title-updated', (ev) => ev.preventDefault());
   win.on('closed', () => rotomCockpitByPartition.delete(acc.partition));
   await win.loadURL(`chrome-extension://${extId}/cockpit.html`);
   return { ok: true, extId };
@@ -446,6 +515,10 @@ async function conectarConta(accountId, opts = {}) {
     return { action: 'deny' };
   });
 
+  wc.on('did-create-window', (childWin) => {
+    childWin.on('closed', () => agendarFlushSessao(1500));
+  });
+
   wc.on('did-finish-load', () => {
     sincronizarVisibilidadeContas();
     wc.send('game:command', 'set-auto-reload', { enabled: autoReloadEnabled });
@@ -462,6 +535,7 @@ async function conectarConta(accountId, opts = {}) {
       rotomExtLoaded: !!extIdByKey.get(`rotom:${acc.partition}`),
     });
     broadcastAccountsState();
+    agendarFlushSessao(45000);
   });
 
   acc.view = view;
@@ -611,7 +685,11 @@ ipcMain.on('game:event', (ev, payload) => {
     return;
   }
 
+  const prevNick = acc.telemetry.player.nick;
   atualizarTelemetriaConta(acc, payload?.type, payload?.payload);
+  if (payload?.type === 'player-state' || (payload?.type === 'player-delta' && !prevNick && acc.telemetry.player.nick)) {
+    agendarFlushSessao(5000);
+  }
   enviarParaUI('hub:game-event', { accountId: acc.id, ...payload });
 });
 
@@ -1191,6 +1269,14 @@ app.whenReady().then(async () => {
     },
   });
 
+  mainWindow.on('close', () => {
+    persistirEstadoContasConfig();
+    encerrarJanelasEViewsSecundarias();
+  });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
   mainWindow.loadFile(path.join(__dirname, IS_MINI ? 'mini' : 'ui', 'index.html'));
   if (IS_MINI) mainWindow.webContents.setFrameRate(10);
 
@@ -1334,8 +1420,30 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on('before-quit', () => {
-  if (lanServerHandle) lanServerHandle.close();
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
+
+app.on('before-quit', (ev) => {
+  if (lanServerHandle) {
+    lanServerHandle.close();
+    lanServerHandle = null;
+  }
+  if (didFlushOnQuit) return;
+  ev.preventDefault();
+  if (quittingInProgress) return;
+  quittingInProgress = true;
+  encerrarJanelasEViewsSecundarias();
+  flushSessoesPersistentes(1500)
+    .catch(() => {})
+    .finally(() => {
+      didFlushOnQuit = true;
+      app.quit();
+    });
 });
 
 app.on('window-all-closed', () => {

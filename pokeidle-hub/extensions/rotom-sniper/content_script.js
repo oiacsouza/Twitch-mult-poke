@@ -41,48 +41,37 @@
     } catch (err) {}
   }
 
-  function injectScript(file, callback) {
-    if (!isExtensionContextValid()) return;
-    try {
-      const s = document.createElement('script');
-      s.src = chrome.runtime.getURL(file);
-      s.onload = function() {
-        if (callback) callback();
-      };
-      (document.head || document.documentElement).appendChild(s);
-    } catch (err) {}
+  function pushInitSniper() {
+    safeStorageGet(['rotom_sniper_rules', 'rotom_sniper_config', 'rotom_sniper_enabled'], (res) => {
+      window.postMessage({
+        source: 'ROTOM_POPUP',
+        type: 'INIT_SNIPER',
+        enabled: res.rotom_sniper_enabled !== undefined ? Boolean(res.rotom_sniper_enabled) : true,
+        rules: res.rotom_sniper_rules || [],
+        globalConfig: res.rotom_sniper_config || {
+          snipeAnyShiny: false,
+          maxPriceShinyGold: 50000,
+          maxPriceShinyGems: 0,
+          maxPriceShinyDiamonds: 0,
+          snipeAnyP5: false,
+          maxPriceP5Gold: 100000,
+          maxPriceP5Gems: 0,
+          maxPriceP5Diamonds: 0,
+          snipeByNote: false,
+          minNote: 7.0,
+          maxPriceNoteGold: 50000,
+          maxPriceNoteGems: 0,
+          maxPriceNoteDiamonds: 0,
+          ignoreOutland: false, // Radar global ignora variantes Outland (speciesId #2001+; legado 10501+)
+          maxActiveSlots: 5
+        }
+      }, '*');
+      window.postMessage({ source: 'ROTOM_POPUP', type: 'SYNC_PLAYER_STATE' }, '*');
+    });
   }
 
-  // Injeta items_db.js e imediatamente injected.js no contexto da página
-  injectScript('items_db.js', () => {
-    injectScript('injected.js', () => {
-      safeStorageGet(['rotom_sniper_rules', 'rotom_sniper_config', 'rotom_sniper_enabled'], (res) => {
-        window.postMessage({
-          source: 'ROTOM_POPUP',
-          type: 'INIT_SNIPER',
-          enabled: res.rotom_sniper_enabled !== undefined ? Boolean(res.rotom_sniper_enabled) : true,
-          rules: res.rotom_sniper_rules || [],
-          globalConfig: res.rotom_sniper_config || {
-            snipeAnyShiny: false,
-            maxPriceShinyGold: 50000,
-            maxPriceShinyGems: 0,
-            maxPriceShinyDiamonds: 0,
-            snipeAnyP5: false,
-            maxPriceP5Gold: 100000,
-            maxPriceP5Gems: 0,
-            maxPriceP5Diamonds: 0,
-            snipeByNote: false,
-            minNote: 7.0,
-            maxPriceNoteGold: 50000,
-            maxPriceNoteGems: 0,
-            maxPriceNoteDiamonds: 0,
-            ignoreOutland: false, // Radar global ignora variantes Outland (speciesId #2001+; legado 10501+)
-            maxActiveSlots: 5
-          }
-        }, '*');
-      });
-    });
-  });
+  // Envia estado inicial imediatamente e reenvia quando injected.js sinalizar ROTOM_READY
+  pushInitSniper();
 
   // Escuta mensagens do injected.js com auto-desvinculação quando o contexto for invalidado
   function handleWindowMessage(event) {
@@ -95,6 +84,17 @@
     }
 
     try {
+      if (event.data.type === 'ROTOM_READY') {
+        pushInitSniper();
+        return;
+      }
+      if (event.data.type === 'PLAYER_IDENTITY') {
+        safeStorageSet({
+          rotom_player_nick: String(event.data.nick || ''),
+          rotom_player_connected: Boolean(event.data.connected)
+        });
+        return;
+      }
       if (event.data.type === 'SNIPER_LOG') {
         safeStorageGet(['rotom_sniper_logs'], (res) => {
           const logs = res.rotom_sniper_logs || [];
@@ -233,6 +233,9 @@
               targetName: request.targetName,
               seller: request.seller
             }, '*');
+            sendResponse({ ok: true });
+          } else if (request.action === 'SYNC_PLAYER_STATE') {
+            window.postMessage({ source: 'ROTOM_POPUP', type: 'SYNC_PLAYER_STATE' }, '*');
             sendResponse({ ok: true });
           } else if (request.action === 'CREATE_MARKET_LISTING') {
             window.postMessage({

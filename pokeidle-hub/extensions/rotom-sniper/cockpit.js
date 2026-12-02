@@ -67,6 +67,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const lblRadarSlotBadge = document.getElementById('lbl-radar-slot-badge');
   const lblRadarSlotStatus = document.getElementById('lbl-radar-slot-status');
   const badgeVipStatus = document.getElementById('badge-vip-status');
+  const badgeAccountIdent = document.getElementById('badge-account-ident');
 
   // Quantidade Infinita
   const btnToggleInfiniteNew = document.getElementById('btn-toggle-infinite-new');
@@ -338,6 +339,28 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateFooter(msg) {
     if (footerStatus && msg) {
       footerStatus.textContent = msg;
+    }
+  }
+
+  function updateAccountIdentityDisplay(nick, connected) {
+    if (!badgeAccountIdent) return;
+    const cleanNick = String(nick || '').trim();
+    if (cleanNick) {
+      badgeAccountIdent.textContent = `● @${cleanNick}`;
+      badgeAccountIdent.style.color = '#9df29d';
+      badgeAccountIdent.style.borderColor = 'rgba(157, 242, 157, 0.45)';
+    } else if (connected === true) {
+      badgeAccountIdent.textContent = '● Conta conectada';
+      badgeAccountIdent.style.color = '#9df29d';
+      badgeAccountIdent.style.borderColor = 'rgba(157, 242, 157, 0.45)';
+    } else if (connected === false) {
+      badgeAccountIdent.textContent = '● Desconectada (faça login no jogo)';
+      badgeAccountIdent.style.color = '#ff8b8b';
+      badgeAccountIdent.style.borderColor = 'rgba(255, 139, 139, 0.45)';
+    } else {
+      badgeAccountIdent.textContent = 'Conta: sincronizando...';
+      badgeAccountIdent.style.color = 'var(--sobre-mad-dim)';
+      badgeAccountIdent.style.borderColor = 'var(--mad-linha)';
     }
   }
 
@@ -1017,6 +1040,8 @@ document.addEventListener('DOMContentLoaded', () => {
       'rotom_player_orbs',
       'rotom_player_diamonds',
       'rotom_player_vip',
+      'rotom_player_nick',
+      'rotom_player_connected',
       'rotom_my_listings',
       'rotom_market_catalog',
       'rotom_item_offers',
@@ -1086,6 +1111,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const gems = result.rotom_player_orbs !== undefined ? result.rotom_player_orbs : 0;
       const diamonds = result.rotom_player_diamonds !== undefined ? result.rotom_player_diamonds : 0;
       updateBalanceDisplay(gold, gems, diamonds);
+      updateAccountIdentityDisplay(result.rotom_player_nick, result.rotom_player_connected);
+
+      sendToActiveTab({ action: 'SYNC_PLAYER_STATE' });
+      if (!result.rotom_player_nick || typeof gold !== 'number') {
+        setTimeout(() => sendToActiveTab({ action: 'SYNC_PLAYER_STATE' }), 1500);
+      }
 
       if (Array.isArray(result.rotom_my_listings)) {
         myListings = result.rotom_my_listings;
@@ -1124,6 +1155,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (changes.rotom_sniper_logs) {
         sniperLogs = changes.rotom_sniper_logs.newValue || [];
         renderLogs();
+      }
+      if (changes.rotom_player_nick || changes.rotom_player_connected) {
+        chrome.storage.local.get(['rotom_player_nick', 'rotom_player_connected'], (res) => {
+          updateAccountIdentityDisplay(res.rotom_player_nick, res.rotom_player_connected);
+        });
       }
       if (changes.rotom_player_gold || changes.rotom_player_orbs || changes.rotom_player_diamonds) {
         chrome.storage.local.get(['rotom_player_gold', 'rotom_player_orbs', 'rotom_player_diamonds'], (res) => {

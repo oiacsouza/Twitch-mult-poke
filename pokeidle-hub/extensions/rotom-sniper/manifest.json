@@ -12,6 +12,11 @@
       "service_worker": "background.js"
    },
    "content_scripts": [ {
+      "js": [ "items_db.js", "injected.js" ],
+      "matches": [ "https://pokeidle.io/*" ],
+      "run_at": "document_start",
+      "world": "MAIN"
+   }, {
       "js": [ "content_script.js" ],
       "matches": [ "https://pokeidle.io/*" ],
       "run_at": "document_start"

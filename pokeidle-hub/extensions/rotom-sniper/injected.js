@@ -2,6 +2,8 @@
 // Módulos: Interceptador WebSocket, Monitoramento Autônomo de Mercado, Auto-Snipe e HUD Toasts
 
 (function() {
+  if (window.__rotomSniperInjected) return;
+  window.__rotomSniperInjected = true;
   console.log('[PokéIdle Rotom Sniper]: Inicializando Injected Engine v1.4.3...');
 
   let activeWebSocket = null;
@@ -229,10 +231,13 @@
       maxActiveSlots: 5,
       autoMaxAffordable: true // Calibração por Saldo (Eficiência Máxima de Coins)
     },
+    playerNick: '',
     playerGold: -1,
     playerDiamonds: -1,
     playerOrbs: -1,
     isPlayerVip: false,
+    wsLojaVip: null,
+    lastIdentityKey: '',
     boughtOffers: {},      // offerId -> timestamp
     scheduledOffers: {},   // offerId -> timeoutId ou array de timers
     confirmedOffers: {},   // offerId -> bool (compra confirmada)
@@ -440,6 +445,46 @@
     }
   }
 
+  function getDomNick() {
+    try {
+      const el = document.getElementById('tr-nick') || document.querySelector('#tr-nick');
+      const txt = (el && el.textContent ? el.textContent : '').trim();
+      if (txt && txt !== '—' && txt !== '-') return txt;
+    } catch (e) {}
+    return '';
+  }
+
+  function isPlayerLoggedIn() {
+    if (sniperState.playerNick) return true;
+    if (getDomNick()) return true;
+    try {
+      const portal = document.getElementById('portal');
+      if (portal && !portal.classList.contains('hidden')) return false;
+    } catch (e) {}
+    const ws = getGameWs();
+    return Boolean(ws && ws.readyState === WebSocket.OPEN && sniperState.playerGold >= 0);
+  }
+
+  function updatePlayerIdentity(force = false) {
+    const domNick = getDomNick();
+    if (domNick && !sniperState.playerNick) sniperState.playerNick = domNick;
+    const connected = isPlayerLoggedIn();
+    const nick = connected ? (sniperState.playerNick || domNick || '') : '';
+    const key = `${connected ? 1 : 0}:${nick}`;
+    if (force || key !== sniperState.lastIdentityKey) {
+      sniperState.lastIdentityKey = key;
+      try {
+        window.postMessage({
+          source: 'ROTOM_SNIPER',
+          type: 'PLAYER_IDENTITY',
+          nick,
+          connected
+        }, '*');
+      } catch (e) {}
+    }
+    return { nick, connected };
+  }
+
   function checkPlayerVip() {
     try {
       if (window.estado && window.estado.eu && window.estado.eu.loja) {
@@ -448,15 +493,16 @@
         if (l.vipAte && l.vipAte > Date.now()) return true;
       }
     } catch (e) {}
+    if (sniperState.wsLojaVip === true) return true;
     try {
       if (document.querySelector('.loja-selo.vip, .pvp-auto-selo, .selo-vip')) return true;
     } catch (e) {}
     return false;
   }
 
-  function updatePlayerVipStatus() {
+  function updatePlayerVipStatus(force = false) {
     const isVip = checkPlayerVip();
-    if (sniperState.isPlayerVip !== isVip) {
+    if (force || sniperState.isPlayerVip !== isVip) {
       sniperState.isPlayerVip = isVip;
       try {
         window.postMessage({
@@ -465,29 +511,32 @@
           isVip: isVip
         }, '*');
       } catch (e) {}
-      console.log('[Rotom Sniper]: Status VIP do PokéIdle atualizado:', isVip ? 'ATIVO (15 Slots)' : 'BÁSICO (5 Slots)');
+      if (!force) {
+        console.log('[Rotom Sniper]: Status VIP do PokéIdle atualizado:', isVip ? 'ATIVO (15 Slots)' : 'BÁSICO (5 Slots)');
+      }
     }
     return isVip;
   }
 
   function getPlayerGold() {
-    // 1. Leitura direta no DOM do PokéIdle (#tr-gold)
-    try {
-      const el = document.getElementById('tr-gold') || document.querySelector('#tr-gold');
-      if (el && el.textContent) {
-        const clean = el.textContent.replace(/[^\d]/g, '');
-        if (clean.length > 0) {
-          const val = parseInt(clean, 10);
-          if (!isNaN(val) && val >= 0) {
-            if (val !== sniperState.playerGold) {
-              sniperState.playerGold = val;
-              updatePlayerBalance(val, sniperState.playerDiamonds, sniperState.playerOrbs);
+    // 1. Leitura direta no DOM do PokéIdle (#tr-gold) somente quando logado
+    if (isPlayerLoggedIn()) {
+      try {
+        const el = document.getElementById('tr-gold') || document.querySelector('#tr-gold');
+        if (el && el.textContent) {
+          const clean = el.textContent.replace(/[^\d]/g, '');
+          if (clean.length > 0) {
+            const val = parseInt(clean, 10);
+            if (!isNaN(val) && val >= 0) {
+              if (val !== sniperState.playerGold) {
+                updatePlayerBalance(val, undefined, undefined);
+              }
+              return val;
             }
-            return val;
           }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
 
     // 2. Leitura via objeto de estado em memória
     try {
@@ -496,7 +545,7 @@
         if (est) {
           const g = (est.eu && typeof est.eu.gold === 'number') ? est.eu.gold : (typeof est.gold === 'number' ? est.gold : null);
           if (typeof g === 'number' && g >= 0) {
-            sniperState.playerGold = g;
+            if (g !== sniperState.playerGold) updatePlayerBalance(g, undefined, undefined);
             return g;
           }
         }
@@ -511,23 +560,24 @@
   }
 
   function getPlayerGems() {
-    // 1. Leitura direta no DOM do PokéIdle (#tr-gemas)
-    try {
-      const el = document.getElementById('tr-gemas') || document.querySelector('#tr-gemas');
-      if (el && el.textContent) {
-        const clean = el.textContent.replace(/[^\d]/g, '');
-        if (clean.length > 0) {
-          const val = parseInt(clean, 10);
-          if (!isNaN(val) && val >= 0) {
-            if (val !== sniperState.playerOrbs) {
-              sniperState.playerOrbs = val;
-              updatePlayerBalance(sniperState.playerGold, sniperState.playerDiamonds, val);
+    // 1. Leitura direta no DOM do PokéIdle (#tr-gemas) somente quando logado
+    if (isPlayerLoggedIn()) {
+      try {
+        const el = document.getElementById('tr-gemas') || document.querySelector('#tr-gemas');
+        if (el && el.textContent) {
+          const clean = el.textContent.replace(/[^\d]/g, '');
+          if (clean.length > 0) {
+            const val = parseInt(clean, 10);
+            if (!isNaN(val) && val >= 0) {
+              if (val !== sniperState.playerOrbs) {
+                updatePlayerBalance(undefined, undefined, val);
+              }
+              return val;
             }
-            return val;
           }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
 
     // 2. Leitura via objeto de estado em memória
     try {
@@ -536,7 +586,7 @@
         if (est) {
           const o = (est.eu && typeof est.eu.orbs === 'number') ? est.eu.orbs : (typeof est.orbs === 'number' ? est.orbs : (est.eu && typeof est.eu.gemas === 'number' ? est.eu.gemas : null));
           if (typeof o === 'number' && o >= 0) {
-            sniperState.playerOrbs = o;
+            if (o !== sniperState.playerOrbs) updatePlayerBalance(undefined, undefined, o);
             return o;
           }
         }
@@ -551,23 +601,24 @@
   }
 
   function getPlayerDiamonds() {
-    // 1. Leitura direta no DOM do PokéIdle (#tr-diamantes)
-    try {
-      const el = document.getElementById('tr-diamantes') || document.querySelector('#tr-diamantes');
-      if (el && el.textContent) {
-        const clean = el.textContent.replace(/[^\d]/g, '');
-        if (clean.length > 0) {
-          const val = parseInt(clean, 10);
-          if (!isNaN(val) && val >= 0) {
-            if (val !== sniperState.playerDiamonds) {
-              sniperState.playerDiamonds = val;
-              updatePlayerBalance(sniperState.playerGold, val, sniperState.playerOrbs);
+    // 1. Leitura direta no DOM do PokéIdle (#tr-diamantes) somente quando logado
+    if (isPlayerLoggedIn()) {
+      try {
+        const el = document.getElementById('tr-diamantes') || document.querySelector('#tr-diamantes');
+        if (el && el.textContent) {
+          const clean = el.textContent.replace(/[^\d]/g, '');
+          if (clean.length > 0) {
+            const val = parseInt(clean, 10);
+            if (!isNaN(val) && val >= 0) {
+              if (val !== sniperState.playerDiamonds) {
+                updatePlayerBalance(undefined, val, undefined);
+              }
+              return val;
             }
-            return val;
           }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
 
     // 2. Leitura via objeto de estado em memória
     try {
@@ -576,7 +627,7 @@
         if (est) {
           const d = (est.eu && typeof est.eu.diamonds === 'number') ? est.eu.diamonds : (typeof est.diamonds === 'number' ? est.diamonds : null);
           if (typeof d === 'number' && d >= 0) {
-            sniperState.playerDiamonds = d;
+            if (d !== sniperState.playerDiamonds) updatePlayerBalance(undefined, d, undefined);
             return d;
           }
         }
@@ -588,6 +639,25 @@
       return sniperState.playerDiamonds;
     }
     return -1;
+  }
+
+  function forcePublishPlayerState() {
+    const id = updatePlayerIdentity(true);
+    if (!id.connected) return;
+    getPlayerGold();
+    getPlayerGems();
+    getPlayerDiamonds();
+    updatePlayerVipStatus(true);
+    try {
+      window.postMessage({
+        source: 'ROTOM_SNIPER',
+        type: 'BALANCE_UPDATE',
+        gold: sniperState.playerGold,
+        diamonds: sniperState.playerDiamonds,
+        orbs: sniperState.playerOrbs,
+        gems: sniperState.playerOrbs
+      }, '*');
+    } catch (e) {}
   }
 
   function hasSufficientBalance(preco, qty, moeda) {
@@ -1171,7 +1241,15 @@
     if (packet.servidorAgora) atualizarRelogioServidor(packet.servidorAgora);
     else if (est && est.servidorAgora) atualizarRelogioServidor(est.servidorAgora);
     if (est) {
+      if (typeof est.nick === 'string' && est.nick.trim()) {
+        sniperState.playerNick = est.nick.trim();
+      }
+      if (est.loja && typeof est.loja === 'object') {
+        sniperState.wsLojaVip = Boolean(est.loja.vip || (est.loja.vipAte && est.loja.vipAte > Date.now()));
+      }
       updatePlayerBalance(est.gold, est.diamonds, est.orbs);
+      updatePlayerVipStatus();
+      updatePlayerIdentity();
     } else if (typeof packet.gold === 'number') {
       updatePlayerBalance(packet.gold, packet.diamonds, packet.orbs);
     }
@@ -1425,17 +1503,24 @@
   // =========================================================================
   let scanCycle = 0;
   setInterval(() => {
+    // Mantém identidade, VIP e saldo atualizados continuamente mesmo com Auto-Snipe pausado
+    if (isPlayerLoggedIn()) {
+      updatePlayerIdentity();
+      updatePlayerVipStatus();
+      getPlayerGold();
+      getPlayerGems();
+      getPlayerDiamonds();
+    } else {
+      sniperState.wsLojaVip = null;
+      sniperState.playerNick = '';
+      updatePlayerIdentity();
+    }
+
     if (!sniperState.enabled) return;
     const ws = getGameWs();
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
     scanCycle++;
-
-    // Mantém leitura de VIP e saldo atualizada continuamente
-    updatePlayerVipStatus();
-    getPlayerGold();
-    getPlayerGems();
-    getPlayerDiamonds();
 
     const activeRules = sniperState.rules.filter(r => r.active);
     const hasItemRules = activeRules.some(r => r.targetType === 'item' || !r.targetType);
@@ -1535,6 +1620,8 @@
       sendRaw({ t: 'market.item', itemId: Number(event.data.itemId), moeda: event.data.moeda || 'gold' });
     } else if (event.data.type === 'BUY_MANUAL_OFFER') {
       executeBuyOrder(event.data.offerId, event.data.qty || 1, event.data.price, event.data.moeda, event.data.targetName, '', 'Compra manual pelo Cockpit', event.data.seller);
+    } else if (event.data.type === 'SYNC_PLAYER_STATE') {
+      forcePublishPlayerState();
     } else if (event.data.type === 'CREATE_MARKET_LISTING') {
       sendRaw({
         t: 'market.criar',
@@ -1552,4 +1639,5 @@
   });
 
   console.log('[PokéIdle Rotom Sniper]: Motor de Auto-Snipe pronto!');
+  try { window.postMessage({ source: 'ROTOM_SNIPER', type: 'ROTOM_READY' }, '*'); } catch (e) {}
 })();
