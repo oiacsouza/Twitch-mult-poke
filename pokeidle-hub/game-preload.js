@@ -510,6 +510,34 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     return Number.isFinite(n) && String(n) === String(raw) ? n : raw;
   }
 
+  const lastMeusMap = new Map();
+
+  function ehOutlandSpeciesId(sid) {
+    const n = Number(sid);
+    return Number.isFinite(n) && n >= 2001 && n < 3000;
+  }
+
+  function pokemonPermitidoParaEnvio(pkId) {
+    const pk = invState.pokemons.get(String(pkId));
+    if (!pk) return { ok: false, chave: 'missing', msg: 'Pokémon não encontrado no depósito local.' };
+    if (pk.shiny) return { ok: false, chave: 'shiny_blocked', msg: 'Bloqueio estrito: nunca vendemos Shiny!' };
+    if (!ehOutlandSpeciesId(pk.speciesId)) {
+      return { ok: false, chave: 'not_outland', msg: 'Bloqueio estrito: somente Pokémon Outland (#2001+)!' };
+    }
+    if (
+      pk.starter === true ||
+      pk.slot != null ||
+      (invState.campos.activeId != null && String(invState.campos.activeId) === String(pk.id)) ||
+      invState.pvpIds.has(String(pk.id)) ||
+      invState.postoIds.has(String(pk.id)) ||
+      pk.skinVestida ||
+      Number(pk.heldItemId) > 0
+    ) {
+      return { ok: false, chave: 'protected', msg: 'Bloqueio estrito: Pokémon ativo/equipe/PvP/equipado protegido.' };
+    }
+    return { ok: true, pk };
+  }
+
   function enviarComandoAutoSell(cmd, rawArgs) {
     const a = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
     const now = Date.now();
@@ -529,15 +557,20 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       postToPreload('autosell-ws-skip', { cmd, reason: 'cooldown' });
       return;
     }
-    invState.lastAutoSellWsAt = now;
 
     if (cmd === 'autosell-create') {
+      const check = pokemonPermitidoParaEnvio(a.pokemonId);
+      if (!check.ok) {
+        postToPreload('market-erro', { chave: check.chave, msg: check.msg });
+        return;
+      }
+      invState.lastAutoSellWsAt = now;
       const preco = Math.max(2, Math.floor(Number(a.preco) || 0));
       const dias = Math.max(1, Math.min(30, Math.floor(Number(a.dias) || 10)));
       activeSocket.send(JSON.stringify({
         t: 'market.criar',
         tipo: 'pokemon',
-        pokemonId: a.pokemonId,
+        pokemonId: check.pk.id,
         casaId: null,
         bicicletaId: null,
         qtd: 1,
@@ -546,15 +579,25 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         dias,
       }));
       postToPreload('autosell-ws-sent', { kind: 'create', pokemonId: String(a.pokemonId), preco, dias });
-    } else if (cmd === 'autosell-edit') {
-      const preco = Math.max(2, Math.floor(Number(a.preco) || 0));
+    } else if (cmd === 'autosell-edit' || cmd === 'autosell-cancel') {
+      const ad = lastMeusMap.get(String(a.id));
+      if (!ad || ad.tipo !== 'pokemon' || ad.ficha?.shiny || !ehOutlandSpeciesId(ad.ficha?.speciesId)) {
+        postToPreload('market-erro', {
+          chave: 'ad_safety_block',
+          msg: 'Bloqueio estrito: só editamos/cancelamos anúncios confirmados como Outland não-Shiny.',
+        });
+        return;
+      }
+      invState.lastAutoSellWsAt = now;
       const id = normalizarAdId(a.id);
-      activeSocket.send(JSON.stringify({ t: 'market.editar', id, preco, moeda: 'gold' }));
-      postToPreload('autosell-ws-sent', { kind: 'edit', id: String(a.id), preco });
-    } else if (cmd === 'autosell-cancel') {
-      const id = normalizarAdId(a.id);
-      activeSocket.send(JSON.stringify({ t: 'market.cancelar', id }));
-      postToPreload('autosell-ws-sent', { kind: 'cancel', id: String(a.id) });
+      if (cmd === 'autosell-edit') {
+        const preco = Math.max(2, Math.floor(Number(a.preco) || 0));
+        activeSocket.send(JSON.stringify({ t: 'market.editar', id, preco, moeda: 'gold' }));
+        postToPreload('autosell-ws-sent', { kind: 'edit', id: String(a.id), preco });
+      } else {
+        activeSocket.send(JSON.stringify({ t: 'market.cancelar', id }));
+        postToPreload('autosell-ws-sent', { kind: 'cancel', id: String(a.id) });
+      }
     }
   }
 
@@ -600,8 +643,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         });
       } else if (m.t === 'market') {
         if (m.aba === 'meus') {
+          lastMeusMap.clear();
+          const linhas = Array.isArray(m.linhas) ? m.linhas : [];
+          for (const ad of linhas) {
+            if (ad && ad.id != null) lastMeusMap.set(String(ad.id), ad);
+          }
           postToPreload('market-meus', {
-            linhas: Array.isArray(m.linhas) ? m.linhas : [],
+            linhas,
             agora: m.agora ?? null,
           });
         } else if (m.aba === 'criado') {

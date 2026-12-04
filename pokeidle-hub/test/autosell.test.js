@@ -78,7 +78,7 @@ test('filtra elegiveis respeitando travas reais de mercado e protecoes do usuari
   assert.equal(reasons['pk-pvp'], 'pvp');
   assert.equal(reasons['pk-casa'], 'house');
   assert.equal(reasons['pk-starter'], 'starter');
-  assert.equal(reasons['pk-shiny'], 'shiny_gold_blocked');
+  assert.equal(reasons['pk-shiny'], 'shiny_blocked');
   assert.equal(reasons['pk-p5'], 'p5_protected');
   assert.equal(reasons['pk-equip'], 'equipped');
   assert.equal(reasons['pk-lvl'], 'above_max_level');
@@ -86,13 +86,42 @@ test('filtra elegiveis respeitando travas reais de mercado e protecoes do usuari
   assert.equal(reasons['pk-camerupt'], 'not_outland');
   assert.equal(reasons['pk-skip'], 'manual_skip');
 
-  // Se onlyOutland=false, Camerupt entra na fila mantendo Shiny bloqueado em Gold
+  // Mesmo tentando passar onlyOutland=false, trava estrita bloqueia nao-Outland (Camerupt) e Shiny
   const res2 = autosell.filtrarElegiveisVenda(inv, { ...ruleOnlyOutland, onlyOutland: false }, pokedex);
-  assert.ok(res2.eligible.some((e) => e.pk.id === 'pk-camerupt'));
+  assert.equal(autosell.normalizarRegra({ onlyOutland: false }).onlyOutland, true);
+  assert.ok(!res2.eligible.some((e) => e.pk.id === 'pk-camerupt'));
   assert.ok(!res2.eligible.some((e) => e.pk.id === 'pk-shiny'));
 });
 
-test('cria novos anuncios respeitando limite de slots e ouro disponivel', () => {
+test('bloqueia completamente conta principal c1, c4 e indefinida mesmo com enabled=true', () => {
+  const inv = {
+    gold: 100_000_000,
+    mercado: { taxaDiaria: 100_000, maxAnunciosPokemon: 5 },
+    pokemons: [makeOutlandPk({ id: 'pk-1' })],
+  };
+
+  assert.equal(autosell.ehContaPermitidaAutoVenda('c1'), false);
+  assert.equal(autosell.ehContaPermitidaAutoVenda('c2'), true);
+  assert.equal(autosell.ehContaPermitidaAutoVenda('c3'), true);
+  assert.equal(autosell.ehContaPermitidaAutoVenda('c4'), false);
+
+  for (const accId of ['c1', 'c4', undefined, '']) {
+    const plan = autosell.planejarAcoesAutoVenda({
+      accountId: accId,
+      inventory: inv,
+      myListings: [],
+      tracker: { ads: {}, pks: {}, pending: [] },
+      rule: { enabled: true, startPrice: 50_000_000, dropStep: 5_000_000, floorPrice: 5_000_000 },
+      pokedexMap: pokedex,
+    });
+    assert.equal(plan.rule.enabled, false);
+    assert.equal(plan.actions.length, 0);
+    assert.equal(plan.eligible.length, 0);
+    assert.equal(plan.summary.blockedReason, 'account_blocked');
+  }
+});
+
+test('cria novos anuncios em C2 e C3 respeitando limite de slots e ouro disponivel', () => {
   const now = 1_700_000_000_000;
   const inv = {
     gold: 2_500_000, // paga só 2 anúncios de 10 dias (1M cada), não paga o 3o
@@ -101,10 +130,13 @@ test('cria novos anuncios respeitando limite de slots e ouro disponivel', () => 
       makeOutlandPk({ id: 'pk-1', nota: 3.55 }),
       makeOutlandPk({ id: 'pk-2', nota: 3.60 }),
       makeOutlandPk({ id: 'pk-3', nota: 3.65 }),
+      makeOutlandPk({ id: 'pk-shiny-out', shiny: true, nota: 9.0 }),
+      makeOutlandPk({ id: 'pk-non-out', speciesId: 323, nota: 4.5 }),
     ],
   };
 
   const plan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c2',
     inventory: inv,
     myListings: [{ id: 'ad-gem', tipo: 'pokemon', moeda: 'gemas', preco: 50 }],
     tracker: { ads: {}, pks: {}, pending: [] },
@@ -149,11 +181,19 @@ test('reduz 5M apos 24h via market.editar quando editavelEm liberado e trava no 
   const pk = makeOutlandPk({ id: 'pk-typh', nota: 3.61 });
   const sig = autosell.assinaturaPokemon(pk);
 
-  // Antes de 24h: nao reduz preco
+  // Antes de 24h: nao reduz preco (anuncios Shiny ou nao-Outland sao sempre ignorados no rastreamento)
   const earlyPlan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c3',
     inventory: { gold: 10_000_000, pokemons: [] },
-    myListings: [{ id: 'ad-1', tipo: 'pokemon', moeda: 'gold', preco: 50_000_000, editavelEm: t0 + 1800_000, ficha: pk }],
-    tracker: { ads: {}, pks: {}, pending: [{ pokemonId: 'pk-typh', sig, nome: 'Enraged Typhlosion', price: 50_000_000, createdAt: t0 }] },
+    myListings: [
+      { id: 'ad-1', tipo: 'pokemon', moeda: 'gold', preco: 50_000_000, editavelEm: t0 + 1800_000, ficha: pk },
+      { id: 'ad-shiny', tipo: 'pokemon', moeda: 'gold', preco: 50_000_000, editavelEm: t0 + 1800_000, ficha: { ...pk, shiny: true } },
+    ],
+    tracker: {
+      ads: { 'ad-shiny': { adId: 'ad-shiny', pokemonId: 'x', createdAt: t0, lastAdjustedAt: t0, price: 50_000_000 } },
+      pks: {},
+      pending: [{ pokemonId: 'pk-typh', sig, nome: 'Enraged Typhlosion', price: 50_000_000, createdAt: t0 }],
+    },
     rule,
     nowMs: t0 + 12 * HOUR_MS,
     serverNowMs: t0 + 12 * HOUR_MS,
@@ -161,9 +201,11 @@ test('reduz 5M apos 24h via market.editar quando editavelEm liberado e trava no 
   });
   assert.equal(earlyPlan.actions.length, 0);
   assert.equal(earlyPlan.reconciledTracker.ads['ad-1'].pokemonId, 'pk-typh');
+  assert.equal(earlyPlan.reconciledTracker.ads['ad-shiny'], undefined);
 
   // Com 24h e editavelEm ainda travado pelo servidor: aguarda cooldown do servidor
   const lockedPlan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c3',
     inventory: { gold: 10_000_000, pokemons: [] },
     myListings: [{ id: 'ad-1', tipo: 'pokemon', moeda: 'gold', preco: 50_000_000, editavelEm: t0 + DAY_MS + 60_000, ficha: pk }],
     tracker: earlyPlan.reconciledTracker,
@@ -176,6 +218,7 @@ test('reduz 5M apos 24h via market.editar quando editavelEm liberado e trava no 
 
   // Com 24h e editavelEm liberado: edita 50M -> 45M
   const dropPlan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c3',
     inventory: { gold: 10_000_000, pokemons: [] },
     myListings: [{ id: 'ad-1', tipo: 'pokemon', moeda: 'gold', preco: 50_000_000, editavelEm: t0 + 1800_000, ficha: pk }],
     tracker: earlyPlan.reconciledTracker,
@@ -197,6 +240,7 @@ test('reduz 5M apos 24h via market.editar quando editavelEm liberado e trava no 
 
   // No piso (10M): nao baixa mais
   const floorPlan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c3',
     inventory: { gold: 10_000_000, pokemons: [] },
     myListings: [{ id: 'ad-1', tipo: 'pokemon', moeda: 'gold', preco: 10_000_000, editavelEm: t0 + 1800_000, ficha: pk }],
     tracker: dropPlan.reconciledTracker,
@@ -213,6 +257,7 @@ test('quando anuncio de 1 dia expira e volta ao deposito, re-anuncia com queda -
   const t0 = 1_700_000_000_000;
   const pk = makeOutlandPk({ id: 'pk-exp' });
   const plan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c2',
     inventory: { gold: 10_000_000, mercado: { taxaDiaria: 100_000, maxAnunciosPokemon: 5 }, pokemons: [pk] },
     myListings: [],
     tracker: {

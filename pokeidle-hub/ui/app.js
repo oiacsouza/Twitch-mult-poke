@@ -1176,6 +1176,9 @@
     }
     const c = config.autoSellByAccount[accId];
     c.rule = asMod.normalizarRegra(c.rule);
+    if (!asMod.ehContaPermitidaAutoVenda(accId)) {
+      c.rule.enabled = false;
+    }
     if (!c.tracker || typeof c.tracker !== 'object') c.tracker = { ads: {}, pks: {}, pending: [] };
     if (!c.tracker.ads) c.tracker.ads = {};
     if (!c.tracker.pks) c.tracker.pks = {};
@@ -1231,13 +1234,13 @@
     setVal('#as-listing-days', r.listingDays);
     setVal('#as-max-slots', r.maxSlots);
     setVal('#as-max-level', r.maxLevel);
-    setVal('#as-only-outland', r.onlyOutland, true);
     setVal('#as-exclude-p5', r.excludeP5, true);
     setVal('#as-exclude-equipped', r.excludeEquipped, true);
     autoSellFormAccountId = accId;
   }
 
   function readAutoSellFormIntoRule(accId = activeAccountId) {
+    if (!asMod.ehContaPermitidaAutoVenda(accId)) return;
     const cfg = getAutoSellAccCfg(accId);
     const prevEnabled = cfg.rule.enabled;
     const prevSkipIds = cfg.rule.skipIds;
@@ -1256,7 +1259,7 @@
       listingDays: Number($('#as-listing-days')?.value) || cfg.rule.listingDays,
       maxSlots: Number($('#as-max-slots')?.value) || cfg.rule.maxSlots,
       maxLevel: Math.max(0, Math.floor(Number($('#as-max-level')?.value) || 0)),
-      onlyOutland: !!$('#as-only-outland')?.checked,
+      onlyOutland: true,
       excludeP5: !!$('#as-exclude-p5')?.checked,
       excludeEquipped: !!$('#as-exclude-equipped')?.checked,
     });
@@ -1267,8 +1270,12 @@
   function buildAutoSellPlan(accId, overrideEnabled = null) {
     const st = getAccState(accId);
     const cfg = getAutoSellAccCfg(accId);
-    const rule = overrideEnabled != null ? { ...cfg.rule, enabled: overrideEnabled } : cfg.rule;
+    const allowed = asMod.ehContaPermitidaAutoVenda(accId);
+    const rule = overrideEnabled != null
+      ? { ...cfg.rule, enabled: allowed && !!overrideEnabled }
+      : cfg.rule;
     return asMod.planejarAcoesAutoVenda({
+      accountId: accId,
       inventory: st.inventory || {},
       myListings: st.myListings || [],
       tracker: cfg.tracker,
@@ -1287,6 +1294,10 @@
   }
 
   async function executeAutoSellAction(accId, action) {
+    if (!asMod.ehContaPermitidaAutoVenda(accId)) {
+      appendAutoSellLog(accId, `🛡️ Ação bloqueada em ${accId.toUpperCase()} — permitido apenas em C2 e C3.`);
+      return;
+    }
     const st = getAccState(accId);
     const cfg = getAutoSellAccCfg(accId);
     const now = Date.now();
@@ -1294,6 +1305,11 @@
     st.autoSellError = null;
 
     if (action.kind === 'create') {
+      const pk = (st.inventory?.pokemons || []).find((p) => String(p.id) === String(action.pokemonId));
+      if (!pk || pk.shiny || !asMod.ehOutlandPokemon(pk, pokedex)) {
+        appendAutoSellLog(accId, '🛡️ Bloqueio extra na UI: recusado criar anúncio (Shiny ou não-Outland).');
+        return;
+      }
       cfg.tracker.pending.push({
         pokemonId: action.pokemonId,
         sig: action.sig,
@@ -1338,6 +1354,10 @@
   }
 
   async function runSingleAutoSellAction(accId, targetPokemonId = null) {
+    if (!asMod.ehContaPermitidaAutoVenda(accId)) {
+      appendAutoSellLog(accId, `🛡️ Bloqueado em ${accId.toUpperCase()} — mude para C2 ou C3.`);
+      return;
+    }
     const st = getAccState(accId);
     if (!st.wsReady || !st.inventory) {
       appendAutoSellLog(accId, '⚠️ Conta ainda não sincronizada — clique em Escanear com o jogo online.');
@@ -1385,7 +1405,7 @@
     const list = accountsMeta.accounts || [];
     const now = Date.now();
     for (const acc of list) {
-      if (!acc.connected) continue;
+      if (!acc.connected || !asMod.ehContaPermitidaAutoVenda(acc.id)) continue;
       const st = getAccState(acc.id);
       const cfg = getAutoSellAccCfg(acc.id);
       if (!st.wsReady || !st.inventory) continue;
@@ -1412,6 +1432,7 @@
   function renderAutoSellPanel() {
     if (!$('#tab-autosell')) return;
     const accId = activeAccountId;
+    const accAllowed = asMod.ehContaPermitidaAutoVenda(accId);
     const st = getAccState(accId);
     const cfg = getAutoSellAccCfg(accId);
 
@@ -1419,17 +1440,29 @@
       syncAutoSellFormFromRule(accId, true);
     }
 
+    const guardEl = $('#autosell-account-guard');
+    const guardAccEl = $('#autosell-guard-acc');
+    if (guardEl) guardEl.style.display = accAllowed ? 'none' : 'block';
+    if (guardAccEl) guardAccEl.textContent = accId.toUpperCase();
+
     const badgeEl = $('#autosell-acc-badge');
     if (badgeEl) {
       const nick = st.player?.nick ? ` · ${st.player.nick}` : '';
-      badgeEl.textContent = `${accId.toUpperCase()}${nick}`;
+      badgeEl.textContent = accAllowed ? `${accId.toUpperCase()}${nick}` : `🛡️ ${accId.toUpperCase()} BLOQUEADA`;
     }
 
     const toggleBtn = $('#btn-autosell-toggle');
+    const syncBtn = $('#btn-autosell-sync');
+    const stepBtn = $('#btn-autosell-step');
     if (toggleBtn) {
-      toggleBtn.textContent = cfg.rule.enabled ? '⏸ Pausar Auto-Venda' : '▶ Ativar Auto-Venda';
-      toggleBtn.className = cfg.rule.enabled ? 'danger sm' : 'primary sm';
+      toggleBtn.textContent = !accAllowed
+        ? '🔒 Bloqueado nesta conta'
+        : (cfg.rule.enabled ? '⏸ Pausar Auto-Venda' : '▶ Ativar Auto-Venda');
+      toggleBtn.className = cfg.rule.enabled && accAllowed ? 'danger sm' : 'primary sm';
+      toggleBtn.disabled = !accAllowed;
     }
+    if (syncBtn) syncBtn.disabled = !accAllowed;
+    if (stepBtn) stepBtn.disabled = !accAllowed;
 
     const taxaDiaria = Number(st.inventory?.mercado?.taxaDiaria ?? asMod.TAXA_DIARIA_PADRAO);
     const feeEl = $('#as-fee-preview');
@@ -1440,6 +1473,16 @@
     const sumEl = $('#autosell-summary');
     const adsHost = $('#autosell-listings-list');
     const candHost = $('#autosell-candidates-list');
+
+    if (!accAllowed) {
+      if (sumEl) sumEl.textContent = `🛡️ Conta ${accId.toUpperCase()} protegida — selecione C2 Outland ou C3 Outland.`;
+      if ($('#autosell-ads-count')) $('#autosell-ads-count').textContent = '0';
+      if ($('#autosell-eligible-count')) $('#autosell-eligible-count').textContent = '0';
+      if (adsHost) adsHost.innerHTML = `<div class="muted">Protegido: Auto-Venda não lê nem altera anúncios em ${escHtml(accId.toUpperCase())}.</div>`;
+      if (candHost) candHost.innerHTML = `<div class="muted">Protegido: selecione C2 ou C3 acima para gerenciar Outlands.</div>`;
+      renderAutoSellLog(cfg);
+      return;
+    }
 
     if (!st.inventory) {
       if (sumEl) {
@@ -1480,16 +1523,19 @@
             const ficha = ad.ficha || {};
             const nome = asMod.resolverNomePokemon(ficha, pokedex);
             const pot = asMod.resolverPotenciaNum(ficha.potencia ?? ficha.pot);
+            const podeMexerAd = !ficha.shiny && asMod.ehOutlandPokemon(ficha, pokedex);
             const priceTxt = ad.moeda === 'gold'
               ? `<span class="price-gold">${asMod.formatarGoldCurto(ad.preco)} Gold</span>`
               : `<span class="price-orb">${fmtNum(ad.preco)} Gemas</span>`;
-            const statusLine = tracked
-              ? (tracked.atFloor
-                ? `<span class="badge pas">🤖 No piso</span>`
-                : `<span class="badge rng">🤖 ${asMod.formatarGoldCurto(tracked.nextPrice)} em ${formatDurationShort(tracked.nextDropInMs)}</span>`)
-              : (ad.moeda === 'gold'
-                ? `<button class="sm" data-adopt-ad="${escHtml(adId)}" title="Passar a reduzir o preço deste anúncio automaticamente">🤖 Rastrear</button>`
-                : `<span class="badge">Gemas</span>`);
+            const statusLine = !podeMexerAd
+              ? `<span class="badge">${ficha.shiny ? '🚫 Shiny protegido' : '🔒 Não-Outland'}</span>`
+              : tracked
+                ? (tracked.atFloor
+                  ? `<span class="badge pas">🤖 No piso</span>`
+                  : `<span class="badge rng">🤖 ${asMod.formatarGoldCurto(tracked.nextPrice)} em ${formatDurationShort(tracked.nextDropInMs)}</span>`)
+                : (ad.moeda === 'gold'
+                  ? `<button class="sm" data-adopt-ad="${escHtml(adId)}" title="Passar a reduzir o preço deste anúncio automaticamente">🤖 Rastrear</button>`
+                  : `<span class="badge">Gemas</span>`);
             return `
               <div class="autosell-row">
                 <div>
@@ -1498,7 +1544,7 @@
                 </div>
                 <div class="row">
                   ${statusLine}
-                  <button class="sm danger" data-cancel-ad="${escHtml(adId)}" title="Cancelar anúncio">✖</button>
+                  ${podeMexerAd ? `<button class="sm danger" data-cancel-ad="${escHtml(adId)}" title="Cancelar anúncio">✖</button>` : ''}
                 </div>
               </div>
             `;
@@ -1509,7 +1555,7 @@
           btn.onclick = async () => {
             const id = btn.dataset.adoptAd;
             const ad = (st.myListings || []).find((x) => String(x.id) === id);
-            if (!ad) return;
+            if (!ad || ad.ficha?.shiny || !asMod.ehOutlandPokemon(ad.ficha || {}, pokedex)) return;
             const nome = asMod.resolverNomePokemon(ad.ficha || {}, pokedex);
             cfg.tracker.ads[id] = {
               adId: id,
@@ -1601,7 +1647,9 @@
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
     if (tabId === 'autosell') {
-      sendToGame('autosell-sync', {}, activeAccountId);
+      if (asMod.ehContaPermitidaAutoVenda(activeAccountId)) {
+        sendToGame('autosell-sync', {}, activeAccountId);
+      }
       renderAutoSellPanel();
     }
   }
@@ -1860,7 +1908,7 @@
       const st = getAccState(accId);
       if (type === 'ws-status') {
         st.wsReady = payload?.readyState === 1;
-        if (st.wsReady) {
+        if (st.wsReady && asMod.ehContaPermitidaAutoVenda(accId)) {
           setTimeout(() => sendToGame('autosell-sync', {}, accId), 1200);
         }
         if (accId === activeAccountId) {
@@ -1909,7 +1957,7 @@
       } else if (type === 'market-meus') {
         st.myListings = Array.isArray(payload?.linhas) ? payload.linhas : [];
         const cfg = getAutoSellAccCfg(accId);
-        const rec = asMod.reconciliarTrackerComAnuncios(st.myListings, cfg.tracker, Date.now());
+        const rec = asMod.reconciliarTrackerComAnuncios(st.myListings, cfg.tracker, Date.now(), pokedex);
         const nextTracker = { ads: rec.ads, pks: rec.pks, pending: rec.pending };
         if (trackerChanged(cfg.tracker, nextTracker)) {
           cfg.tracker = nextTracker;
@@ -2195,8 +2243,19 @@
     setTimeout(() => { if (miniPeekAccId) peekMiniAccount(miniPeekAccId); }, 380);
   };
 
-  // Auto-Venda Outland
+  // Auto-Venda Outland (estrito: somente C2 e C3)
+  $('#btn-autosell-go-c2').onclick = async () => {
+    const r = await hub.switchAccount('c2');
+    applyAccountsState(r);
+    syncGameBounds();
+  };
+  $('#btn-autosell-go-c3').onclick = async () => {
+    const r = await hub.switchAccount('c3');
+    applyAccountsState(r);
+    syncGameBounds();
+  };
   $('#btn-autosell-toggle').onclick = async () => {
+    if (!asMod.ehContaPermitidaAutoVenda(activeAccountId)) return;
     const cfg = getAutoSellAccCfg(activeAccountId);
     cfg.rule.enabled = !cfg.rule.enabled;
     getAccState(activeAccountId).autoSellError = null;
@@ -2206,6 +2265,7 @@
     renderAutoSellPanel();
   };
   $('#btn-autosell-sync').onclick = () => {
+    if (!asMod.ehContaPermitidaAutoVenda(activeAccountId)) return;
     getAccState(activeAccountId).autoSellError = null;
     sendToGame('autosell-sync', {}, activeAccountId);
   };
@@ -2218,7 +2278,7 @@
   [
     '#as-start-price', '#as-drop-step', '#as-floor-price',
     '#as-drop-hours', '#as-listing-days', '#as-max-slots',
-    '#as-max-level', '#as-only-outland', '#as-exclude-p5', '#as-exclude-equipped',
+    '#as-max-level', '#as-exclude-p5', '#as-exclude-equipped',
   ].forEach((sel) => {
     const node = $(sel);
     if (node) node.addEventListener('change', () => readAutoSellFormIntoRule(activeAccountId));

@@ -11,6 +11,13 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  const ALLOWED_AUTOSELL_ACCOUNTS = Object.freeze(['c2', 'c3']);
+  const ALLOWED_ACCOUNT_SET = new Set(ALLOWED_AUTOSELL_ACCOUNTS);
+
+  function ehContaPermitidaAutoVenda(accountId) {
+    return ALLOWED_ACCOUNT_SET.has(String(accountId || '').trim().toLowerCase());
+  }
+
   const DEFAULT_AUTOSELL_RULE = {
     enabled: false,
     startPrice: 50_000_000,
@@ -237,7 +244,8 @@
     r.dropIntervalHours = Math.max(1, Number(r.dropIntervalHours) || DEFAULT_AUTOSELL_RULE.dropIntervalHours);
     r.listingDays = clampInt(r.listingDays, diasMin, diasMax, 10);
     r.maxSlots = clampInt(r.maxSlots, 1, 50, DEFAULT_AUTOSELL_RULE.maxSlots);
-    r.onlyOutland = r.onlyOutland !== false;
+    // Trava estrita: somente Outland pode ser vendido pela automação
+    r.onlyOutland = true;
     r.excludeP5 = r.excludeP5 !== false;
     r.excludeLegendary = r.excludeLegendary !== false;
     r.excludeEquipped = r.excludeEquipped !== false;
@@ -288,7 +296,10 @@
       return { eligible: false, reason: 'equipped', isOutland, speciesInfo };
     }
     if (pk.shiny) {
-      return { eligible: false, reason: 'shiny_gold_blocked', isOutland, speciesInfo };
+      return { eligible: false, reason: 'shiny_blocked', isOutland, speciesInfo };
+    }
+    if (!isOutland) {
+      return { eligible: false, reason: 'not_outland', isOutland, speciesInfo };
     }
 
     const minCfg = invContext?.mercado?.pokemonMin || {};
@@ -306,9 +317,6 @@
 
     if (skipSet.has(pkIdStr)) {
       return { eligible: false, reason: 'manual_skip', isOutland, speciesInfo, nota: notaCalc };
-    }
-    if (r.onlyOutland && !isOutland) {
-      return { eligible: false, reason: 'not_outland', isOutland, speciesInfo, nota: notaCalc };
     }
     if (r.excludeP5 && pot >= 5) {
       return { eligible: false, reason: 'p5_protected', isOutland, speciesInfo, nota: notaCalc };
@@ -393,7 +401,7 @@
    * Correlaciona anúncios ativos de `market.meus` com o histórico persistido em `tracker`
    * (por `adId`, `pokemonId`, `pendingCreates` ou assinatura da ficha).
    */
-  function reconciliarTrackerComAnuncios(myListings, tracker, nowMs) {
+  function reconciliarTrackerComAnuncios(myListings, tracker, nowMs, pokedexMap) {
     const prevAds = tracker?.ads || {};
     const prevPks = tracker?.pks || {};
     const pending = Array.isArray(tracker?.pending) ? [...tracker.pending] : [];
@@ -407,6 +415,10 @@
     for (const ad of activeListings) {
       const adId = String(ad.id);
       const ficha = ad.ficha || {};
+      // Trava estrita: nunca rastreia nem mexe em anúncios Shiny ou não-Outland
+      if (ficha.shiny || !ehOutlandPokemon(ficha, pokedexMap)) {
+        continue;
+      }
       const sig = assinaturaPokemon(ficha);
       const rawPkId = ad.pokemonId || ficha.id || prevAds[adId]?.pokemonId || null;
       let matched = prevAds[adId] ? Object.assign({}, prevAds[adId]) : null;
@@ -479,6 +491,7 @@
    * Planeja as próximas ações da automação (`edit` para queda diária, `create` para novas listagens).
    */
   function planejarAcoesAutoVenda({
+    accountId,
     inventory,
     myListings,
     tracker,
@@ -488,9 +501,35 @@
     pokedexMap,
   }) {
     const r = normalizarRegra(rule, inventory?.mercado);
+    if (!ehContaPermitidaAutoVenda(accountId)) {
+      r.enabled = false;
+      const safeTracker = {
+        ads: Object.assign({}, tracker?.ads),
+        pks: Object.assign({}, tracker?.pks),
+        pending: Array.isArray(tracker?.pending) ? [...tracker.pending] : [],
+      };
+      return {
+        rule: r,
+        actions: [],
+        eligible: [],
+        excluded: [],
+        trackedViews: [],
+        reconciledTracker: safeTracker,
+        summary: {
+          usedSlots: 0,
+          effectiveCap: r.maxSlots,
+          freeSlots: 0,
+          upfrontFee: 0,
+          taxaDiaria: TAXA_DIARIA_PADRAO,
+          eligibleCount: 0,
+          trackedCount: 0,
+          blockedReason: 'account_blocked',
+        },
+      };
+    }
     const srvNow = Number.isFinite(serverNowMs) ? serverNowMs : nowMs;
     const dropIntervalMs = r.dropIntervalHours * 3600 * 1000;
-    const reconciled = reconciliarTrackerComAnuncios(myListings, tracker, nowMs);
+    const reconciled = reconciliarTrackerComAnuncios(myListings, tracker, nowMs, pokedexMap);
     const { eligible, excluded } = filtrarElegiveisVenda(inventory, r, pokedexMap);
     const actions = [];
     const trackedViews = [];
@@ -606,10 +645,12 @@
   }
 
   return {
+    ALLOWED_AUTOSELL_ACCOUNTS,
     DEFAULT_AUTOSELL_RULE,
     PRECO_MIN_GOLD,
     TAXA_DIARIA_PADRAO,
     TAXA_VENDA_GOLD,
+    ehContaPermitidaAutoVenda,
     resolverPotenciaNum,
     somaIvsPokemon,
     resolverEspeciePokedex,

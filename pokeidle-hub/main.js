@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const lanBridge = require('./shared/lan-bridge');
+const autosell = require('./shared/autosell');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -696,6 +697,19 @@ ipcMain.on('game:event', (ev, payload) => {
 ipcMain.on('hub:game-command', (_ev, cmd, args, targetAccountId) => {
   const acc = getAccount(targetAccountId || activeAccountId);
   if (acc?.view && !acc.view.webContents.isDestroyed()) {
+    if (String(cmd || '').startsWith('autosell-') && !autosell.ehContaPermitidaAutoVenda(acc.id)) {
+      if (cmd !== 'autosell-sync') {
+        enviarParaUI('hub:game-event', {
+          accountId: acc.id,
+          type: 'market-erro',
+          payload: {
+            chave: 'account_blocked',
+            msg: `Auto-Venda bloqueada em ${acc.id.toUpperCase()} — permitida apenas nas contas C2 e C3.`,
+          },
+        });
+      }
+      return;
+    }
     if (cmd === 'toggle-game-eco') acc.autoEcoManualOff = !!acc.telemetry?.ecoActive;
     else if (cmd === 'set-game-eco') acc.autoEcoManualOff = args?.active === false;
     acc.view.webContents.send('game:command', cmd, args || {});

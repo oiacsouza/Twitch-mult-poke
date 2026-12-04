@@ -388,8 +388,18 @@
         <div class="tab-pane" id="tab-autosell">
           <div class="card">
             <div class="card-head">
-              <span class="card-title">🏷️ Auto-Venda Outland (Gold)</span>
+              <span class="card-title">🏷️ Auto-Venda Outland (C2 &amp; C3)</span>
               <span class="badge" id="autosell-acc-badge">C1</span>
+            </div>
+            <div id="autosell-account-guard" class="verdict-box" style="display:none; margin-bottom:8px; border-color:#ff5c6c; background:#3a141c;">
+              <div><b>🛡️ BLOQUEADO NESTA CONTA (<span id="autosell-guard-acc">C1</span>)</b></div>
+              <div class="muted" style="margin-top:3px; color:#ffd0d6;">
+                Trava de segurança ativa: Auto-Venda funciona <b>SOMENTE nas contas C2 e C3</b> (nunca na C1 Principal nem C4), <b>somente Outland</b> e <b>ZERO Shiny</b>.
+              </div>
+              <div class="row" style="margin-top:6px;">
+                <button class="sm primary" id="btn-autosell-go-c2">Ir para C2 Outland</button>
+                <button class="sm primary" id="btn-autosell-go-c3">Ir para C3 Outland</button>
+              </div>
             </div>
             <div class="row">
               <button class="primary sm" id="btn-autosell-toggle">▶ Ativar Auto-Venda</button>
@@ -430,13 +440,14 @@
               </div>
             </div>
             <div class="row" style="margin-top:8px;">
-              <label class="chk"><input type="checkbox" id="as-only-outland" checked /> Apenas Outland (#2001+)</label>
+              <span class="badge outland">🔒 Somente Outland (#2001+)</span>
+              <span class="badge shiny">🚫 ZERO Shiny</span>
               <label class="chk"><input type="checkbox" id="as-exclude-p5" checked /> Ignorar P5</label>
               <label class="chk"><input type="checkbox" id="as-exclude-equipped" checked /> Ignorar equipados</label>
             </div>
-            <div class="status-line" id="autosell-summary">Aguardando sincronização do depósito da conta ativa...</div>
+            <div class="status-line" id="autosell-summary">Aguardando sincronização do depósito...</div>
             <div class="muted" style="margin-top:4px; line-height:1.35;">
-              🛡️ Travas fixas: Ativo, PvP, Casas, Starter e Shiny (bloqueado em Gold no jogo) nunca entram.<br />
+              🛡️ Travas fixas: bloqueado em C1 Principal e C4; nunca mexe em Shiny, não-Outland, Ativo, equipe (`slot`), PvP, Casas ou Starter.<br />
               💡 Com Dias ≥ 10, a redução diária usa edição de preço sem pagar taxa diária de novo.
             </div>
           </div>
