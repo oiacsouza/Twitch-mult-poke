@@ -82,6 +82,7 @@
         <button class="tab-btn" data-tab="calc">⚔️ Calc &amp; A×B</button>
         <button class="tab-btn" data-tab="rotina">📋 PvP &amp; Tracker</button>
         <button class="tab-btn" data-tab="minipc">🛰️ Mini-PC</button>
+        <button class="tab-btn" data-tab="autosell">🏷️ Venda</button>
       </nav>
 
       <div class="tab-body">
@@ -383,11 +384,99 @@
             <img id="mini-peek-img" alt="Print remoto do Mini-PC" style="width:100%; border:1px solid #442c3f; border-radius:6px; cursor:crosshair; background:#0d090c;" />
           </div>
         </div>
+
+        <div class="tab-pane" id="tab-autosell">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">🏷️ Auto-Venda Outland (Gold)</span>
+              <span class="badge" id="autosell-acc-badge">C1</span>
+            </div>
+            <div class="row">
+              <button class="primary sm" id="btn-autosell-toggle">▶ Ativar Auto-Venda</button>
+              <button class="sm" id="btn-autosell-sync">🔄 Escanear</button>
+              <button class="sm" id="btn-autosell-step" title="Executa apenas 1 ação agora para testar">⚡ 1x Agora</button>
+            </div>
+            <div class="form-grid" style="margin-top:8px;">
+              <label class="field">
+                <span>Preço inicial (Gold, ex: 50M)</span>
+                <input type="text" id="as-start-price" value="50M" />
+              </label>
+              <label class="field">
+                <span>Queda por ciclo (ex: 5M)</span>
+                <input type="text" id="as-drop-step" value="5M" />
+              </label>
+              <label class="field">
+                <span>Piso mínimo (ex: 5M)</span>
+                <input type="text" id="as-floor-price" value="5M" />
+              </label>
+              <label class="field">
+                <span>Intervalo da queda (horas)</span>
+                <input type="number" id="as-drop-hours" min="1" max="168" value="24" />
+              </label>
+              <label class="field">
+                <span>Dias do anúncio (1–30)</span>
+                <input type="number" id="as-listing-days" min="1" max="30" value="10" />
+              </label>
+              <label class="field">
+                <span>Máx. slots usados</span>
+                <input type="number" id="as-max-slots" min="1" max="50" value="5" />
+              </label>
+              <label class="field">
+                <span>Nível máx. (0 = qualquer)</span>
+                <input type="number" id="as-max-level" min="0" max="99999" value="150" />
+              </label>
+              <div class="field" style="justify-content:flex-end;">
+                <span id="as-fee-preview" class="muted">Taxa/anúncio: —</span>
+              </div>
+            </div>
+            <div class="row" style="margin-top:8px;">
+              <label class="chk"><input type="checkbox" id="as-only-outland" checked /> Apenas Outland (#2001+)</label>
+              <label class="chk"><input type="checkbox" id="as-exclude-p5" checked /> Ignorar P5</label>
+              <label class="chk"><input type="checkbox" id="as-exclude-equipped" checked /> Ignorar equipados</label>
+            </div>
+            <div class="status-line" id="autosell-summary">Aguardando sincronização do depósito da conta ativa...</div>
+            <div class="muted" style="margin-top:4px; line-height:1.35;">
+              🛡️ Travas fixas: Ativo, PvP, Casas, Starter e Shiny (bloqueado em Gold no jogo) nunca entram.<br />
+              💡 Com Dias ≥ 10, a redução diária usa edição de preço sem pagar taxa diária de novo.
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">📣 Meus Anúncios Gold</span>
+              <span class="badge" id="autosell-ads-count">0</span>
+            </div>
+            <div id="autosell-listings-list" class="feed-list">
+              <div class="muted">Nenhum anúncio Pokémon em Gold listado no momento.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">📦 Elegíveis no Depósito</span>
+              <span class="badge" id="autosell-eligible-count">0</span>
+            </div>
+            <div id="autosell-candidates-list" class="feed-list">
+              <div class="muted">Conecte a conta e clique em "🔄 Escanear".</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">🧾 Log da Auto-Venda</span>
+              <button class="sm" id="btn-autosell-clear-log">Limpar</button>
+            </div>
+            <div id="autosell-log-list" class="feed-list">
+              <div class="muted">Sem ações registradas ainda.</div>
+            </div>
+          </div>
+        </div>
       </div>
     </aside>
   </main>
 
   <script src="../shared/evaluator.js"></script>
+  <script src="../shared/autosell.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

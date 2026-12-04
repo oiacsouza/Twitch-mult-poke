@@ -172,17 +172,20 @@ button.lg { padding: 9px 18px; font-size: 13px; }
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   background: #170d14;
 }
 .tab-btn {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   border: none;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  padding: 9px 4px;
-  font-size: 11.5px;
+  padding: 8px 4px;
+  font-size: 11px;
+  white-space: nowrap;
   color: var(--muted);
 }
 .tab-btn.active {
@@ -470,3 +473,18 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 }
 .acc-mini-card.active { border-color: var(--accent); }
 .acc-mini-card:hover { background: #1d1019; }
+
+.badge.outland { background: #421d14; color: #ffba82; border-color: #d96426; }
+.autosell-row {
+  background: #180f15;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+.autosell-row.skipped { opacity: 0.55; }
+.autosell-meta { font-size: 10px; color: var(--muted); margin-top: 2px; }

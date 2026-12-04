@@ -63,6 +63,11 @@
         tokens: 0,
         events: [],
       },
+      inventory: null,
+      myListings: [],
+      autoSellBusyUntil: 0,
+      autoSellLastSyncAt: 0,
+      autoSellError: null,
     };
   }
 
@@ -232,6 +237,7 @@
     renderFarmPanel();
     updateDecayBanner();
     renderMiniPcPanel();
+    renderAutoSellPanel();
   }
 
   function calcAccRates(st) {
@@ -1153,9 +1159,451 @@
     renderTracker(res.data);
   }
 
+  // ── Auto-Venda Outland (Gold com queda diária) ─────────────────────────────
+  const asMod = window.PokeIdleAutoSell;
+  let autoSellFormAccountId = null;
+
+  function getAutoSellAccCfg(accId = activeAccountId) {
+    if (!config.autoSellByAccount || typeof config.autoSellByAccount !== 'object') {
+      config.autoSellByAccount = {};
+    }
+    if (!config.autoSellByAccount[accId] || typeof config.autoSellByAccount[accId] !== 'object') {
+      config.autoSellByAccount[accId] = {
+        rule: { ...asMod.DEFAULT_AUTOSELL_RULE },
+        tracker: { ads: {}, pks: {}, pending: [] },
+        log: [],
+      };
+    }
+    const c = config.autoSellByAccount[accId];
+    c.rule = asMod.normalizarRegra(c.rule);
+    if (!c.tracker || typeof c.tracker !== 'object') c.tracker = { ads: {}, pks: {}, pending: [] };
+    if (!c.tracker.ads) c.tracker.ads = {};
+    if (!c.tracker.pks) c.tracker.pks = {};
+    if (!Array.isArray(c.tracker.pending)) c.tracker.pending = [];
+    if (!Array.isArray(c.log)) c.log = [];
+    return c;
+  }
+
+  function appendAutoSellLog(accId, text) {
+    const cfg = getAutoSellAccCfg(accId);
+    const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    cfg.log.unshift({ hora, text: String(text || '') });
+    if (cfg.log.length > 35) cfg.log.pop();
+    if (accId === activeAccountId) renderAutoSellLog(cfg);
+  }
+
+  function renderAutoSellLog(cfg) {
+    const host = $('#autosell-log-list');
+    if (!host) return;
+    if (!cfg.log.length) {
+      host.innerHTML = '<div class="muted">Sem ações registradas ainda.</div>';
+      return;
+    }
+    host.innerHTML = cfg.log
+      .map((l) => `<div class="event-row"><span>${escHtml(l.text)}</span><span class="muted">${escHtml(l.hora)}</span></div>`)
+      .join('');
+  }
+
+  function formatDurationShort(ms) {
+    if (ms == null) return '—';
+    if (ms <= 0) return 'Pronto!';
+    const totalMin = Math.ceil(ms / 60000);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;
+    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  function syncAutoSellFormFromRule(accId, force = false) {
+    const cfg = getAutoSellAccCfg(accId);
+    const r = cfg.rule;
+    const setVal = (sel, val, isChk = false) => {
+      const node = $(sel);
+      if (!node) return;
+      if (!force && document.activeElement === node) return;
+      if (isChk) node.checked = !!val;
+      else node.value = val;
+    };
+    setVal('#as-start-price', asMod.formatarGoldCurto(r.startPrice));
+    setVal('#as-drop-step', asMod.formatarGoldCurto(r.dropStep));
+    setVal('#as-floor-price', asMod.formatarGoldCurto(r.floorPrice));
+    setVal('#as-drop-hours', r.dropIntervalHours);
+    setVal('#as-listing-days', r.listingDays);
+    setVal('#as-max-slots', r.maxSlots);
+    setVal('#as-max-level', r.maxLevel);
+    setVal('#as-only-outland', r.onlyOutland, true);
+    setVal('#as-exclude-p5', r.excludeP5, true);
+    setVal('#as-exclude-equipped', r.excludeEquipped, true);
+    autoSellFormAccountId = accId;
+  }
+
+  function readAutoSellFormIntoRule(accId = activeAccountId) {
+    const cfg = getAutoSellAccCfg(accId);
+    const prevEnabled = cfg.rule.enabled;
+    const prevSkipIds = cfg.rule.skipIds;
+    const sp = asMod.parsearValorGold($('#as-start-price')?.value);
+    const ds = asMod.parsearValorGold($('#as-drop-step')?.value);
+    const fp = asMod.parsearValorGold($('#as-floor-price')?.value);
+
+    cfg.rule = asMod.normalizarRegra({
+      ...cfg.rule,
+      enabled: prevEnabled,
+      skipIds: prevSkipIds,
+      startPrice: Number.isFinite(sp) ? sp : cfg.rule.startPrice,
+      dropStep: Number.isFinite(ds) ? ds : cfg.rule.dropStep,
+      floorPrice: Number.isFinite(fp) ? fp : cfg.rule.floorPrice,
+      dropIntervalHours: Number($('#as-drop-hours')?.value) || cfg.rule.dropIntervalHours,
+      listingDays: Number($('#as-listing-days')?.value) || cfg.rule.listingDays,
+      maxSlots: Number($('#as-max-slots')?.value) || cfg.rule.maxSlots,
+      maxLevel: Math.max(0, Math.floor(Number($('#as-max-level')?.value) || 0)),
+      onlyOutland: !!$('#as-only-outland')?.checked,
+      excludeP5: !!$('#as-exclude-p5')?.checked,
+      excludeEquipped: !!$('#as-exclude-equipped')?.checked,
+    });
+    saveConfig();
+    renderAutoSellPanel();
+  }
+
+  function buildAutoSellPlan(accId, overrideEnabled = null) {
+    const st = getAccState(accId);
+    const cfg = getAutoSellAccCfg(accId);
+    const rule = overrideEnabled != null ? { ...cfg.rule, enabled: overrideEnabled } : cfg.rule;
+    return asMod.planejarAcoesAutoVenda({
+      inventory: st.inventory || {},
+      myListings: st.myListings || [],
+      tracker: cfg.tracker,
+      rule,
+      nowMs: Date.now(),
+      serverNowMs: Date.now() - (st.inventory?.serverOffsetMs || 0),
+      pokedexMap: pokedex,
+    });
+  }
+
+  function trackerChanged(prevT, nextT) {
+    return (
+      Object.keys(prevT.ads || {}).length !== Object.keys(nextT.ads || {}).length ||
+      (prevT.pending || []).length !== (nextT.pending || []).length
+    );
+  }
+
+  async function executeAutoSellAction(accId, action) {
+    const st = getAccState(accId);
+    const cfg = getAutoSellAccCfg(accId);
+    const now = Date.now();
+    st.autoSellBusyUntil = now + 4500;
+    st.autoSellError = null;
+
+    if (action.kind === 'create') {
+      cfg.tracker.pending.push({
+        pokemonId: action.pokemonId,
+        sig: action.sig,
+        nome: action.nome,
+        price: action.price,
+        createdAt: now,
+      });
+      cfg.tracker.pks[action.pokemonId] = {
+        pokemonId: action.pokemonId,
+        sig: action.sig,
+        nome: action.nome,
+        lastPrice: action.price,
+        lastAdjustedAt: now,
+        lastActionAt: now,
+      };
+      await saveConfig();
+      sendToGame('autosell-create', { pokemonId: action.pokemonId, preco: action.price, dias: action.dias }, accId);
+      appendAutoSellLog(
+        accId,
+        `📤 Anunciando ${action.nome} por ${asMod.formatarGoldCurto(action.price)} (${action.dias}d, taxa ${asMod.formatarGoldCurto(action.upfrontFee)})`
+      );
+      setTimeout(() => sendToGame('autosell-sync', {}, accId), 1500);
+    } else if (action.kind === 'edit') {
+      if (cfg.tracker.ads[action.adId]) {
+        cfg.tracker.ads[action.adId].price = action.newPrice;
+        cfg.tracker.ads[action.adId].lastAdjustedAt = now;
+      }
+      if (action.pokemonId && cfg.tracker.pks[action.pokemonId]) {
+        cfg.tracker.pks[action.pokemonId].lastPrice = action.newPrice;
+        cfg.tracker.pks[action.pokemonId].lastAdjustedAt = now;
+        cfg.tracker.pks[action.pokemonId].lastActionAt = now;
+      }
+      await saveConfig();
+      sendToGame('autosell-edit', { id: action.adId, preco: action.newPrice }, accId);
+      appendAutoSellLog(
+        accId,
+        `📉 Queda ${asMod.formatarGoldCurto(action.oldPrice)} → ${asMod.formatarGoldCurto(action.newPrice)}: ${action.nome}`
+      );
+      setTimeout(() => sendToGame('autosell-sync', {}, accId), 1500);
+    }
+    if (accId === activeAccountId) renderAutoSellPanel();
+  }
+
+  async function runSingleAutoSellAction(accId, targetPokemonId = null) {
+    const st = getAccState(accId);
+    if (!st.wsReady || !st.inventory) {
+      appendAutoSellLog(accId, '⚠️ Conta ainda não sincronizada — clique em Escanear com o jogo online.');
+      return;
+    }
+    const plan = buildAutoSellPlan(accId, true);
+    let chosen = plan.actions[0] || null;
+    if (targetPokemonId) {
+      chosen = plan.actions.find((a) => a.kind === 'create' && String(a.pokemonId) === String(targetPokemonId)) || null;
+      if (!chosen) {
+        const cand = plan.eligible.find((e) => String(e.pk.id) === String(targetPokemonId));
+        if (!cand) {
+          appendAutoSellLog(accId, '⚠️ Pokémon selecionado não é elegível ou já está anunciado.');
+          return;
+        }
+        if (plan.summary.freeSlots <= 0) {
+          appendAutoSellLog(accId, '⚠️ Limite de slots atingido no momento.');
+          return;
+        }
+        if (plan.summary.blockedReason === 'insufficient_gold') {
+          appendAutoSellLog(accId, '⚠️ Gold insuficiente para pagar a taxa diária deste anúncio.');
+          return;
+        }
+        const cfg = getAutoSellAccCfg(accId);
+        const prevPk = cfg.tracker.pks[String(targetPokemonId)];
+        chosen = {
+          kind: 'create',
+          pokemonId: String(targetPokemonId),
+          nome: cand.nome,
+          sig: cand.sig,
+          price: prevPk?.lastPrice ? Math.max(plan.rule.floorPrice, prevPk.lastPrice) : plan.rule.startPrice,
+          dias: plan.rule.listingDays,
+          upfrontFee: plan.summary.upfrontFee,
+        };
+      }
+    }
+    if (!chosen) {
+      appendAutoSellLog(accId, plan.summary.blockedReason === 'insufficient_gold' ? '⚠️ Gold insuficiente para taxa diária.' : 'ℹ️ Nenhuma ação pendente agora.');
+      return;
+    }
+    await executeAutoSellAction(accId, chosen);
+  }
+
+  async function tickAutoSellAccounts() {
+    const list = accountsMeta.accounts || [];
+    const now = Date.now();
+    for (const acc of list) {
+      if (!acc.connected) continue;
+      const st = getAccState(acc.id);
+      const cfg = getAutoSellAccCfg(acc.id);
+      if (!st.wsReady || !st.inventory) continue;
+
+      const syncGap = cfg.rule.enabled ? 60_000 : 120_000;
+      if (now - (st.autoSellLastSyncAt || 0) >= syncGap) {
+        st.autoSellLastSyncAt = now;
+        sendToGame('autosell-sync', {}, acc.id);
+      }
+
+      if (!cfg.rule.enabled || now < (st.autoSellBusyUntil || 0)) continue;
+
+      const plan = buildAutoSellPlan(acc.id, true);
+      if (trackerChanged(cfg.tracker, plan.reconciledTracker)) {
+        cfg.tracker = plan.reconciledTracker;
+        saveConfig();
+      }
+      if (plan.actions.length > 0) {
+        await executeAutoSellAction(acc.id, plan.actions[0]);
+      }
+    }
+  }
+
+  function renderAutoSellPanel() {
+    if (!$('#tab-autosell')) return;
+    const accId = activeAccountId;
+    const st = getAccState(accId);
+    const cfg = getAutoSellAccCfg(accId);
+
+    if (autoSellFormAccountId !== accId) {
+      syncAutoSellFormFromRule(accId, true);
+    }
+
+    const badgeEl = $('#autosell-acc-badge');
+    if (badgeEl) {
+      const nick = st.player?.nick ? ` · ${st.player.nick}` : '';
+      badgeEl.textContent = `${accId.toUpperCase()}${nick}`;
+    }
+
+    const toggleBtn = $('#btn-autosell-toggle');
+    if (toggleBtn) {
+      toggleBtn.textContent = cfg.rule.enabled ? '⏸ Pausar Auto-Venda' : '▶ Ativar Auto-Venda';
+      toggleBtn.className = cfg.rule.enabled ? 'danger sm' : 'primary sm';
+    }
+
+    const taxaDiaria = Number(st.inventory?.mercado?.taxaDiaria ?? asMod.TAXA_DIARIA_PADRAO);
+    const feeEl = $('#as-fee-preview');
+    if (feeEl) {
+      feeEl.textContent = `Taxa/anúncio: ${asMod.formatarGoldCurto(taxaDiaria * cfg.rule.listingDays)} (${cfg.rule.listingDays}d × ${asMod.formatarGoldCurto(taxaDiaria)})`;
+    }
+
+    const sumEl = $('#autosell-summary');
+    const adsHost = $('#autosell-listings-list');
+    const candHost = $('#autosell-candidates-list');
+
+    if (!st.inventory) {
+      if (sumEl) {
+        sumEl.textContent = st.wsReady
+          ? 'Conectado — clique em "🔄 Escanear" para carregar o depósito.'
+          : 'Aguardando conexão WebSocket da conta ativa...';
+      }
+      if (adsHost) adsHost.innerHTML = '<div class="muted">Sem dados de anúncios carregados ainda.</div>';
+      if (candHost) candHost.innerHTML = '<div class="muted">Sem dados do depósito carregados ainda.</div>';
+      renderAutoSellLog(cfg);
+      return;
+    }
+
+    const plan = buildAutoSellPlan(accId);
+    if (sumEl) {
+      const errTxt = st.autoSellError ? ` · ⚠️ ${st.autoSellError}` : '';
+      const goldBlock = plan.summary.blockedReason === 'insufficient_gold' ? ' · ⚠️ Gold insuficiente p/ taxa' : '';
+      sumEl.textContent =
+        `Status: ${cfg.rule.enabled ? '🟢 Ativa' : '⏸ Pausada'} · ` +
+        `Slots: ${plan.summary.usedSlots}/${plan.summary.effectiveCap} · ` +
+        `Elegíveis: ${plan.summary.eligibleCount} · ` +
+        `Gold: ${asMod.formatarGoldCurto(st.inventory.gold || 0)}${goldBlock}${errTxt}`;
+    }
+
+    const pkListings = (st.myListings || []).filter((a) => a && a.tipo === 'pokemon');
+    const goldCount = pkListings.filter((a) => a.moeda === 'gold').length;
+    if ($('#autosell-ads-count')) $('#autosell-ads-count').textContent = String(pkListings.length);
+
+    if (adsHost) {
+      if (!pkListings.length) {
+        adsHost.innerHTML = '<div class="muted">Nenhum anúncio Pokémon ativo em "Meus Anúncios".</div>';
+      } else {
+        const trackedById = new Map(plan.trackedViews.map((v) => [String(v.adId), v]));
+        adsHost.innerHTML = pkListings
+          .map((ad) => {
+            const adId = String(ad.id);
+            const tracked = trackedById.get(adId);
+            const ficha = ad.ficha || {};
+            const nome = asMod.resolverNomePokemon(ficha, pokedex);
+            const pot = asMod.resolverPotenciaNum(ficha.potencia ?? ficha.pot);
+            const priceTxt = ad.moeda === 'gold'
+              ? `<span class="price-gold">${asMod.formatarGoldCurto(ad.preco)} Gold</span>`
+              : `<span class="price-orb">${fmtNum(ad.preco)} Gemas</span>`;
+            const statusLine = tracked
+              ? (tracked.atFloor
+                ? `<span class="badge pas">🤖 No piso</span>`
+                : `<span class="badge rng">🤖 ${asMod.formatarGoldCurto(tracked.nextPrice)} em ${formatDurationShort(tracked.nextDropInMs)}</span>`)
+              : (ad.moeda === 'gold'
+                ? `<button class="sm" data-adopt-ad="${escHtml(adId)}" title="Passar a reduzir o preço deste anúncio automaticamente">🤖 Rastrear</button>`
+                : `<span class="badge">Gemas</span>`);
+            return `
+              <div class="autosell-row">
+                <div>
+                  <div><b>${escHtml(nome)}</b> ${ficha.shiny ? '<span class="badge shiny">Shiny</span>' : ''} <span class="badge">P${pot}</span> · ${priceTxt}</div>
+                  <div class="autosell-meta">Nv ${fmtNum(ficha.level || 1)} · ${goldCount} em Gold</div>
+                </div>
+                <div class="row">
+                  ${statusLine}
+                  <button class="sm danger" data-cancel-ad="${escHtml(adId)}" title="Cancelar anúncio">✖</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        adsHost.querySelectorAll('[data-adopt-ad]').forEach((btn) => {
+          btn.onclick = async () => {
+            const id = btn.dataset.adoptAd;
+            const ad = (st.myListings || []).find((x) => String(x.id) === id);
+            if (!ad) return;
+            const nome = asMod.resolverNomePokemon(ad.ficha || {}, pokedex);
+            cfg.tracker.ads[id] = {
+              adId: id,
+              pokemonId: ad.pokemonId || ad.ficha?.id || null,
+              sig: asMod.assinaturaPokemon(ad.ficha || {}),
+              nome,
+              createdAt: Date.now(),
+              lastAdjustedAt: Date.now(),
+              price: Number(ad.preco) || 0,
+            };
+            await saveConfig();
+            appendAutoSellLog(accId, `🤖 Anúncio existente rastreado: ${nome} (${asMod.formatarGoldCurto(ad.preco)})`);
+            renderAutoSellPanel();
+          };
+        });
+
+        adsHost.querySelectorAll('[data-cancel-ad]').forEach((btn) => {
+          btn.onclick = () => {
+            const id = btn.dataset.cancelAd;
+            sendToGame('autosell-cancel', { id }, accId);
+            appendAutoSellLog(accId, `🛑 Cancelamento solicitado para anúncio #${id}`);
+            setTimeout(() => sendToGame('autosell-sync', {}, accId), 1400);
+          };
+        });
+      }
+    }
+
+    const skippedItems = plan.excluded.filter((e) => e.reason === 'manual_skip');
+    const allCand = [...plan.eligible, ...skippedItems];
+    if ($('#autosell-eligible-count')) $('#autosell-eligible-count').textContent = String(plan.eligible.length);
+
+    if (candHost) {
+      if (!allCand.length) {
+        candHost.innerHTML = '<div class="muted">Nenhum Pokémon no depósito atende aos filtros atuais.</div>';
+      } else {
+        candHost.innerHTML = allCand
+          .slice(0, 80)
+          .map((item) => {
+            const pk = item.pk;
+            const pkId = String(pk.id);
+            const isSkipped = item.reason === 'manual_skip';
+            const prevPk = cfg.tracker.pks[pkId];
+            const targetPrice = prevPk?.lastPrice
+              ? Math.max(plan.rule.floorPrice, prevPk.lastPrice)
+              : plan.rule.startPrice;
+            const qStr = Number(pk.quality ?? pk.qualidade ?? 1).toFixed(3);
+            const nStr = item.nota != null ? `N ${Number(item.nota).toFixed(3)}` : '';
+            return `
+              <div class="autosell-row ${isSkipped ? 'skipped' : ''}">
+                <div>
+                  <div>
+                    ${item.isOutland ? '<span class="badge outland">Outland</span> ' : ''}
+                    <b>${escHtml(item.nome)}</b>
+                    <span class="badge">P${item.potencia}</span>
+                  </div>
+                  <div class="autosell-meta">Nv ${fmtNum(pk.level || 1)} · Q ${qStr} · IV ${item.ivSum} ${nStr ? `· ${nStr}` : ''} · Alvo: <span class="price-gold">${asMod.formatarGoldCurto(targetPrice)}</span></div>
+                </div>
+                <div class="row">
+                  ${isSkipped ? '' : `<button class="sm primary" data-sell-one="${escHtml(pkId)}" title="Anunciar este agora">⚡</button>`}
+                  <button class="sm" data-toggle-skip="${escHtml(pkId)}">${isSkipped ? 'Incluir' : 'Pular'}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        candHost.querySelectorAll('[data-toggle-skip]').forEach((btn) => {
+          btn.onclick = async () => {
+            const id = btn.dataset.toggleSkip;
+            const set = new Set((cfg.rule.skipIds || []).map(String));
+            if (set.has(id)) set.delete(id);
+            else set.add(id);
+            cfg.rule.skipIds = [...set];
+            await saveConfig();
+            renderAutoSellPanel();
+          };
+        });
+
+        candHost.querySelectorAll('[data-sell-one]').forEach((btn) => {
+          btn.onclick = () => runSingleAutoSellAction(accId, btn.dataset.sellOne);
+        });
+      }
+    }
+
+    renderAutoSellLog(cfg);
+  }
+
   function switchTab(tabId) {
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabId));
     document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabId}`));
+    if (tabId === 'autosell') {
+      sendToGame('autosell-sync', {}, activeAccountId);
+      renderAutoSellPanel();
+    }
   }
 
   // ── Controle LAN do Mini-PC Debian (Transferência e Print Sem RustDesk) ────
@@ -1412,6 +1860,9 @@
       const st = getAccState(accId);
       if (type === 'ws-status') {
         st.wsReady = payload?.readyState === 1;
+        if (st.wsReady) {
+          setTimeout(() => sendToGame('autosell-sync', {}, accId), 1200);
+        }
         if (accId === activeAccountId) {
           $('#ws-dot').className = 'dot ' + (st.wsReady ? 'online' : 'wait');
           $('#ws-txt').textContent = st.wsReady ? 'Online' : 'Reconectando';
@@ -1452,6 +1903,40 @@
       } else if (type === 'update-reloading') {
         const ver = payload?.to ? ` (${payload.to})` : '';
         addFarmEvent('info', `🔄 Atualização detectada${ver} — recarregando automaticamente.`, accId);
+      } else if (type === 'inventory-sync') {
+        st.inventory = payload || null;
+        if (accId === activeAccountId) renderAutoSellPanel();
+      } else if (type === 'market-meus') {
+        st.myListings = Array.isArray(payload?.linhas) ? payload.linhas : [];
+        const cfg = getAutoSellAccCfg(accId);
+        const rec = asMod.reconciliarTrackerComAnuncios(st.myListings, cfg.tracker, Date.now());
+        const nextTracker = { ads: rec.ads, pks: rec.pks, pending: rec.pending };
+        if (trackerChanged(cfg.tracker, nextTracker)) {
+          cfg.tracker = nextTracker;
+          saveConfig();
+        }
+        if (accId === activeAccountId) renderAutoSellPanel();
+      } else if (type === 'market-created') {
+        appendAutoSellLog(accId, '✅ Anúncio confirmado pelo servidor!');
+        setTimeout(() => sendToGame('autosell-sync', {}, accId), 700);
+      } else if (type === 'market-erro') {
+        const errStr = [payload?.chave, payload?.msg].filter(Boolean).join(': ');
+        if (errStr) {
+          const cfg = getAutoSellAccCfg(accId);
+          const relevant = cfg.rule.enabled || st.autoSellBusyUntil > Date.now() - 10_000;
+          if (relevant) {
+            st.autoSellError = errStr;
+            appendAutoSellLog(accId, `⚠️ Erro do servidor: ${errStr}`);
+            if (/tfa|2fa|codigo/i.test(errStr)) {
+              cfg.rule.enabled = false;
+              saveConfig();
+              appendAutoSellLog(accId, '⏸ Auto-Venda pausada porque a conta exige 2FA para anunciar.');
+            } else if (/devagar|saldo|limite|cooldown|wait/i.test(errStr)) {
+              st.autoSellBusyUntil = Date.now() + 25_000;
+            }
+            if (accId === activeAccountId) renderAutoSellPanel();
+          }
+        }
       }
     });
 
@@ -1460,6 +1945,8 @@
       $('#pill-metrics').textContent = `RAM: ${fmtNum(m.ramMb)} MB · CPU: ${m.cpuPct}%`;
       renderFarmPanel();
       updateDecayBanner();
+      tickAutoSellAccounts();
+      if ($('#tab-autosell')?.classList.contains('active')) renderAutoSellPanel();
     }, 5000);
   }
 
@@ -1707,6 +2194,35 @@
     await hub.lanCall({ endpoint, token, route: '/api/input', method: 'POST', body: { accountId: miniPeekAccId, x, y } });
     setTimeout(() => { if (miniPeekAccId) peekMiniAccount(miniPeekAccId); }, 380);
   };
+
+  // Auto-Venda Outland
+  $('#btn-autosell-toggle').onclick = async () => {
+    const cfg = getAutoSellAccCfg(activeAccountId);
+    cfg.rule.enabled = !cfg.rule.enabled;
+    getAccState(activeAccountId).autoSellError = null;
+    await saveConfig();
+    appendAutoSellLog(activeAccountId, cfg.rule.enabled ? '▶ Auto-Venda ativada.' : '⏸ Auto-Venda pausada.');
+    if (cfg.rule.enabled) sendToGame('autosell-sync', {}, activeAccountId);
+    renderAutoSellPanel();
+  };
+  $('#btn-autosell-sync').onclick = () => {
+    getAccState(activeAccountId).autoSellError = null;
+    sendToGame('autosell-sync', {}, activeAccountId);
+  };
+  $('#btn-autosell-step').onclick = () => runSingleAutoSellAction(activeAccountId, null);
+  $('#btn-autosell-clear-log').onclick = async () => {
+    getAutoSellAccCfg(activeAccountId).log = [];
+    await saveConfig();
+    renderAutoSellPanel();
+  };
+  [
+    '#as-start-price', '#as-drop-step', '#as-floor-price',
+    '#as-drop-hours', '#as-listing-days', '#as-max-slots',
+    '#as-max-level', '#as-only-outland', '#as-exclude-p5', '#as-exclude-equipped',
+  ].forEach((sel) => {
+    const node = $(sel);
+    if (node) node.addEventListener('change', () => readAutoSellFormIntoRule(activeAccountId));
+  });
 
   boot();
 })();
