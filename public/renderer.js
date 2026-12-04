@@ -38,9 +38,9 @@ const ULTRA_ECO_CSS = `
     text-shadow: none !important;
   }
   video {
-    width: 2px !important;
-    height: 2px !important;
-    opacity: 0.01 !important;
+    width: 160px !important;
+    height: 90px !important;
+    opacity: 0.08 !important;
     pointer-events: none !important;
   }
   .chat-scrollable-area__message-container,
@@ -61,10 +61,10 @@ const ULTRA_ECO_CSS = `
   }
 `;
 
-const UA_CHROME =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
-  'AppleWebKit/537.36 (KHTML, like Gecko) ' +
-  'Chrome/131.0.0.0 Safari/537.36';
+const UA_CHROME = navigator.userAgent
+  .replace(/\s*Electron\/[^\s]+/gi, '')
+  .replace(/\s*twitch-mod\/[^\s]+/gi, '')
+  .trim();
 
 function aplicarPerfilFarm(val) {
   perfilFarm = val || 'rot-1';
@@ -89,7 +89,7 @@ function atualizarVisualModoOculto() {
     btnOcultarPlayers.style.borderColor = modoOculto ? '#00c853' : '#4b4b54';
     btnOcultarPlayers.style.color = modoOculto ? '#00c853' : '#e4e4e7';
   }
-  try { window.twitchMod?.setWebviewFps?.(modoOculto ? 1 : 15); } catch {}
+  try { window.twitchMod?.setWebviewFps?.(modoOculto ? 2 : 15); } catch {}
   renderizarPainelOculto();
 }
 
@@ -691,9 +691,11 @@ function criarCelulaConta(canalNome, conta) {
       const info = await player.executeJavaScript(`
         (function() {
           const chatContainer = document.querySelector('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [data-test-selector="chat-room-component-layout"], [data-test-selector="community-points-summary"]');
+          const loginBtn = document.querySelector('[data-a-target="login-button"]');
           const video = document.querySelector('video');
           return {
             chatAtivo: Boolean(chatContainer),
+            deslogado: Boolean(loginBtn),
             alturaVideo: video ? (video.videoHeight || 0) : 0,
             tempoVideo: video ? (video.currentTime || 0) : 0,
             pausado: video ? Boolean(video.paused) : true,
@@ -703,7 +705,13 @@ function criarCelulaConta(canalNome, conta) {
       `);
 
       if (info) {
-        if (info.chatAtivo) {
+        if (info.deslogado) {
+          registroCel.chatOk = false;
+          registroCel.chatTxt = '⚠️ Deslogado!';
+          tagChat.style.borderColor = '#e91916';
+          tagChat.style.color = '#fca5a5';
+          tagChat.textContent = '⚠️ Deslogado';
+        } else if (info.chatAtivo) {
           registroCel.chatOk = true;
           registroCel.chatTxt = '💬 OK';
           tagChat.style.borderColor = '#00c853';
@@ -737,7 +745,10 @@ function criarCelulaConta(canalNome, conta) {
       }
       const sAtual = saldosCache.saldosPorConta?.[conta.id]?.[canalNome];
       if (sAtual !== undefined) {
-        registroCel.saldoTxt = `💰${Number(sAtual).toLocaleString('pt-BR')}`;
+        const ganho = registroCel.saldoInicial != null ? Math.max(0, Number(sAtual) - registroCel.saldoInicial) : 0;
+        if (registroCel.saldoInicial == null) registroCel.saldoInicial = Number(sAtual);
+        const ganhoStr = ganho > 0 ? ` (+${ganho})` : '';
+        registroCel.saldoTxt = `💰${Number(sAtual).toLocaleString('pt-BR')}${ganhoStr}`;
         tagSaldo.textContent = registroCel.saldoTxt;
       }
       agendarRenderPainelOculto();

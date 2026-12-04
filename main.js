@@ -9,9 +9,11 @@ if (process.argv.includes('--no-gpu') || process.env.TWITCH_NO_GPU === '1') {
 // ── Otimizações Extremas para Mini-PC (i3-5005U + 8GB RAM + HD 1TB) ──────────
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch(
   'disable-features',
-  'TranslateUI,BackForwardCache,OptimizationHints,MediaRouter',
+  'CalculateNativeWinOcclusion,TranslateUI,BackForwardCache,OptimizationHints,MediaRouter',
 );
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('mute-audio');
@@ -56,6 +58,13 @@ const SLOTS_CONTAS = [
 let token = null;
 let tokenExpiraEm = 0;
 let janelaPrincipal = null;
+
+function limparUserAgent(ua) {
+  return String(ua || '')
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s*twitch-mod\/[^\s]+/gi, '')
+    .trim();
+}
 
 // ─── Gerenciador Multi-Conta de Twitch IRC ──────────────────────────────────
 const conexoesIrc = new Map();
@@ -528,11 +537,7 @@ function configurarTodasSessoes() {
       return permissoesPermitidas.has(permissao);
     });
 
-    ses.setUserAgent(
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
-      'AppleWebKit/537.36 (KHTML, like Gecko) ' +
-      'Chrome/131.0.0.0 Safari/537.36'
-    );
+    ses.setUserAgent(limparUserAgent(ses.getUserAgent() || app.userAgentFallback));
 
     ses.webRequest.onBeforeRequest({ urls: padroesBloqueados }, (_detalhes, callback) => {
       callback({ cancel: true });
@@ -857,10 +862,10 @@ ipcMain.handle('salvar-auth-token', async (_evento, slotId, tokenString) => {
   }
 });
 
-let currentWebviewFps = 1;
+let currentWebviewFps = 2;
 
 ipcMain.on('set-webview-fps', (_ev, fpsRaw) => {
-  const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 1)));
+  const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 2)));
   currentWebviewFps = fps;
   for (const wc of webContents.getAllWebContents()) {
     try {
@@ -875,8 +880,10 @@ app.on('web-contents-created', (_ev, contents) => {
   if (contents.getType() === 'webview') {
     const aplicarLimites = () => {
       try {
+        contents.setUserAgent(limparUserAgent(contents.getUserAgent() || app.userAgentFallback));
         contents.setFrameRate(currentWebviewFps);
         contents.setAudioMuted(true);
+        contents.setBackgroundThrottling(false);
       } catch {}
     };
     aplicarLimites();
@@ -899,6 +906,7 @@ ipcMain.on('abrir-externo', (_evento, url) => {
 
 app.whenReady().then(async () => {
   try {
+    app.userAgentFallback = limparUserAgent(app.userAgentFallback);
     configurarTodasSessoes();
     await importarTokensDeArquivo({ somenteVazios: true });
 
@@ -916,13 +924,14 @@ app.whenReady().then(async () => {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: false,
-        webviewTag: true
+        webviewTag: true,
+        backgroundThrottling: false
       }
     });
 
     janelaPrincipal.webContents.on('will-attach-webview', (_ev, webPreferences) => {
       webPreferences.preload = webviewPreloadPath;
-      webPreferences.backgroundThrottling = true;
+      webPreferences.backgroundThrottling = false;
     });
 
     janelaPrincipal.loadFile(path.join(__dirname, 'public', 'index.html'));
