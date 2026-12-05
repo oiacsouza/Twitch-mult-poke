@@ -38,6 +38,13 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
   lanTransfer: (opts) => ipcRenderer.invoke('hub:lan-transfer', opts),
   loadConfig: () => ipcRenderer.invoke('hub:load-config'),
   saveConfig: (cfg) => ipcRenderer.invoke('hub:save-config', cfg),
+  autoSellGetState: () => ipcRenderer.invoke('hub:autosell-get-state'),
+  autoSellAction: (payload) => ipcRenderer.invoke('hub:autosell-action', payload),
+  onAutoSellState: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:autosell-state', fn);
+    return () => ipcRenderer.removeListener('hub:autosell-state', fn);
+  },
   loadPokedex: () => ipcRenderer.invoke('hub:load-pokedex'),
   openGameDevTools: () => ipcRenderer.invoke('hub:open-devtools'),
   notifyDeal: (payload) => ipcRenderer.send('hub:notify-deal', payload),

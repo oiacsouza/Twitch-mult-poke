@@ -391,14 +391,19 @@
               <span class="card-title">🏷️ Auto-Venda Outland (C2 &amp; C3)</span>
               <span class="badge" id="autosell-acc-badge">C1</span>
             </div>
+            <div class="row" style="margin-bottom:8px; gap:6px;">
+              <button class="sm" id="btn-autosell-sel-c2">C2 Outland</button>
+              <button class="sm" id="btn-autosell-sel-c3">C3 Outland</button>
+              <span class="badge" id="autosell-host-badge">🖥️ Local</span>
+            </div>
             <div id="autosell-account-guard" class="verdict-box" style="display:none; margin-bottom:8px; border-color:#ff5c6c; background:#3a141c;">
-              <div><b>🛡️ BLOQUEADO NESTA CONTA (<span id="autosell-guard-acc">C1</span>)</b></div>
+              <div><b>🛡️ CONTA <span id="autosell-guard-acc">C1</span> PROTEGIDA</b></div>
               <div class="muted" style="margin-top:3px; color:#ffd0d6;">
-                Trava de segurança ativa: Auto-Venda funciona <b>SOMENTE nas contas C2 e C3</b> (nunca na C1 Principal nem C4), <b>somente Outland</b> e <b>ZERO Shiny</b>.
+                Auto-Venda nunca mexe em C1 Principal nem C4 (nem em Shiny). Escolha <b>C2</b> ou <b>C3</b> acima para gerenciar sem desligar seu PvP.
               </div>
               <div class="row" style="margin-top:6px;">
-                <button class="sm primary" id="btn-autosell-go-c2">Ir para C2 Outland</button>
-                <button class="sm primary" id="btn-autosell-go-c3">Ir para C3 Outland</button>
+                <button class="sm primary" id="btn-autosell-go-c2">Gerenciar C2</button>
+                <button class="sm primary" id="btn-autosell-go-c3">Gerenciar C3</button>
               </div>
             </div>
             <div class="row">
@@ -428,8 +433,8 @@
                 <input type="number" id="as-listing-days" min="1" max="30" value="10" />
               </label>
               <label class="field">
-                <span>Máx. slots usados</span>
-                <input type="number" id="as-max-slots" min="1" max="50" value="5" />
+                <span>Máx. slots (0 = todos do servidor)</span>
+                <input type="number" id="as-max-slots" min="0" max="50" value="0" />
               </label>
               <label class="field">
                 <span>Nível máx. (0 = qualquer)</span>
@@ -446,9 +451,10 @@
               <label class="chk"><input type="checkbox" id="as-exclude-equipped" checked /> Ignorar equipados</label>
             </div>
             <div class="status-line" id="autosell-summary">Aguardando sincronização do depósito...</div>
+            <div class="muted" id="autosell-excluded-info" style="margin-top:3px; line-height:1.35;"></div>
             <div class="muted" style="margin-top:4px; line-height:1.35;">
-              🛡️ Travas fixas: bloqueado em C1 Principal e C4; nunca mexe em Shiny, não-Outland, Ativo, equipe (`slot`), PvP, Casas ou Starter.<br />
-              💡 Com Dias ≥ 10, a redução diária usa edição de preço sem pagar taxa diária de novo.
+              🛡️ Travas fixas: bloqueado em C1 e C4; nunca mexe em Shiny, não-Outland, Ativo, equipe, PvP, Casas ou Starter.<br />
+              🐧 Roda 24h também no <b>Mini-PC</b> e sincroniza dias/horários automaticamente pela LAN (e recupera dias offline ao reabrir).
             </div>
           </div>
 

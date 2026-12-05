@@ -161,6 +161,7 @@ test('cria novos anuncios em C2 e C3 respeitando limite de slots e ouro disponiv
     nome: 'Enraged Typhlosion',
     sig: autosell.assinaturaPokemon(inv.pokemons[0]),
     price: 50_000_000,
+    anchorAdjustedAt: now,
     dias: 10,
     upfrontFee: 1_000_000,
   });
@@ -235,6 +236,8 @@ test('reduz 5M apos 24h via market.editar quando editavelEm liberado e trava no 
       nome: 'Enraged Typhlosion',
       oldPrice: 50_000_000,
       newPrice: 45_000_000,
+      steps: 1,
+      nextAdjustedAt: t0 + DAY_MS,
     },
   ]);
 
@@ -316,4 +319,141 @@ test('calcularNotaMercado reproduz nota do PokeIdle sem campo nota e evita armad
   // Se nao houver nota nem IVs, nao deve rejeitar por Number(null) === 0
   const semDados = { id: 'pk-raw', speciesId: 2022, level: 100, potencia: 1, quality: 1.5, shiny: false, nota: null };
   assert.equal(autosell.avaliarElegibilidadeVenda(semDados, {}, {}, pokedex).eligible, true);
+});
+
+test('maxSlots=0 usa todos os slots do servidor e migrarRegraLegada converte v1 maxSlots=5', () => {
+  const migrada = autosell.migrarRegraLegada({ enabled: true, maxSlots: 5, startPrice: 50_000_000 });
+  assert.equal(migrada.ruleVersion, autosell.CURRENT_RULE_VERSION);
+  assert.equal(migrada.maxSlots, 0);
+
+  const explicit = autosell.migrarRegraLegada({ ruleVersion: 2, maxSlots: 5 });
+  assert.equal(explicit.maxSlots, 5);
+
+  const inv = {
+    gold: 50_000_000,
+    mercado: { taxaDiaria: 100_000, maxAnunciosPokemon: 8 },
+    pokemons: Array.from({ length: 10 }, (_, i) => makeOutlandPk({ id: `pk-${i}`, nota: 3.6 + i * 0.01 })),
+  };
+  const plan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c2',
+    inventory: inv,
+    myListings: [],
+    tracker: { ads: {}, pks: {}, pending: [] },
+    rule: { enabled: true, maxSlots: 0 },
+    pokedexMap: pokedex,
+  });
+  assert.equal(plan.summary.effectiveCap, 8);
+  assert.equal(plan.actions.length, 8);
+});
+
+test('recupera múltiplos dias offline preservando âncora de horário e adota anúncios Outland existentes', () => {
+  const t0 = 1_700_000_000_000;
+  const pkAdopted = makeOutlandPk({ id: 'pk-manual', nota: 3.62 });
+  const pkDropped = makeOutlandPk({ id: 'pk-offline', nota: 3.70 });
+
+  // 1) Anuncio existente Outland Gold sem histórico prévio é adotado automaticamente com t0 + 1h
+  const adoptPlan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c2',
+    inventory: { gold: 10_000_000, pokemons: [] },
+    myListings: [
+      { id: 'ad-man', tipo: 'pokemon', moeda: 'gold', preco: 50_000_000, ficha: pkAdopted },
+      { id: 'ad-gem-out', tipo: 'pokemon', moeda: 'gemas', preco: 200, ficha: makeOutlandPk({ id: 'pk-gem' }) },
+      { id: 'ad-shiny-2', tipo: 'pokemon', moeda: 'gold', preco: 50_000_000, ficha: makeOutlandPk({ id: 'pk-sh', shiny: true }) },
+      {
+        id: 'ad-2d',
+        tipo: 'pokemon',
+        moeda: 'gold',
+        preco: 50_000_000,
+        editavelEm: t0 + 1800_000,
+        ficha: pkDropped,
+      },
+    ],
+    tracker: {
+      ads: {
+        'ad-2d': { adId: 'ad-2d', pokemonId: 'pk-offline', createdAt: t0, lastAdjustedAt: t0, price: 50_000_000 },
+      },
+      pks: {},
+      pending: [],
+    },
+    rule: {
+      enabled: true,
+      startPrice: 50_000_000,
+      dropStep: 5_000_000,
+      floorPrice: 5_000_000,
+      dropIntervalHours: 24,
+    },
+    nowMs: t0 + 50 * HOUR_MS, // 50h offline => 2 passos de 24h!
+    serverNowMs: t0 + 50 * HOUR_MS,
+    pokedexMap: pokedex,
+  });
+
+  assert.ok(adoptPlan.reconciledTracker.ads['ad-man'], 'Outland Gold existente deve ser adotado');
+  assert.equal(adoptPlan.reconciledTracker.ads['ad-gem-out'], undefined, 'Anuncio em gemas nao deve ser adotado');
+  assert.equal(adoptPlan.reconciledTracker.ads['ad-shiny-2'], undefined, 'Anuncio Shiny nao deve ser adotado');
+
+  assert.equal(adoptPlan.actions.length, 1);
+  assert.deepEqual(adoptPlan.actions[0], {
+    kind: 'edit',
+    adId: 'ad-2d',
+    pokemonId: 'pk-offline',
+    nome: 'Enraged Typhlosion',
+    oldPrice: 50_000_000,
+    newPrice: 40_000_000,
+    steps: 2,
+    nextAdjustedAt: t0 + 48 * HOUR_MS,
+  });
+
+  // Sem market.meus sincronizado não deve disparar create cego
+  const pendingListingsPlan = autosell.planejarAcoesAutoVenda({
+    accountId: 'c3',
+    inventory: { gold: 50_000_000, pokemons: [makeOutlandPk({ id: 'pk-wait' })] },
+    myListings: [],
+    myListingsSynced: false,
+    tracker: { ads: {}, pks: {}, pending: [] },
+    rule: { enabled: true, maxSlots: 0 },
+    pokedexMap: pokedex,
+  });
+  assert.equal(pendingListingsPlan.actions.length, 0);
+  assert.equal(pendingListingsPlan.summary.blockedReason, 'listings_pending');
+});
+
+test('mesclarContaAutoVenda combina PC Principal e Mini-PC e mantem C1/C4 bloqueadas', () => {
+  const now = 1_796_500_000_000;
+  const c1Merged = autosell.mesclarContaAutoVenda(
+    'c1',
+    { rule: { enabled: true } },
+    { rule: { enabled: true, ruleUpdatedAt: now } },
+    now
+  );
+  assert.equal(c1Merged.rule.enabled, false);
+
+  const merged = autosell.mesclarContaAutoVenda(
+    'c2',
+    {
+      rule: { enabled: false, ruleUpdatedAt: now - 1000, maxSlots: 0 },
+      tracker: {
+        ads: { 'a1': { adId: 'a1', createdAt: now - 50000, lastAdjustedAt: now - 50000, price: 50_000_000 } },
+        pks: {},
+        pending: [],
+      },
+    },
+    {
+      rule: { enabled: true, ruleUpdatedAt: now, startPrice: 45_000_000 },
+      tracker: {
+        ads: {
+          'a1': { adId: 'a1', createdAt: now - 40000, lastAdjustedAt: now - 1000, price: 45_000_000 },
+          'a2': { adId: 'a2', createdAt: now - 2000, lastAdjustedAt: now - 2000, price: 50_000_000 },
+        },
+        pks: { 'p2': { pokemonId: 'p2', lastPrice: 50_000_000, lastAdjustedAt: now - 2000, lastActionAt: now - 2000 } },
+        pending: [],
+      },
+    },
+    now
+  );
+  assert.equal(merged.rule.enabled, true);
+  assert.equal(merged.rule.startPrice, 45_000_000);
+  assert.equal(merged.tracker.ads['a1'].createdAt, now - 50000);
+  assert.equal(merged.tracker.ads['a1'].price, 45_000_000);
+  assert.ok(merged.tracker.ads['a2']);
+  assert.ok(merged.tracker.pks['p2']);
 });

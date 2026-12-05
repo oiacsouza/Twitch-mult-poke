@@ -392,6 +392,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     lastEmitAt: 0,
     lastAutoSellWsAt: 0,
     lastMeusSyncAt: 0,
+    meusSynced: false,
   };
 
   function extrairIdsLista(val) {
@@ -423,9 +424,12 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         slot: pk.slot ?? null,
         heldItemId: pk.heldItemId ?? null,
         skinVestida: !!pk.skinVestida,
+        xpShareHeld: !!pk.xpShareHeld,
+        outland: typeof pk.outland === 'boolean' ? pk.outland : undefined,
         nickname: pk.nickname || pk.apelido || null,
         refino: pk.refino || null,
         iv: pk.iv ?? pk.ivTotal ?? null,
+        ivSum: pk.ivSum ?? pk.ivsTotal ?? null,
         ivs: pk.ivs || null,
       });
     }
@@ -436,6 +440,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       postoIds: [...invState.postoIds],
       mercado: invState.mercado || {},
       serverOffsetMs: invState.serverOffsetMs || 0,
+      meusSynced: !!invState.meusSynced,
       pokemons,
     });
   }
@@ -514,7 +519,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
 
   function ehOutlandSpeciesId(sid) {
     const n = Number(sid);
-    return Number.isFinite(n) && n >= 2001 && n < 3000;
+    return Number.isFinite(n) && ((n >= 2001 && n < 3000) || (n >= 10501 && n < 10548));
   }
 
   function pokemonPermitidoParaEnvio(pkId) {
@@ -531,6 +536,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       invState.pvpIds.has(String(pk.id)) ||
       invState.postoIds.has(String(pk.id)) ||
       pk.skinVestida ||
+      pk.xpShareHeld ||
       Number(pk.heldItemId) > 0
     ) {
       return { ok: false, chave: 'protected', msg: 'Bloqueio estrito: Pokémon ativo/equipe/PvP/equipado protegido.' };
@@ -643,6 +649,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         });
       } else if (m.t === 'market') {
         if (m.aba === 'meus') {
+          invState.meusSynced = true;
           lastMeusMap.clear();
           const linhas = Array.isArray(m.linhas) ? m.linhas : [];
           for (const ad of linhas) {
@@ -674,7 +681,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         const uteis = filtrarEventosBatalha(m.ev);
         if (uteis.length) postToPreload('battle-events', uteis);
       } else if (m.t === 'erro') {
-        postToPreload('market-erro', { chave: m.chave || null, msg: m.msg || null });
+        postToPreload('market-erro', { chave: m.chave || null, msg: m.msg || null, params: m.params || null });
       }
     } catch {}
   }
@@ -684,6 +691,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       const ws = Reflect.construct(target, args, newTarget);
       if (String(args[0] || '').includes('pokeidle.io')) {
         activeSocket = ws;
+        invState.meusSynced = false;
         postToPreload('ws-status', { readyState: ws.readyState });
         ws.addEventListener('open', () => postToPreload('ws-status', { readyState: 1 }));
         ws.addEventListener('close', () => postToPreload('ws-status', { readyState: 3 }));

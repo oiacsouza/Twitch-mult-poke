@@ -33,6 +33,8 @@ async function run() {
       runCommand: (b) => ({ cmdOk: b.action }),
       captureSnapshot: (id) => ({ ok: true, accountId: id, dataUrl: 'data:image/jpeg;base64,AA==' }),
       sendInput: (b) => ({ ok: true, x: b.x, y: b.y }),
+      getAutoSell: (accId) => ({ updatedAt: 123, accounts: { [accId || 'c2']: { rule: { enabled: true } } } }),
+      handleAutoSell: (b) => ({ actionOk: b.action, accounts: b.accounts || {} }),
     },
   });
 
@@ -61,7 +63,15 @@ async function run() {
     assert.strictEqual(snap.ok, true);
     assert.strictEqual(snap.accountId, 'c3');
 
-    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, connect/disconnect/snapshot=OK)`);
+    const asGet = await lan.callLanApi(endpoint, secret, '/api/autosell?accountId=c2', 'GET');
+    assert.strictEqual(asGet.ok, true);
+    assert.strictEqual(asGet.accounts.c2.rule.enabled, true);
+
+    const asPost = await lan.callLanApi(endpoint, secret, '/api/autosell', 'POST', { action: 'merge-state', accounts: { c2: {} } });
+    assert.strictEqual(asPost.ok, true);
+    assert.strictEqual(asPost.actionOk, 'merge-state');
+
+    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, connect/disconnect/snapshot/autosell=OK)`);
   } finally {
     srv.close();
   }

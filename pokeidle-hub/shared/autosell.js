@@ -1,6 +1,6 @@
 /**
  * Auto-Venda PokeIdle Hub — planejador puro de venda automática em Gold.
- * UMD compatível com Node (testes) e browser (renderer UI).
+ * UMD compatível com Node (main process / testes) e browser (renderer UI).
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -13,19 +13,23 @@
 
   const ALLOWED_AUTOSELL_ACCOUNTS = Object.freeze(['c2', 'c3']);
   const ALLOWED_ACCOUNT_SET = new Set(ALLOWED_AUTOSELL_ACCOUNTS);
+  const PENDING_TTL_MS = 45_000;
+  const CURRENT_RULE_VERSION = 2;
 
   function ehContaPermitidaAutoVenda(accountId) {
     return ALLOWED_ACCOUNT_SET.has(String(accountId || '').trim().toLowerCase());
   }
 
   const DEFAULT_AUTOSELL_RULE = {
+    ruleVersion: CURRENT_RULE_VERSION,
+    ruleUpdatedAt: 0,
     enabled: false,
     startPrice: 50_000_000,
     dropStep: 5_000_000,
     floorPrice: 5_000_000,
     dropIntervalHours: 24,
     listingDays: 10,
-    maxSlots: 5,
+    maxSlots: 0, // 0 = usar todos os slots disponíveis do servidor
     onlyOutland: true,
     excludeP5: true,
     excludeLegendary: true,
@@ -47,6 +51,12 @@
   function clampNum(val, min, max) {
     const n = Number(val);
     if (!Number.isFinite(n)) return min;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function clampInt(val, min, max, fallback) {
+    const n = Math.floor(Number(val));
+    if (!Number.isFinite(n)) return fallback;
     return Math.min(max, Math.max(min, n));
   }
 
@@ -142,12 +152,6 @@
     return Math.round(((10 * (s - minScore)) / (maxScore - minScore)) * 1000) / 1000;
   }
 
-  function clampInt(val, min, max, fallback) {
-    const n = Math.floor(Number(val));
-    if (!Number.isFinite(n)) return fallback;
-    return Math.min(max, Math.max(min, n));
-  }
-
   function resolverPotenciaNum(pot) {
     if (typeof pot === 'number' && Number.isFinite(pot)) {
       return clampInt(pot, 1, 5, 1);
@@ -195,13 +199,19 @@
     return pokedexMap[keyNum] || pokedexMap[String(speciesId)] || null;
   }
 
+  function ehOutlandSpeciesId(sid) {
+    const n = Number(sid);
+    if (!Number.isFinite(n)) return false;
+    return (n >= 2001 && n < 3000) || (n >= 10501 && n < 10548);
+  }
+
   function ehOutlandPokemon(pk, pokedexMap) {
     if (!pk) return false;
     if (pk.outland === true) return true;
     const sid = Number(pk.speciesId);
     const sp = resolverEspeciePokedex(sid, pokedexMap);
     if (sp && typeof sp.outland === 'boolean') return sp.outland;
-    return Number.isFinite(sid) && sid >= 2001 && sid < 3000;
+    return ehOutlandSpeciesId(sid);
   }
 
   function ehLendarioOuMitico(pk, pokedexMap) {
@@ -236,6 +246,8 @@
     const diasMin = clampInt(mercadoMeta?.diasMin, 1, 30, 1);
     const diasMax = clampInt(mercadoMeta?.diasMax, diasMin, 30, 30);
 
+    r.ruleVersion = Math.max(CURRENT_RULE_VERSION, Math.floor(Number(r.ruleVersion) || CURRENT_RULE_VERSION));
+    r.ruleUpdatedAt = Math.max(0, Math.floor(Number(r.ruleUpdatedAt) || 0));
     r.enabled = !!r.enabled;
     r.startPrice = Math.max(PRECO_MIN_GOLD, Math.floor(Number(r.startPrice) || DEFAULT_AUTOSELL_RULE.startPrice));
     r.dropStep = Math.max(0, Math.floor(Number(r.dropStep) ?? DEFAULT_AUTOSELL_RULE.dropStep));
@@ -243,7 +255,7 @@
     if (r.floorPrice > r.startPrice) r.floorPrice = r.startPrice;
     r.dropIntervalHours = Math.max(1, Number(r.dropIntervalHours) || DEFAULT_AUTOSELL_RULE.dropIntervalHours);
     r.listingDays = clampInt(r.listingDays, diasMin, diasMax, 10);
-    r.maxSlots = clampInt(r.maxSlots, 1, 50, DEFAULT_AUTOSELL_RULE.maxSlots);
+    r.maxSlots = clampInt(r.maxSlots, 0, 50, DEFAULT_AUTOSELL_RULE.maxSlots);
     // Trava estrita: somente Outland pode ser vendido pela automação
     r.onlyOutland = true;
     r.excludeP5 = r.excludeP5 !== false;
@@ -253,6 +265,22 @@
     r.maxLevel = Math.max(0, Math.floor(Number(r.maxLevel) || 0));
     r.skipIds = Array.isArray(r.skipIds) ? r.skipIds.map(String) : [];
     return r;
+  }
+
+  /**
+   * Migra regras v1 que vinham travadas no antigo padrão maxSlots=5 para maxSlots=0 ("todos do servidor").
+   */
+  function migrarRegraLegada(rawRule) {
+    if (!rawRule || typeof rawRule !== 'object') {
+      return normalizarRegra(DEFAULT_AUTOSELL_RULE);
+    }
+    const ver = Number(rawRule.ruleVersion) || 1;
+    const copy = { ...rawRule };
+    if (ver < CURRENT_RULE_VERSION && Number(copy.maxSlots) === 5) {
+      copy.maxSlots = 0;
+    }
+    copy.ruleVersion = CURRENT_RULE_VERSION;
+    return normalizarRegra(copy);
   }
 
   /**
@@ -335,6 +363,7 @@
     const pokemons = Array.isArray(inventory?.pokemons) ? inventory.pokemons : [];
     const eligible = [];
     const excluded = [];
+    const excludedCounts = {};
 
     for (const pk of pokemons) {
       const check = avaliarElegibilidadeVenda(pk, inventory, rule, pokedexMap);
@@ -352,10 +381,13 @@
         eligible.push(enriched);
       } else {
         excluded.push(enriched);
+        if (check.reason) {
+          excludedCounts[check.reason] = (excludedCounts[check.reason] || 0) + 1;
+        }
       }
     }
 
-    // Ordena Outland primeiro, menor nível e menor nota primeiro
+    // Ordena menor nível e menor nota primeiro
     eligible.sort((a, b) => {
       if (a.isOutland !== b.isOutland) return a.isOutland ? -1 : 1;
       const lvlDiff = (Number(a.pk.level) || 0) - (Number(b.pk.level) || 0);
@@ -365,14 +397,19 @@
       return String(a.pk.id).localeCompare(String(b.pk.id));
     });
 
-    return { eligible, excluded };
+    return { eligible, excluded, excludedCounts };
   }
 
-  function calcularProximoPreco(precoAtual, rule) {
+  function calcularPrecoAposPassos(precoAtual, steps, rule) {
     const r = normalizarRegra(rule);
     const current = Math.floor(Number(precoAtual) || r.startPrice);
     if (current <= r.floorPrice) return r.floorPrice;
-    return Math.max(PRECO_MIN_GOLD, r.floorPrice, current - r.dropStep);
+    const count = Math.max(1, Math.floor(Number(steps) || 1));
+    return Math.max(PRECO_MIN_GOLD, r.floorPrice, current - r.dropStep * count);
+  }
+
+  function calcularProximoPreco(precoAtual, rule) {
+    return calcularPrecoAposPassos(precoAtual, 1, rule);
   }
 
   function formatarGoldCurto(val) {
@@ -399,9 +436,10 @@
 
   /**
    * Correlaciona anúncios ativos de `market.meus` com o histórico persistido em `tracker`
-   * (por `adId`, `pokemonId`, `pendingCreates` ou assinatura da ficha).
+   * (por `adId`, `pokemonId`, `pending` ou adoção automática de Outlands não-Shiny em Gold).
    */
-  function reconciliarTrackerComAnuncios(myListings, tracker, nowMs, pokedexMap) {
+  function reconciliarTrackerComAnuncios(myListings, tracker, nowMs, pokedexMap, opts = {}) {
+    const autoAdopt = opts.autoAdopt !== false;
     const prevAds = tracker?.ads || {};
     const prevPks = tracker?.pks || {};
     const pending = Array.isArray(tracker?.pending) ? [...tracker.pending] : [];
@@ -428,8 +466,8 @@
           adId,
           pokemonId: String(rawPkId),
           sig,
-          nome: prevPks[String(rawPkId)].nome || ficha.nome || 'Pokémon',
-          createdAt: prevPks[String(rawPkId)].lastActionAt || nowMs,
+          nome: prevPks[String(rawPkId)].nome || resolverNomePokemon(ficha, pokedexMap),
+          createdAt: prevPks[String(rawPkId)].createdAt || prevPks[String(rawPkId)].lastActionAt || nowMs,
           lastAdjustedAt: prevPks[String(rawPkId)].lastAdjustedAt || prevPks[String(rawPkId)].lastActionAt || nowMs,
           price: Number(ad.preco) || prevPks[String(rawPkId)].lastPrice || 0,
         };
@@ -445,18 +483,35 @@
             adId,
             pokemonId: String(p.pokemonId),
             sig: sig || p.sig,
-            nome: p.nome || ficha.nome || 'Pokémon',
+            nome: p.nome || resolverNomePokemon(ficha, pokedexMap),
             createdAt: p.createdAt || nowMs,
-            lastAdjustedAt: p.createdAt || nowMs,
+            lastAdjustedAt: p.lastAdjustedAt || p.createdAt || nowMs,
             price: Number(ad.preco) || p.price || 0,
           };
         }
+      }
+
+      // Adota automaticamente anúncios Outland não-Shiny em Gold criados manualmente ou em outro PC
+      if (!matched && autoAdopt && (!ad.moeda || ad.moeda === 'gold')) {
+        const srvCreated = Number(ad.criadoEm);
+        const startTs = Number.isFinite(srvCreated) && srvCreated > 1e12 ? srvCreated : nowMs;
+        matched = {
+          adId,
+          pokemonId: rawPkId ? String(rawPkId) : null,
+          sig,
+          nome: resolverNomePokemon(ficha, pokedexMap),
+          createdAt: startTs,
+          lastAdjustedAt: startTs,
+          price: Number(ad.preco) || 0,
+          adopted: true,
+        };
       }
 
       if (matched) {
         matched.adId = adId;
         matched.price = Number(ad.preco) || matched.price;
         matched.sig = matched.sig || sig;
+        if (!matched.nome) matched.nome = resolverNomePokemon(ficha, pokedexMap);
         if (rawPkId && !matched.pokemonId) matched.pokemonId = String(rawPkId);
         nextAds[adId] = matched;
 
@@ -467,6 +522,7 @@
             pokemonId: pkKey,
             sig: matched.sig,
             nome: matched.nome,
+            createdAt: nextPks[pkKey]?.createdAt || matched.createdAt || nowMs,
             lastPrice: matched.price,
             lastAdjustedAt: matched.lastAdjustedAt,
             lastActionAt: nowMs,
@@ -475,8 +531,8 @@
       }
     }
 
-    // Expira pendências antigas (> 3 minutos sem confirmação em market.meus)
-    const remainingPending = pending.filter((p) => nowMs - (p.createdAt || 0) < 180_000);
+    // Expira pendências antigas (> 45 segundos sem confirmação em market.meus)
+    const remainingPending = pending.filter((p) => nowMs - (p.createdAt || 0) < PENDING_TTL_MS);
 
     return {
       ads: nextAds,
@@ -499,6 +555,7 @@
     nowMs = Date.now(),
     serverNowMs,
     pokedexMap,
+    myListingsSynced = true,
   }) {
     const r = normalizarRegra(rule, inventory?.mercado);
     if (!ehContaPermitidaAutoVenda(accountId)) {
@@ -523,14 +580,18 @@
           taxaDiaria: TAXA_DIARIA_PADRAO,
           eligibleCount: 0,
           trackedCount: 0,
+          excludedCounts: {},
           blockedReason: 'account_blocked',
         },
       };
     }
+
     const srvNow = Number.isFinite(serverNowMs) ? serverNowMs : nowMs;
     const dropIntervalMs = r.dropIntervalHours * 3600 * 1000;
-    const reconciled = reconciliarTrackerComAnuncios(myListings, tracker, nowMs, pokedexMap);
-    const { eligible, excluded } = filtrarElegiveisVenda(inventory, r, pokedexMap);
+    const reconciled = reconciliarTrackerComAnuncios(myListings, tracker, nowMs, pokedexMap, {
+      autoAdopt: r.enabled,
+    });
+    const { eligible, excluded, excludedCounts } = filtrarElegiveisVenda(inventory, r, pokedexMap);
     const actions = [];
     const trackedViews = [];
 
@@ -543,18 +604,23 @@
       const currentPrice = Math.floor(Number(ad.preco) || 0);
       const baseRef = tracked.lastAdjustedAt || tracked.createdAt || nowMs;
       const elapsedMs = Math.max(0, nowMs - baseRef);
+      const stepsDue = dropIntervalMs > 0 ? Math.floor(elapsedMs / dropIntervalMs) : 0;
       const editCooldownOk = !ad.editavelEm || srvNow >= Number(ad.editavelEm);
-      const nextPrice = calcularProximoPreco(currentPrice, r);
-      const canDrop = nextPrice < currentPrice && elapsedMs >= dropIntervalMs && editCooldownOk;
+      const nextStepPrice = calcularProximoPreco(currentPrice, r);
+      const multiStepPrice = stepsDue >= 1
+        ? calcularPrecoAposPassos(currentPrice, stepsDue, r)
+        : nextStepPrice;
+      const canDrop = multiStepPrice < currentPrice && stepsDue >= 1 && editCooldownOk;
 
       trackedViews.push({
         adId,
         pokemonId: tracked.pokemonId || null,
         nome: tracked.nome || ad.ficha?.nome || 'Pokémon',
         price: currentPrice,
-        nextPrice,
+        nextPrice: canDrop ? multiStepPrice : nextStepPrice,
+        stepsDue,
         atFloor: currentPrice <= r.floorPrice,
-        nextDropInMs: nextPrice < currentPrice ? Math.max(0, dropIntervalMs - elapsedMs) : null,
+        nextDropInMs: nextStepPrice < currentPrice ? Math.max(0, dropIntervalMs - elapsedMs) : null,
         editCooldownMs: ad.editavelEm ? Math.max(0, Number(ad.editavelEm) - srvNow) : 0,
         expiraEm: ad.expiraEm || null,
       });
@@ -566,7 +632,9 @@
           pokemonId: tracked.pokemonId || null,
           nome: tracked.nome || ad.ficha?.nome || 'Pokémon',
           oldPrice: currentPrice,
-          newPrice: nextPrice,
+          newPrice: multiStepPrice,
+          steps: stepsDue,
+          nextAdjustedAt: baseRef + stepsDue * dropIntervalMs,
         });
       }
     }
@@ -574,16 +642,18 @@
     const taxaDiaria = Number(inventory?.mercado?.taxaDiaria ?? TAXA_DIARIA_PADRAO);
     const upfrontFee = taxaDiaria * r.listingDays;
     const maxServerSlots = Number(inventory?.mercado?.maxAnunciosPokemon);
+    const localCap = r.maxSlots > 0 ? r.maxSlots : Infinity;
+    const fallbackCap = r.maxSlots > 0 ? r.maxSlots : 20;
     const effectiveCap =
       Number.isFinite(maxServerSlots) && maxServerSlots > 0
-        ? Math.min(r.maxSlots, maxServerSlots)
-        : r.maxSlots;
+        ? Math.min(localCap, maxServerSlots)
+        : fallbackCap;
     const usedSlots = reconciled.allPokemonListings.length;
     let freeSlots = Math.max(0, effectiveCap - usedSlots);
     let remainingGold = Number(inventory?.gold ?? 0);
-    let blockedReason = null;
+    let blockedReason = !myListingsSynced ? 'listings_pending' : null;
 
-    if (r.enabled && freeSlots > 0) {
+    if (r.enabled && myListingsSynced && freeSlots > 0) {
       const pendingPkIds = new Set(reconciled.pending.map((p) => String(p.pokemonId)));
       for (const item of eligible) {
         if (freeSlots <= 0) break;
@@ -597,12 +667,17 @@
 
         const prevPk = reconciled.pks[pkId];
         let listPrice = r.startPrice;
+        let anchorAdjustedAt = nowMs;
         if (prevPk && Number.isFinite(prevPk.lastPrice) && prevPk.lastPrice > 0) {
           const prevRef = prevPk.lastAdjustedAt || prevPk.lastActionAt || 0;
-          if (prevRef > 0 && nowMs - prevRef >= dropIntervalMs) {
-            listPrice = calcularProximoPreco(prevPk.lastPrice, r);
+          const prevElapsed = prevRef > 0 ? Math.max(0, nowMs - prevRef) : 0;
+          const prevSteps = prevRef > 0 && dropIntervalMs > 0 ? Math.floor(prevElapsed / dropIntervalMs) : 0;
+          if (prevSteps >= 1) {
+            listPrice = calcularPrecoAposPassos(prevPk.lastPrice, prevSteps, r);
+            anchorAdjustedAt = prevRef + prevSteps * dropIntervalMs;
           } else {
             listPrice = Math.max(r.floorPrice, Math.floor(prevPk.lastPrice));
+            if (prevRef > 0) anchorAdjustedAt = prevRef;
           }
         }
 
@@ -612,6 +687,7 @@
           nome: item.nome,
           sig: item.sig,
           price: listPrice,
+          anchorAdjustedAt,
           dias: r.listingDays,
           upfrontFee,
         });
@@ -633,24 +709,120 @@
       },
       summary: {
         usedSlots,
+        maxServerSlots: Number.isFinite(maxServerSlots) && maxServerSlots > 0 ? maxServerSlots : null,
         effectiveCap,
         freeSlots: Math.max(0, effectiveCap - usedSlots),
         upfrontFee,
         taxaDiaria,
         eligibleCount: eligible.length,
         trackedCount: trackedViews.length,
+        excludedCounts,
+        myListingsSynced: !!myListingsSynced,
         blockedReason,
       },
     };
   }
 
+  /**
+   * Mescla estado persistido entre PC Principal e Mini-PC mantendo o mais recente sem jamais liberar C1/C4.
+   */
+  function mesclarContaAutoVenda(accId, localEntry, remoteEntry, nowMs = Date.now()) {
+    if (!ehContaPermitidaAutoVenda(accId)) {
+      return {
+        rule: normalizarRegra({ enabled: false }),
+        tracker: { ads: {}, pks: {}, pending: [] },
+        log: [],
+      };
+    }
+
+    const loc = localEntry && typeof localEntry === 'object' ? localEntry : {};
+    const rem = remoteEntry && typeof remoteEntry === 'object' ? remoteEntry : {};
+
+    const locRule = migrarRegraLegada(loc.rule);
+    const remRule = migrarRegraLegada(rem.rule);
+    let chosenRule = locRule;
+    if (remRule.ruleUpdatedAt > locRule.ruleUpdatedAt) {
+      chosenRule = remRule;
+    } else if (remRule.ruleUpdatedAt === locRule.ruleUpdatedAt && !locRule.enabled && remRule.enabled) {
+      chosenRule = remRule;
+    }
+
+    const mergedAds = {};
+    const allAdKeys = new Set([
+      ...Object.keys(loc.tracker?.ads || {}),
+      ...Object.keys(rem.tracker?.ads || {}),
+    ]);
+    for (const k of allAdKeys) {
+      const a = loc.tracker?.ads?.[k];
+      const b = rem.tracker?.ads?.[k];
+      if (!a && !b) continue;
+      if (a && !b) { mergedAds[k] = { ...a }; continue; }
+      if (!a && b) { mergedAds[k] = { ...b }; continue; }
+      const aAdj = Number(a.lastAdjustedAt || a.createdAt || 0);
+      const bAdj = Number(b.lastAdjustedAt || b.createdAt || 0);
+      const base = bAdj > aAdj ? { ...b } : { ...a };
+      const cA = Number(a.createdAt) || Infinity;
+      const cB = Number(b.createdAt) || Infinity;
+      const minCreated = Math.min(cA, cB);
+      if (Number.isFinite(minCreated)) base.createdAt = minCreated;
+      mergedAds[k] = base;
+    }
+
+    const mergedPks = {};
+    const allPkKeys = new Set([
+      ...Object.keys(loc.tracker?.pks || {}),
+      ...Object.keys(rem.tracker?.pks || {}),
+    ]);
+    for (const k of allPkKeys) {
+      const a = loc.tracker?.pks?.[k];
+      const b = rem.tracker?.pks?.[k];
+      if (!a && !b) continue;
+      if (a && !b) { mergedPks[k] = { ...a }; continue; }
+      if (!a && b) { mergedPks[k] = { ...b }; continue; }
+      const aTs = Math.max(Number(a.lastAdjustedAt || 0), Number(a.lastActionAt || 0));
+      const bTs = Math.max(Number(b.lastAdjustedAt || 0), Number(b.lastActionAt || 0));
+      const base = bTs > aTs ? { ...b } : { ...a };
+      const cA = Number(a.createdAt) || Infinity;
+      const cB = Number(b.createdAt) || Infinity;
+      const minCreated = Math.min(cA, cB);
+      if (Number.isFinite(minCreated)) base.createdAt = minCreated;
+      mergedPks[k] = base;
+    }
+
+    const pendingMap = new Map();
+    for (const p of [...(loc.tracker?.pending || []), ...(rem.tracker?.pending || [])]) {
+      if (!p || !p.pokemonId || nowMs - (p.createdAt || 0) >= PENDING_TTL_MS) continue;
+      const key = String(p.pokemonId);
+      const cur = pendingMap.get(key);
+      if (!cur || (p.createdAt || 0) > (cur.createdAt || 0)) {
+        pendingMap.set(key, { ...p });
+      }
+    }
+
+    const locLog = Array.isArray(loc.log) ? loc.log : [];
+    const remLog = Array.isArray(rem.log) ? rem.log : [];
+    const log = (remRule.ruleUpdatedAt > locRule.ruleUpdatedAt && remLog.length ? remLog : (locLog.length ? locLog : remLog)).slice(0, 35);
+
+    return {
+      rule: chosenRule,
+      tracker: {
+        ads: mergedAds,
+        pks: mergedPks,
+        pending: [...pendingMap.values()],
+      },
+      log,
+    };
+  }
+
   return {
     ALLOWED_AUTOSELL_ACCOUNTS,
+    CURRENT_RULE_VERSION,
     DEFAULT_AUTOSELL_RULE,
     PRECO_MIN_GOLD,
     TAXA_DIARIA_PADRAO,
     TAXA_VENDA_GOLD,
     ehContaPermitidaAutoVenda,
+    ehOutlandSpeciesId,
     resolverPotenciaNum,
     somaIvsPokemon,
     resolverEspeciePokedex,
@@ -660,12 +832,15 @@
     assinaturaPokemon,
     calcularNotaMercado,
     normalizarRegra,
+    migrarRegraLegada,
     avaliarElegibilidadeVenda,
     filtrarElegiveisVenda,
+    calcularPrecoAposPassos,
     calcularProximoPreco,
     formatarGoldCurto,
     parsearValorGold,
     reconciliarTrackerComAnuncios,
     planejarAcoesAutoVenda,
+    mesclarContaAutoVenda,
   };
 });

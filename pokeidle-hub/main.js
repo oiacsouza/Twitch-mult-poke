@@ -91,6 +91,549 @@ let lanServerHandle = null;
 let lanServerInfo = { ok: false, port: lanPort, ips: lanBridge.getLanIps(), token: '' };
 let lastGameBounds = { x: 0, y: 78, width: 1000, height: 800 };
 
+let cachedPokedexMap = null;
+function getPokedexMap() {
+  if (!cachedPokedexMap) {
+    try {
+      cachedPokedexMap = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'pokedex.json'), 'utf8'));
+    } catch {
+      cachedPokedexMap = {};
+    }
+  }
+  return cachedPokedexMap;
+}
+
+function createEmptyAutoSellEntry() {
+  return {
+    rule: autosell.normalizarRegra(autosell.DEFAULT_AUTOSELL_RULE),
+    tracker: { ads: {}, pks: {}, pending: [] },
+    log: [],
+  };
+}
+
+const autoSellByAccount = {
+  c2: createEmptyAutoSellEntry(),
+  c3: createEmptyAutoSellEntry(),
+};
+
+const autoSellRuntime = {
+  c2: { inventory: null, myListings: [], myListingsSynced: false, lastSyncAt: 0, busyUntil: 0, error: null },
+  c3: { inventory: null, myListings: [], myListingsSynced: false, lastSyncAt: 0, busyUntil: 0, error: null },
+};
+
+let autoSellTickTimer = null;
+let autoSellTickRunning = false;
+
+function getAutoSellEntry(accId) {
+  if (!autosell.ehContaPermitidaAutoVenda(accId)) return null;
+  if (!autoSellByAccount[accId]) autoSellByAccount[accId] = createEmptyAutoSellEntry();
+  const c = autoSellByAccount[accId];
+  c.rule = autosell.migrarRegraLegada(c.rule);
+  if (!c.tracker || typeof c.tracker !== 'object') c.tracker = { ads: {}, pks: {}, pending: [] };
+  if (!c.tracker.ads) c.tracker.ads = {};
+  if (!c.tracker.pks) c.tracker.pks = {};
+  if (!Array.isArray(c.tracker.pending)) c.tracker.pending = [];
+  if (!Array.isArray(c.log)) c.log = [];
+  return c;
+}
+
+function buildAutoSellSerializableMap() {
+  const out = {};
+  for (const id of autosell.ALLOWED_AUTOSELL_ACCOUNTS) {
+    const c = getAutoSellEntry(id);
+    out[id] = {
+      rule: c.rule,
+      tracker: c.tracker,
+      log: c.log,
+    };
+  }
+  return out;
+}
+
+function hydrateAutoSellFromConfig(cfg) {
+  const raw = cfg?.autoSellByAccount || {};
+  let migrated = false;
+  for (const id of autosell.ALLOWED_AUTOSELL_ACCOUNTS) {
+    const src = raw[id];
+    if (src && typeof src === 'object') {
+      const beforeVer = Number(src.rule?.ruleVersion) || 1;
+      const beforeMax = Number(src.rule?.maxSlots);
+      const nextRule = autosell.migrarRegraLegada(src.rule);
+      if (beforeVer < autosell.CURRENT_RULE_VERSION && beforeMax === 5) migrated = true;
+      autoSellByAccount[id] = {
+        rule: nextRule,
+        tracker: {
+          ads: src.tracker?.ads && typeof src.tracker.ads === 'object' ? { ...src.tracker.ads } : {},
+          pks: src.tracker?.pks && typeof src.tracker.pks === 'object' ? { ...src.tracker.pks } : {},
+          pending: Array.isArray(src.tracker?.pending) ? [...src.tracker.pending] : [],
+        },
+        log: Array.isArray(src.log) ? src.log.slice(0, 35) : [],
+      };
+    } else {
+      autoSellByAccount[id] = createEmptyAutoSellEntry();
+    }
+  }
+  if (migrated) persistAutoSellToDisk();
+}
+
+function persistAutoSellToDisk() {
+  const atual = lerConfigSalva() || {};
+  gravarConfigSalva({
+    ...atual,
+    autoSellByAccount: buildAutoSellSerializableMap(),
+  });
+}
+
+function trackerSnapshotKey(t) {
+  const ads = Object.values(t?.ads || {}).map((a) => `${a.adId}:${a.price}:${a.lastAdjustedAt}`).sort();
+  const pks = Object.values(t?.pks || {}).map((p) => `${p.pokemonId}:${p.lastPrice}:${p.lastAdjustedAt}`).sort();
+  const pending = (t?.pending || []).map((p) => `${p.pokemonId}:${p.createdAt}`);
+  return JSON.stringify({ ads, pks, pending });
+}
+
+function sendAutoSellSyncToGame(accId) {
+  if (!autosell.ehContaPermitidaAutoVenda(accId)) return false;
+  const acc = accounts.get(accId);
+  if (!acc?.connected || !acc.view || acc.view.webContents.isDestroyed()) return false;
+  const rt = autoSellRuntime[accId];
+  rt.lastSyncAt = Date.now();
+  acc.view.webContents.send('game:command', 'autosell-sync', {});
+  return true;
+}
+
+function buildAutoSellSnapshotForAccount(accId) {
+  if (!autosell.ehContaPermitidaAutoVenda(accId)) {
+    return {
+      accountId: accId,
+      allowed: false,
+      connected: false,
+      wsReady: false,
+      nick: '',
+      myListingsSynced: false,
+      rule: autosell.normalizarRegra({ enabled: false }),
+      tracker: { ads: {}, pks: {}, pending: [] },
+      log: [],
+      error: null,
+      gold: 0,
+      hasInventory: false,
+      myListings: [],
+      trackedViews: [],
+      eligible: [],
+      skipped: [],
+      summary: {
+        usedSlots: 0,
+        maxServerSlots: null,
+        effectiveCap: 0,
+        freeSlots: 0,
+        upfrontFee: 0,
+        taxaDiaria: autosell.TAXA_DIARIA_PADRAO,
+        eligibleCount: 0,
+        trackedCount: 0,
+        excludedCounts: {},
+        myListingsSynced: false,
+        blockedReason: 'account_blocked',
+      },
+    };
+  }
+  const acc = accounts.get(accId);
+  const cfg = getAutoSellEntry(accId);
+  const rt = autoSellRuntime[accId];
+  const connected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+  const wsReady = !!acc?.telemetry?.wsReady;
+  const nowMs = Date.now();
+  const serverNowMs = nowMs - (rt.inventory?.serverOffsetMs || 0);
+  const plan = autosell.planejarAcoesAutoVenda({
+    accountId: accId,
+    inventory: rt.inventory || {},
+    myListings: rt.myListings || [],
+    myListingsSynced: rt.myListingsSynced,
+    tracker: cfg.tracker,
+    rule: cfg.rule,
+    nowMs,
+    serverNowMs,
+    pokedexMap: getPokedexMap(),
+  });
+  const skipped = plan.excluded
+    .filter((e) => e.reason === 'manual_skip')
+    .slice(0, 40)
+    .map((e) => ({
+      pk: e.pk,
+      nome: e.nome,
+      isOutland: e.isOutland,
+      potencia: e.potencia,
+      ivSum: e.ivSum,
+      nota: e.nota,
+      sig: e.sig,
+      reason: e.reason,
+    }));
+  const eligible = plan.eligible.slice(0, 80).map((e) => ({
+    pk: e.pk,
+    nome: e.nome,
+    isOutland: e.isOutland,
+    potencia: e.potencia,
+    ivSum: e.ivSum,
+    nota: e.nota,
+    sig: e.sig,
+  }));
+  return {
+    accountId: accId,
+    allowed: true,
+    connected,
+    wsReady,
+    nick: acc?.telemetry?.player?.nick || '',
+    gold: Number(rt.inventory?.gold ?? acc?.telemetry?.player?.gold ?? 0),
+    hasInventory: !!rt.inventory,
+    myListingsSynced: !!rt.myListingsSynced,
+    rule: cfg.rule,
+    tracker: cfg.tracker,
+    log: cfg.log,
+    error: rt.error,
+    myListings: (rt.myListings || []).filter((a) => a && a.tipo === 'pokemon'),
+    trackedViews: plan.trackedViews,
+    eligible,
+    skipped,
+    summary: plan.summary,
+  };
+}
+
+function getAllAutoSellSnapshot(targetAccId = null) {
+  if (targetAccId && autosell.ehContaPermitidaAutoVenda(targetAccId)) {
+    return {
+      updatedAt: Date.now(),
+      accounts: { [targetAccId]: buildAutoSellSnapshotForAccount(targetAccId) },
+    };
+  }
+  return {
+    updatedAt: Date.now(),
+    accounts: {
+      c2: buildAutoSellSnapshotForAccount('c2'),
+      c3: buildAutoSellSnapshotForAccount('c3'),
+    },
+  };
+}
+
+function broadcastAutoSellState() {
+  enviarParaUI('hub:autosell-state', getAllAutoSellSnapshot());
+}
+
+function appendAutoSellLogMain(accId, text) {
+  const cfg = getAutoSellEntry(accId);
+  if (!cfg) return;
+  const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  cfg.log.unshift({ hora, text: String(text || '') });
+  if (cfg.log.length > 35) cfg.log.pop();
+}
+
+function executeAutoSellActionMain(accId, action) {
+  if (!autosell.ehContaPermitidaAutoVenda(accId)) {
+    appendAutoSellLogMain(accId, `🛡️ Ação bloqueada em ${accId.toUpperCase()} — permitido apenas em C2 e C3.`);
+    broadcastAutoSellState();
+    return false;
+  }
+  const acc = accounts.get(accId);
+  if (!acc?.connected || !acc.view || acc.view.webContents.isDestroyed()) return false;
+  const rt = autoSellRuntime[accId];
+  const cfg = getAutoSellEntry(accId);
+  const now = Date.now();
+  const pokedex = getPokedexMap();
+
+  if (action.kind === 'create') {
+    const pk = (rt.inventory?.pokemons || []).find((p) => String(p.id) === String(action.pokemonId));
+    if (!pk || pk.shiny || !autosell.ehOutlandPokemon(pk, pokedex)) {
+      appendAutoSellLogMain(accId, '🛡️ Bloqueio extra: recusado criar anúncio (Shiny ou não-Outland).');
+      broadcastAutoSellState();
+      return false;
+    }
+    rt.busyUntil = now + 4500;
+    rt.error = null;
+    cfg.tracker.pending.push({
+      pokemonId: String(action.pokemonId),
+      sig: action.sig,
+      nome: action.nome,
+      price: action.price,
+      lastAdjustedAt: action.anchorAdjustedAt || now,
+      createdAt: now,
+    });
+    persistAutoSellToDisk();
+    acc.view.webContents.send('game:command', 'autosell-create', {
+      pokemonId: action.pokemonId,
+      preco: action.price,
+      dias: action.dias,
+    });
+    appendAutoSellLogMain(
+      accId,
+      `📤 Anunciando ${action.nome} por ${autosell.formatarGoldCurto(action.price)} (${action.dias}d, taxa ${autosell.formatarGoldCurto(action.upfrontFee)})`
+    );
+    setTimeout(() => sendAutoSellSyncToGame(accId), 1500);
+    broadcastAutoSellState();
+    return true;
+  }
+
+  if (action.kind === 'edit') {
+    const ad = (rt.myListings || []).find((a) => String(a.id) === String(action.adId));
+    const ficha = ad?.ficha || {};
+    if (!ad || ad.tipo !== 'pokemon' || ad.moeda !== 'gold' || ficha.shiny || !autosell.ehOutlandPokemon(ficha, pokedex)) {
+      appendAutoSellLogMain(accId, '🛡️ Bloqueio extra: recusado editar anúncio (Shiny ou não-Outland).');
+      broadcastAutoSellState();
+      return false;
+    }
+    rt.busyUntil = now + 4500;
+    rt.error = null;
+    const adjAt = action.nextAdjustedAt || now;
+    if (cfg.tracker.ads[action.adId]) {
+      cfg.tracker.ads[action.adId].price = action.newPrice;
+      cfg.tracker.ads[action.adId].lastAdjustedAt = adjAt;
+    }
+    if (action.pokemonId && cfg.tracker.pks[action.pokemonId]) {
+      cfg.tracker.pks[action.pokemonId].lastPrice = action.newPrice;
+      cfg.tracker.pks[action.pokemonId].lastAdjustedAt = adjAt;
+      cfg.tracker.pks[action.pokemonId].lastActionAt = now;
+    }
+    persistAutoSellToDisk();
+    acc.view.webContents.send('game:command', 'autosell-edit', {
+      id: action.adId,
+      preco: action.newPrice,
+    });
+    const stepsTag = action.steps > 1 ? ` (${action.steps}d)` : '';
+    appendAutoSellLogMain(
+      accId,
+      `📉 Queda${stepsTag} ${autosell.formatarGoldCurto(action.oldPrice)} → ${autosell.formatarGoldCurto(action.newPrice)}: ${action.nome}`
+    );
+    setTimeout(() => sendAutoSellSyncToGame(accId), 1500);
+    broadcastAutoSellState();
+    return true;
+  }
+
+  return false;
+}
+
+function handleAutoSellAction(body = {}) {
+  const action = String(body.action || '');
+  if (action === 'merge-state') {
+    const incoming = body.accounts && typeof body.accounts === 'object' ? body.accounts : {};
+    let changed = false;
+    for (const accId of autosell.ALLOWED_AUTOSELL_ACCOUNTS) {
+      if (!incoming[accId]) continue;
+      const cur = getAutoSellEntry(accId);
+      autoSellByAccount[accId] = autosell.mesclarContaAutoVenda(accId, cur, incoming[accId], Date.now());
+      changed = true;
+      if (autoSellByAccount[accId].rule.enabled) {
+        sendAutoSellSyncToGame(accId);
+      }
+    }
+    if (changed) {
+      persistAutoSellToDisk();
+      broadcastAutoSellState();
+    }
+    return getAllAutoSellSnapshot();
+  }
+
+  const accId = String(body.accountId || '').trim().toLowerCase();
+  if (!autosell.ehContaPermitidaAutoVenda(accId)) {
+    return { ok: false, error: `Conta ${accId.toUpperCase() || '?'} protegida — Auto-Venda só funciona em C2 e C3.` };
+  }
+
+  const cfg = getAutoSellEntry(accId);
+  const rt = autoSellRuntime[accId];
+  const acc = accounts.get(accId);
+  const pokedex = getPokedexMap();
+
+  if (action === 'set-rule') {
+    const mergedRule = autosell.normalizarRegra(
+      { ...cfg.rule, ...(body.rule || {}), ruleUpdatedAt: body.ruleUpdatedAt || Date.now(), ruleVersion: autosell.CURRENT_RULE_VERSION },
+      rt.inventory?.mercado
+    );
+    cfg.rule = mergedRule;
+    rt.error = null;
+    persistAutoSellToDisk();
+    broadcastAutoSellState();
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  if (action === 'toggle-enabled') {
+    const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : !cfg.rule.enabled;
+    cfg.rule = autosell.normalizarRegra(
+      { ...cfg.rule, enabled: nextEnabled, ruleUpdatedAt: Date.now(), ruleVersion: autosell.CURRENT_RULE_VERSION },
+      rt.inventory?.mercado
+    );
+    rt.error = null;
+    appendAutoSellLogMain(accId, nextEnabled ? '▶ Auto-Venda ativada.' : '⏸ Auto-Venda pausada.');
+    persistAutoSellToDisk();
+    if (nextEnabled) sendAutoSellSyncToGame(accId);
+    broadcastAutoSellState();
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  if (action === 'toggle-skip') {
+    const pkId = String(body.pokemonId || '');
+    if (pkId) {
+      const set = new Set((cfg.rule.skipIds || []).map(String));
+      if (set.has(pkId)) set.delete(pkId);
+      else set.add(pkId);
+      cfg.rule.skipIds = [...set];
+      cfg.rule.ruleUpdatedAt = Date.now();
+      cfg.rule.ruleVersion = autosell.CURRENT_RULE_VERSION;
+      persistAutoSellToDisk();
+      broadcastAutoSellState();
+    }
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  if (action === 'sync') {
+    rt.error = null;
+    sendAutoSellSyncToGame(accId);
+    broadcastAutoSellState();
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  if (action === 'step') {
+    if (!acc?.connected || !acc?.telemetry?.wsReady || !rt.inventory) {
+      appendAutoSellLogMain(accId, '⚠️ Conta ainda não sincronizada neste PC.');
+      broadcastAutoSellState();
+      return getAllAutoSellSnapshot(accId);
+    }
+    if (!rt.myListingsSynced) {
+      sendAutoSellSyncToGame(accId);
+      appendAutoSellLogMain(accId, '🔄 Sincronizando "Meus Anúncios" com o servidor, tente em 2s...');
+      broadcastAutoSellState();
+      return getAllAutoSellSnapshot(accId);
+    }
+    const now = Date.now();
+    const plan = autosell.planejarAcoesAutoVenda({
+      accountId: accId,
+      inventory: rt.inventory,
+      myListings: rt.myListings || [],
+      myListingsSynced: true,
+      tracker: cfg.tracker,
+      rule: { ...cfg.rule, enabled: true },
+      nowMs: now,
+      serverNowMs: now - (rt.inventory?.serverOffsetMs || 0),
+      pokedexMap: pokedex,
+    });
+    const targetPk = body.pokemonId ? String(body.pokemonId) : null;
+    let chosen = plan.actions[0] || null;
+    if (targetPk) {
+      chosen = plan.actions.find((a) => a.kind === 'create' && String(a.pokemonId) === targetPk) || null;
+      if (!chosen) {
+        const cand = plan.eligible.find((e) => String(e.pk.id) === targetPk);
+        if (!cand) {
+          appendAutoSellLogMain(accId, '⚠️ Pokémon selecionado não é elegível ou já está anunciado.');
+        } else if (plan.summary.freeSlots <= 0) {
+          appendAutoSellLogMain(accId, '⚠️ Limite de slots atingido no momento.');
+        } else if (plan.summary.blockedReason === 'insufficient_gold') {
+          appendAutoSellLogMain(accId, '⚠️ Gold insuficiente para pagar a taxa diária deste anúncio.');
+        }
+        broadcastAutoSellState();
+        return getAllAutoSellSnapshot(accId);
+      }
+    }
+    if (!chosen) {
+      appendAutoSellLogMain(
+        accId,
+        plan.summary.blockedReason === 'insufficient_gold'
+          ? '⚠️ Gold insuficiente para taxa diária.'
+          : 'ℹ️ Nenhuma ação pendente agora.'
+      );
+      broadcastAutoSellState();
+      return getAllAutoSellSnapshot(accId);
+    }
+    executeAutoSellActionMain(accId, chosen);
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  if (action === 'adopt-ad') {
+    const adId = String(body.adId || '');
+    const ad = (rt.myListings || []).find((x) => String(x.id) === adId);
+    if (ad && ad.moeda === 'gold' && !ad.ficha?.shiny && autosell.ehOutlandPokemon(ad.ficha || {}, pokedex)) {
+      const nome = autosell.resolverNomePokemon(ad.ficha || {}, pokedex);
+      const now = Date.now();
+      cfg.tracker.ads[adId] = {
+        adId,
+        pokemonId: ad.pokemonId || ad.ficha?.id || null,
+        sig: autosell.assinaturaPokemon(ad.ficha || {}),
+        nome,
+        createdAt: now,
+        lastAdjustedAt: now,
+        price: Number(ad.preco) || 0,
+      };
+      persistAutoSellToDisk();
+      appendAutoSellLogMain(accId, `🤖 Anúncio rastreado: ${nome} (${autosell.formatarGoldCurto(ad.preco)})`);
+      broadcastAutoSellState();
+    }
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  if (action === 'cancel-ad') {
+    const adId = String(body.adId || '');
+    if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+      acc.view.webContents.send('game:command', 'autosell-cancel', { id: adId });
+      appendAutoSellLogMain(accId, `🛑 Cancelamento solicitado para anúncio #${adId}`);
+      setTimeout(() => sendAutoSellSyncToGame(accId), 1400);
+      broadcastAutoSellState();
+    }
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  if (action === 'clear-log') {
+    cfg.log = [];
+    persistAutoSellToDisk();
+    broadcastAutoSellState();
+    return getAllAutoSellSnapshot(accId);
+  }
+
+  return { ok: false, error: 'Ação inválida' };
+}
+
+function tickAutoSellMain() {
+  if (autoSellTickRunning) return;
+  autoSellTickRunning = true;
+  try {
+    const now = Date.now();
+    const pokedex = getPokedexMap();
+    let anyBroadcast = false;
+    for (const accId of autosell.ALLOWED_AUTOSELL_ACCOUNTS) {
+      const acc = accounts.get(accId);
+      if (!acc?.connected || !acc.view || acc.view.webContents.isDestroyed() || !acc.telemetry?.wsReady) {
+        continue;
+      }
+      const rt = autoSellRuntime[accId];
+      const cfg = getAutoSellEntry(accId);
+      if (!rt.inventory) continue;
+
+      const syncGap = cfg.rule.enabled ? 45_000 : 120_000;
+      if (now - (rt.lastSyncAt || 0) >= syncGap) {
+        sendAutoSellSyncToGame(accId);
+      }
+
+      if (!cfg.rule.enabled || !rt.myListingsSynced || now < (rt.busyUntil || 0)) continue;
+
+      const prevKey = trackerSnapshotKey(cfg.tracker);
+      const plan = autosell.planejarAcoesAutoVenda({
+        accountId: accId,
+        inventory: rt.inventory,
+        myListings: rt.myListings || [],
+        myListingsSynced: true,
+        tracker: cfg.tracker,
+        rule: cfg.rule,
+        nowMs: now,
+        serverNowMs: now - (rt.inventory?.serverOffsetMs || 0),
+        pokedexMap: pokedex,
+      });
+      if (prevKey !== trackerSnapshotKey(plan.reconciledTracker)) {
+        cfg.tracker = plan.reconciledTracker;
+        persistAutoSellToDisk();
+        anyBroadcast = true;
+      }
+      if (plan.actions.length > 0) {
+        executeAutoSellActionMain(accId, plan.actions[0]);
+      }
+    }
+    if (anyBroadcast) broadcastAutoSellState();
+  } finally {
+    autoSellTickRunning = false;
+  }
+}
+
 function createEmptyTelemetry() {
   return {
     wsReady: false,
@@ -373,6 +916,8 @@ function getAccountsSnapshot() {
   return ACCOUNT_SLOTS.map((s) => {
     const acc = accounts.get(s.id);
     const connected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+    const asEntry = autosell.ehContaPermitidaAutoVenda(s.id) ? getAutoSellEntry(s.id) : null;
+    const asRt = autosell.ehContaPermitidaAutoVenda(s.id) ? autoSellRuntime[s.id] : null;
     return {
       id: s.id,
       label: s.label,
@@ -382,6 +927,11 @@ function getAccountsSnapshot() {
       muted: !!acc?.muted,
       active: s.id === activeAccountId,
       telemetry: acc ? calcularTaxasConta(acc) : null,
+      autoSell: asEntry ? {
+        enabled: !!asEntry.rule.enabled,
+        adsCount: Object.keys(asEntry.tracker?.ads || {}).length,
+        usedSlots: Array.isArray(asRt?.myListings) ? asRt.myListings.filter((a) => a && a.tipo === 'pokemon').length : 0,
+      } : null,
     };
   });
 }
@@ -577,6 +1127,9 @@ function desconectarConta(accountId) {
   acc.autoEcoManualOff = false;
   acc.lastAutoEcoAt = 0;
   acc.telemetry = createEmptyTelemetry();
+  if (autoSellRuntime[accountId]) {
+    autoSellRuntime[accountId] = { inventory: null, myListings: [], myListingsSynced: false, lastSyncAt: 0, busyUntil: 0, error: null };
+  }
   if (activeAccountId === accountId) {
     const prox = ACCOUNT_SLOTS.find((s) => accounts.get(s.id)?.connected);
     activeAccountId = prox ? prox.id : 'c1';
@@ -688,6 +1241,68 @@ ipcMain.on('game:event', (ev, payload) => {
 
   const prevNick = acc.telemetry.player.nick;
   atualizarTelemetriaConta(acc, payload?.type, payload?.payload);
+  if (autosell.ehContaPermitidaAutoVenda(acc.id)) {
+    const rt = autoSellRuntime[acc.id];
+    const cfg = getAutoSellEntry(acc.id);
+    const pType = payload?.type;
+    const pData = payload?.payload;
+    if (pType === 'ws-status') {
+      if (pData?.readyState === 1) {
+        rt.myListingsSynced = false;
+        setTimeout(() => sendAutoSellSyncToGame(acc.id), 1200);
+      } else {
+        rt.myListingsSynced = false;
+      }
+      broadcastAutoSellState();
+    } else if (pType === 'inventory-sync') {
+      rt.inventory = pData || null;
+      if (pData?.meusSynced) rt.myListingsSynced = true;
+      broadcastAutoSellState();
+    } else if (pType === 'market-meus') {
+      rt.myListings = Array.isArray(pData?.linhas) ? pData.linhas : [];
+      rt.myListingsSynced = true;
+      const prevKey = trackerSnapshotKey(cfg.tracker);
+      const rec = autosell.reconciliarTrackerComAnuncios(
+        rt.myListings,
+        cfg.tracker,
+        Date.now(),
+        getPokedexMap(),
+        { autoAdopt: cfg.rule.enabled }
+      );
+      const nextTracker = { ads: rec.ads, pks: rec.pks, pending: rec.pending };
+      if (prevKey !== trackerSnapshotKey(nextTracker)) {
+        cfg.tracker = nextTracker;
+        persistAutoSellToDisk();
+      }
+      broadcastAutoSellState();
+    } else if (pType === 'market-created') {
+      appendAutoSellLogMain(acc.id, '✅ Anúncio confirmado pelo servidor!');
+      setTimeout(() => sendAutoSellSyncToGame(acc.id), 700);
+      broadcastAutoSellState();
+    } else if (pType === 'market-erro') {
+      const errStr = [pData?.chave, pData?.msg].filter(Boolean).join(': ');
+      const relevant = cfg.rule.enabled || Date.now() < (rt.busyUntil || 0) + 10_000;
+      if (errStr && relevant) {
+        const now = Date.now();
+        // Libera pendências recém-criadas que falharam sem esperar 45s
+        if (cfg.tracker.pending.length) {
+          cfg.tracker.pending = cfg.tracker.pending.filter((p) => now - (p.createdAt || 0) > 8000);
+          persistAutoSellToDisk();
+        }
+        rt.error = errStr;
+        appendAutoSellLogMain(acc.id, `⚠️ Erro do servidor: ${errStr}`);
+        if (/tfa|2fa|codigo/i.test(errStr)) {
+          cfg.rule.enabled = false;
+          cfg.rule.ruleUpdatedAt = now;
+          persistAutoSellToDisk();
+          appendAutoSellLogMain(acc.id, '⏸ Auto-Venda pausada porque a conta exige 2FA para anunciar.');
+        } else if (/devagar|saldo|limite|cooldown|wait|tempo/i.test(errStr)) {
+          rt.busyUntil = now + 25_000;
+        }
+        broadcastAutoSellState();
+      }
+    }
+  }
   if (payload?.type === 'player-state' || (payload?.type === 'player-delta' && !prevNick && acc.telemetry.player.nick)) {
     agendarFlushSessao(5000);
   }
@@ -1134,6 +1749,8 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
       },
       captureSnapshot: (accountId) => capturarSnapshotConta(accountId),
       sendInput: (body) => enviarInputConta(body),
+      getAutoSell: (accountId) => getAllAutoSellSnapshot(accountId),
+      handleAutoSell: (body) => handleAutoSellAction(body),
     },
   });
 
@@ -1165,6 +1782,12 @@ ipcMain.handle('hub:lan-transfer', async (_ev, { direction, accountId, endpoint,
   if (direction === 'to-mini') {
     desconectarConta(accountId);
     persistirEstadoContasConfig();
+    if (autosell.ehContaPermitidaAutoVenda(accountId)) {
+      await lanBridge.callLanApi(endpoint, token, '/api/autosell', 'POST', {
+        action: 'merge-state',
+        accounts: { [accountId]: getAutoSellEntry(accountId) },
+      }).catch(() => {});
+    }
     const r = await lanBridge.callLanApi(endpoint, token, '/api/connect', 'POST', {
       accountId,
       videoMode: 'headless',
@@ -1175,6 +1798,19 @@ ipcMain.handle('hub:lan-transfer', async (_ev, { direction, accountId, endpoint,
   }
 
   if (direction === 'to-local') {
+    if (autosell.ehContaPermitidaAutoVenda(accountId)) {
+      const remAs = await lanBridge.callLanApi(endpoint, token, `/api/autosell?accountId=${encodeURIComponent(accountId)}`, 'GET').catch(() => null);
+      if (remAs?.ok && remAs.accounts?.[accountId]) {
+        autoSellByAccount[accountId] = autosell.mesclarContaAutoVenda(
+          accountId,
+          getAutoSellEntry(accountId),
+          remAs.accounts[accountId],
+          Date.now()
+        );
+        persistAutoSellToDisk();
+        broadcastAutoSellState();
+      }
+    }
     const r = await lanBridge.callLanApi(endpoint, token, '/api/disconnect', 'POST', { accountId });
     if (!r?.ok) {
       return { ok: false, error: r?.error || 'Falha ao desconectar conta no Mini-PC' };
@@ -1187,8 +1823,18 @@ ipcMain.handle('hub:lan-transfer', async (_ev, { direction, accountId, endpoint,
   return { ok: false, error: 'Direção inválida' };
 });
 
-ipcMain.handle('hub:load-config', () => lerConfigSalva());
-ipcMain.handle('hub:save-config', (_ev, dados) => gravarConfigSalva(dados));
+ipcMain.handle('hub:load-config', () => {
+  const cfg = lerConfigSalva();
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  return { ...cfg, autoSellByAccount: buildAutoSellSerializableMap() };
+});
+ipcMain.handle('hub:save-config', (_ev, dados) => {
+  const safeData = dados && typeof dados === 'object' ? { ...dados } : {};
+  safeData.autoSellByAccount = buildAutoSellSerializableMap();
+  return gravarConfigSalva(safeData);
+});
+ipcMain.handle('hub:autosell-get-state', () => getAllAutoSellSnapshot());
+ipcMain.handle('hub:autosell-action', (_ev, payload) => handleAutoSellAction(payload));
 ipcMain.handle('hub:load-pokedex', () => {
   const p = path.join(__dirname, 'data', 'pokedex.json');
   return JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -1232,6 +1878,7 @@ ipcMain.on('hub:notify-deal', (_ev, { title, body, deal, accountId }) => {
 app.whenReady().then(async () => {
   app.userAgentFallback = limparUserAgent(app.userAgentFallback);
   const cfg = lerConfigSalva();
+  hydrateAutoSellFromConfig(cfg);
   if (typeof cfg?.autoReloadOnUpdate === 'boolean') autoReloadEnabled = cfg.autoReloadOnUpdate;
   if (typeof cfg?.huntExtEnabled === 'boolean') huntExtEnabled = cfg.huntExtEnabled;
   else if (IS_MINI) huntExtEnabled = false;
@@ -1293,6 +1940,9 @@ app.whenReady().then(async () => {
 
   mainWindow.loadFile(path.join(__dirname, IS_MINI ? 'mini' : 'ui', 'index.html'));
   if (IS_MINI) mainWindow.webContents.setFrameRate(10);
+  if (!IS_SMOKE && !autoSellTickTimer) {
+    autoSellTickTimer = setInterval(tickAutoSellMain, 5000);
+  }
 
   if (IS_SMOKE) {
     await conectarConta('c1', { makeActive: true, videoMode: 'normal', muted: false });
@@ -1393,7 +2043,11 @@ app.whenReady().then(async () => {
         let lanApiOk = true;
         if (IS_MINI && lanServerInfo.ok) {
           const r = await lanBridge.callLanApi(`127.0.0.1:${lanServerInfo.port}`, lanToken, '/api/state', 'GET');
-          lanApiOk = !!r?.ok && Array.isArray(r.accounts) && r.accounts.length === 4;
+          const asGet = await lanBridge.callLanApi(`127.0.0.1:${lanServerInfo.port}`, lanToken, '/api/autosell', 'GET');
+          const asBlockC1 = await lanBridge.callLanApi(`127.0.0.1:${lanServerInfo.port}`, lanToken, '/api/autosell', 'POST', { action: 'toggle-enabled', accountId: 'c1' });
+          lanApiOk = !!r?.ok && Array.isArray(r.accounts) && r.accounts.length === 4
+            && !!asGet?.ok && !!asGet?.accounts?.c2 && !!asGet?.accounts?.c3
+            && asBlockC1?.ok === false;
         }
         c1.videoMode = 'normal';
         sincronizarVisibilidadeContas();
@@ -1443,6 +2097,10 @@ app.on('second-instance', () => {
 });
 
 app.on('before-quit', (ev) => {
+  if (autoSellTickTimer) {
+    clearInterval(autoSellTickTimer);
+    autoSellTickTimer = null;
+  }
   if (lanServerHandle) {
     lanServerHandle.close();
     lanServerHandle = null;

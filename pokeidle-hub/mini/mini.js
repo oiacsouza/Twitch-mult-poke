@@ -71,16 +71,20 @@
           <button class="act danger" data-a="disc" title="Desconectar">✕</button>
         `;
 
+      const rateStr = acc.connected
+        ? (() => {
+            const as = acc.autoSell;
+            const asTag = as ? ` · 🏷️ ${as.enabled ? 'ON' : 'OFF'}(${as.usedSlots || 0})` : '';
+            return `Nv <b>${Number(p.level || 0).toLocaleString('pt-BR')}</b> · XP/h: <b>${xpH}</b> · 🪙/h: <b>${goldH}</b> · ✨${fs.shinies || 0} 🥉${fs.tokens || 0}${asTag}`;
+          })()
+        : 'Desconectada · pronto para ativar pelo Mini-PC ou pelo PC Principal via LAN';
+
       card.innerHTML = `
         <div class="row" style="justify-content:space-between;">
           <span>${acc.connected ? (t.wsReady ? '🟢' : '🟡') : '⚪'} <b>${code}</b> ${esc(p.nick || acc.label)} <span class="muted">(${esc(acc.role)})</span></span>
           <div class="row">${btns}</div>
         </div>
-        <div class="muted">
-          ${acc.connected
-            ? `Nv <b>${Number(p.level || 0).toLocaleString('pt-BR')}</b> · XP/h: <b>${xpH}</b> · 🪙/h: <b>${goldH}</b> · ✨${fs.shinies || 0} 🥉${fs.tokens || 0}`
-            : 'Desconectada · pronto para ativar pelo Mini-PC ou pelo PC Principal via LAN'}
-        </div>
+        <div class="muted">${rateStr}</div>
       `;
 
       card.querySelectorAll('.act').forEach((btn) => {

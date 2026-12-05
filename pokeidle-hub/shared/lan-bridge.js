@@ -34,7 +34,7 @@ function tokensEqual(a, b) {
   }
 }
 
-function readJsonBody(req, maxBytes = 65536) {
+function readJsonBody(req, maxBytes = 262144) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -117,6 +117,24 @@ function createLanServer({ port = 4789, host = '0.0.0.0', token, handlers }) {
         const body = await readJsonBody(req);
         const r = await handlers.sendInput(body);
         return sendJson(res, r.ok ? 200 : 400, r);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/autosell') {
+        if (!handlers.getAutoSell) {
+          return sendJson(res, 404, { ok: false, error: 'Auto-Venda indisponível neste host' });
+        }
+        const accId = urlObj.searchParams.get('accountId') || null;
+        const data = await handlers.getAutoSell(accId);
+        return sendJson(res, 200, { ok: true, ...data });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/autosell') {
+        if (!handlers.handleAutoSell) {
+          return sendJson(res, 404, { ok: false, error: 'Auto-Venda indisponível neste host' });
+        }
+        const body = await readJsonBody(req);
+        const r = await handlers.handleAutoSell(body);
+        return sendJson(res, r?.ok === false ? 400 : 200, { ok: r?.ok !== false, ...r });
       }
 
       return sendJson(res, 404, { ok: false, error: 'Endpoint não encontrado' });
