@@ -18,6 +18,7 @@
     autoReloadOnUpdate: true,
     huntExtEnabled: true,
     rotomExtEnabled: true,
+    radarExtEnabled: true,
     trackerNick: 'sucodesaco',
     targetLevel: 3100,
     lastPvpPlayedAt: 0,
@@ -29,6 +30,8 @@
   let feedAll = [];
   let seenDealKeys = new Set();
   let feedView = 'matches';
+  let feedFilter = 'all';
+  let feedSearch = '';
   let radarTimer = null;
   let ruleCursor = 0;
 
@@ -166,7 +169,7 @@
     currentMuted = !!muted;
     $('#btn-mode-normal').classList.toggle('active', currentVideoMode === 'normal');
     $('#btn-mode-headless').classList.toggle('active', currentVideoMode === 'headless');
-    $('#btn-mute').textContent = currentMuted ? '🔇 Mudo' : '🔊 Som';
+    $('#btn-mute').textContent = currentMuted ? 'Mudo' : 'Som';
     $('#btn-mute').classList.toggle('active', currentMuted);
     const hl = $('#headless-panel');
     const hint = $('#loading-hint');
@@ -176,8 +179,8 @@
     const btnRestore = $('#btn-restore-video');
     if (btnRestore) {
       btnRestore.textContent = connected
-        ? '🖥️ Voltar ao Vídeo (Esta Conta)'
-        : `▶ Conectar ${activeAccountId.toUpperCase()} Aqui`;
+        ? 'Voltar ao Vídeo (Esta Conta)'
+        : `Conectar ${activeAccountId.toUpperCase()} Aqui`;
     }
   }
 
@@ -287,12 +290,11 @@
           syncGameBounds();
         };
       } else {
-        const modeIcon = acc.videoMode === 'headless' ? '🙈' : '🖥️';
-        const wsIcon = st.wsReady ? '🟢' : '🟡';
+        const modeLabel = acc.videoMode === 'headless' ? 'oculto' : 'vivo';
         btn.className = 'acc-pill connected' + (acc.id === activeAccountId ? ' active' : '');
         btn.title = `${code}: ${nickOrRole} · Nv ${fmtNum(st.player.level)} (${acc.role}) — clique para ver`;
         const closeHtml = acc.id !== 'c1' ? `<span class="acc-close" title="Desconectar ${code}">✕</span>` : '';
-        btn.innerHTML = `<span>${wsIcon} <b>${code}</b> ${escHtml(nickOrRole)}</span><span class="acc-badge">${modeIcon}</span>${closeHtml}`;
+        btn.innerHTML = `<span class="acc-dot${st.wsReady ? ' on' : ''}"></span><span><b>${code}</b> ${escHtml(nickOrRole)}</span><span class="acc-badge">${modeLabel}</span>${closeHtml}`;
         btn.onclick = async () => {
           const r = await hub.switchAccount(acc.id);
           applyAccountsState(r);
@@ -655,12 +657,14 @@
   }
 
   function openRuleForm(rule = null) {
+    const fold = $('#fold-rules');
+    if (fold) fold.open = true;
     editingRuleId = rule ? rule.id : null;
     $('#r-nome').value = rule?.nome || '';
     $('#r-especies').value = rule?.especies || '';
     $('#r-busca').value = rule?.buscaServidor || '';
     $('#r-moeda').value = rule?.moeda || 'orb';
-    $('#r-max-orb').value = String(rule?.precoMaxOrb ?? 250);
+    $('#r-max-orb').value = String(rule?.precoMaxOrb ?? 15000);
     $('#r-max-gold').value = String(rule?.precoMaxGold ?? 0);
     $('#r-pot').value = String(rule?.potMin ?? 1);
     $('#r-qual').value = String(rule?.qualMin ?? 0);
@@ -670,42 +674,49 @@
     $('#r-alc').value = String(rule?.alcMin ?? 1);
     $('#r-shiny').checked = !!rule?.apenasShiny;
     $('#r-mega').checked = !!rule?.apenasMega;
+    if ($('#r-zmove')) $('#r-zmove').checked = !!rule?.apenasZMove;
+    if ($('#r-aoe')) $('#r-aoe').checked = !!rule?.apenasAoe;
     $('#r-passiva').checked = !!rule?.apenasComPassiva;
     $('#new-rule-box').style.display = 'block';
   }
 
   function renderRules() {
     const host = $('#rule-list');
+    const activeCount = (config.regras || []).filter((r) => r.ativa !== false).length;
+    const badgeEl = $('#rules-active-badge');
+    if (badgeEl) badgeEl.textContent = `${activeCount} ativa${activeCount === 1 ? '' : 's'}`;
     host.innerHTML = '';
     if (!config.regras.length) {
-      host.innerHTML = '<div class="muted">Sem regras. Clique "+ Nova Regra" ou "✨ Presets".</div>';
+      host.innerHTML = '<div class="muted">Sem regras. Clique "+ Nova Regra" ou "Presets Meta".</div>';
       return;
     }
     for (const r of config.regras) {
       const el = document.createElement('div');
       el.className = 'rule-item' + (r.ativa === false ? ' off' : '');
       const moedaLabel = r.moeda === 'orb'
-        ? `💎 <= ${r.precoMaxOrb || '∞'}`
+        ? `💎 <= ${r.precoMaxOrb ? fmtNum(r.precoMaxOrb) : '∞'}`
         : r.moeda === 'gold'
           ? `🪙 <= ${fmtNum(r.precoMaxGold) || '∞'}`
           : '💎/🪙';
       const extras = [
-        r.apenasShiny ? '✨ Shiny' : '',
-        r.apenasMega ? '🧬 Mega' : '',
+        r.apenasShiny ? 'Shiny' : '',
+        r.apenasMega ? 'Mega' : '',
+        r.apenasZMove ? 'Z-Move' : '',
+        r.apenasAoe ? 'AoE' : '',
         r.potMin > 1 ? `P${r.potMin}+` : '',
         r.qualMin > 0 ? `Q>=${r.qualMin}` : '',
         r.notaMin > 0 ? `N>=${r.notaMin}` : '',
         r.pwr1500Min > 0 ? `PvP1500>=${fmtCompact(r.pwr1500Min)}` : '',
-        r.alcMin >= 2 ? `${r.alcMin}🏹+` : '',
+        r.alcMin >= 2 ? `Alc ${r.alcMin}+` : '',
         r.nvMax > 0 ? `Nv<=${r.nvMax}` : '',
-        r.apenasComPassiva ? 'c/ Passiva' : '',
+        r.apenasComPassiva ? 'Passiva' : '',
       ].filter(Boolean).join(' · ');
 
       el.innerHTML = `
         <div class="row between">
           <b>${escHtml(r.nome)}</b>
           <div class="row">
-            <button class="sm edit-rule" title="Editar regra">✎</button>
+            <button class="sm ghost edit-rule" title="Editar regra">✎</button>
             <button class="sm toggle-rule">${r.ativa === false ? 'Ligar' : 'Pausar'}</button>
             <button class="sm danger del-rule">✕</button>
           </div>
@@ -752,12 +763,32 @@
     $('#btn-view-matches').classList.toggle('active', feedView === 'matches');
     $('#btn-view-all').classList.toggle('active', feedView === 'all');
 
-    const lista = feedView === 'matches' ? feedMatches : feedAll;
+    const baseLista = feedView === 'matches' ? feedMatches : feedAll;
+    const q = feedSearch.trim().toLowerCase();
+    const lista = baseLista.filter((item) => {
+      const r = item?.resumo;
+      if (!r) return false;
+      if (feedFilter === 'mega' && !r.mega) return false;
+      if (feedFilter === 'zmove' && !r.tmElemental) return false;
+      if (feedFilter === 'aoe' && !r.tmAoe) return false;
+      if (feedFilter === 'shiny' && !r.shiny) return false;
+      if (q) {
+        const hay = `${r.nome || ''} ${r.vendedor || ''} ${r.tmElemental || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
     const host = $('#feed-list');
     host.innerHTML = '';
 
     if (!lista.length) {
-      host.innerHTML = `<div class="muted">${feedView === 'matches' ? 'Nenhum alerta ainda. Abra o Mercado no jogo ou ative o Radar.' : 'Abra ou escaneie o Mercado para ver os anúncios analisados.'}</div>`;
+      host.innerHTML = `<div class="muted">${
+        baseLista.length
+          ? 'Nenhum anúncio bate com o filtro atual.'
+          : (feedView === 'matches'
+            ? 'Nenhum alerta ainda. Abra o Mercado no jogo ou clique em Escanear.'
+            : 'Abra ou escaneie o Mercado para ver os anúncios analisados.')
+      }</div>`;
       return;
     }
 
@@ -769,40 +800,47 @@
       el.title = 'Clique para abrir este Pokémon no Mercado do jogo';
       const precoCls = r.moeda === 'orb' ? 'price-orb' : 'price-gold';
       const precoTxt = r.moeda === 'orb' ? `💎 ${fmtNum(r.preco)}` : `🪙 ${fmtCompact(r.preco)}`;
-      const alcBadge = r.alc >= 2 ? `<span class="badge rng">${r.alc}🏹</span>` : `<span class="badge">1🗡️</span>`;
+      const alcBadge = r.alc >= 2 ? `<span class="badge rng">Alc ${r.alc}</span>` : `<span class="badge">Melee</span>`;
+      const megaBadge = r.mega ? '<span class="badge mega">MEGA</span>' : '';
+      const zBadge = r.tmElemental ? `<span class="badge zmove">Z-${escHtml(r.tmElemental)}</span>` : '';
+      const aoeBadge = r.tmAoe ? '<span class="badge aoe">AoE</span>' : '';
       const pasBadge = r.pas ? `<span class="badge pas">${escHtml(r.pas)}</span>` : '';
       const cbBadge = r.custoBeneficioTxt ? `<span class="badge cb">${escHtml(r.custoBeneficioTxt)}</span>` : '';
       const gradeBadge = `<span class="grade-badge grade-${escHtml(analise.notaEncaixe)}" title="${escHtml(analise.veredito)}">Time ${escHtml(analise.notaEncaixe)}</span>`;
 
       el.innerHTML = `
-        <div class="row between">
-          <div>
-            ${r.shiny ? '<span class="badge shiny">✨ SHINY</span>' : ''}
+        <div class="row between nowrap" style="gap:6px;">
+          <div class="row" style="gap:4px; min-width:0;">
+            ${r.shiny ? '<span class="badge shiny">SHINY</span>' : ''}
+            ${megaBadge}
             <span class="badge ${r.potencia === 5 ? 'p5' : r.potencia === 4 ? 'p4' : ''}">P${r.potencia}</span>
-            <b>${escHtml(r.nome)}</b> <span class="muted">Nv ${fmtNum(r.level)}</span>
+            <b style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escHtml(r.nome)}</b>
+            <span class="muted">Nv ${fmtNum(r.level)}</span>
           </div>
-          <span class="${precoCls}">${precoTxt}</span>
+          <span class="${precoCls}" style="white-space:nowrap; flex-shrink:0;">${precoTxt}</span>
         </div>
-        <div class="row">
+        <div class="row" style="gap:4px;">
           ${gradeBadge}
+          ${zBadge}
+          ${aoeBadge}
           ${alcBadge}
           ${pasBadge}
           ${cbBadge}
           <span class="badge">Q ${r.quality.toFixed(3)}</span>
           ${r.nota != null ? `<span class="badge">N ${r.nota.toFixed(2)}</span>` : ''}
-          <span class="muted">IV ${r.ivSum} (ATK ${r.ivs.atk} · SpA ${r.ivs.spAtk} · SPD ${r.ivs.speed})</span>
+          <span class="muted">IV ${r.ivSum}</span>
         </div>
-        <div class="row between muted">
-          <span>PvP: <b>${fmtNum(r.pwrAtual)}</b> (Nv 1500: <b>${fmtNum(r.pwr1500)}</b>)</span>
-          <div class="row">
-            <button class="sm primary btn-open-market" title="Abrir este anúncio no Mercado">🛒 Abrir</button>
-            <button class="sm btn-ai" title="Copiar prompt enxuto (~130 tokens) com seu time + regras">🤖 IA</button>
-            <button class="sm btn-a" title="Fixar no Slot A do Comparador">A</button>
-            <button class="sm btn-b" title="Fixar no Slot B do Comparador">B</button>
-            <button class="sm btn-calc">Calc</button>
+        <div class="row between muted" style="padding-top:2px; border-top:1px solid var(--border);">
+          <span>PvP <b>${fmtNum(r.pwrAtual)}</b> · Nv1500 <b>${fmtNum(r.pwr1500)}</b></span>
+          <div class="row nowrap" style="gap:3px;">
+            <button class="sm primary btn-open-market" title="Abrir este anúncio no Mercado">Abrir</button>
+            <button class="sm ghost btn-ai" title="Copiar prompt enxuto com seu time">IA</button>
+            <button class="sm ghost btn-a" title="Fixar no Slot A">A</button>
+            <button class="sm ghost btn-b" title="Fixar no Slot B">B</button>
+            <button class="sm ghost btn-calc">Calc</button>
           </div>
         </div>
-        ${item.matched?.length ? `<div class="muted" style="color:#8affbd">Regra: ${item.matched.map((m) => escHtml(m.nome)).join(', ')}</div>` : ''}
+        ${item.matched?.length ? `<div class="muted" style="color:#6ee7b7">Regra: ${item.matched.map((m) => escHtml(m.nome)).join(', ')}</div>` : ''}
       `;
       el.onclick = (clickEv) => {
         if (clickEv.target.closest('button')) return;
@@ -817,7 +855,7 @@
         hub.copyText(ev.gerarPromptEnxuto(r, analise, teamProfile, pokedex));
         const btn = clickEv.currentTarget;
         btn.textContent = '✓';
-        setTimeout(() => { btn.textContent = '🤖 IA'; }, 1200);
+        setTimeout(() => { btn.textContent = 'IA'; }, 1200);
       };
       el.querySelector('.btn-a').onclick = (clickEv) => {
         clickEv.stopPropagation();
@@ -1768,7 +1806,27 @@
           }
           return r;
         });
+        if (!config.radarMetaPresetsV1) {
+          const novosIds = ['preset-radar-mega-meta', 'preset-radar-zmove-aoe'];
+          const novos = ev.PRESETS_PADRAO.filter((p) => novosIds.includes(p.id) && !config.regras.some((r) => r.id === p.id));
+          if (novos.length) {
+            config.regras = [...JSON.parse(JSON.stringify(novos)), ...config.regras];
+          }
+          config.radarMetaPresetsV1 = true;
+          migrado = true;
+        }
         if (migrado) saveConfig();
+      }
+    }
+
+    function syncRadarExtUi(enabled) {
+      const on = enabled !== false;
+      if ($('#chk-radar-ext')) $('#chk-radar-ext').checked = on;
+      if ($('#chk-radar-ext-card')) $('#chk-radar-ext-card').checked = on;
+      const badge = $('#radar-ext-badge');
+      if (badge) {
+        badge.textContent = on ? 'Extensão v2.1' : 'Desligada';
+        badge.classList.toggle('on', on);
       }
     }
 
@@ -1782,6 +1840,7 @@
     $('#chk-auto-reload').checked = config.autoReloadOnUpdate !== false;
     $('#chk-hunt-ext').checked = config.huntExtEnabled !== false;
     $('#chk-rotom-ext').checked = config.rotomExtEnabled !== false;
+    syncRadarExtUi(config.radarExtEnabled);
     $('#inp-tracker-nick').value = config.trackerNick || 'sucodesaco';
     $('#inp-target-lv').value = String(config.targetLevel || 3100);
     $('#txt-notes').value = config.notes || '';
@@ -1925,6 +1984,35 @@
     const r = await hub.setPerfMode({ accountId: activeAccountId, muted: !currentMuted });
     applyAccountsState(r);
   };
+  async function abrirPainelRadarExt() {
+    const res = await hub.openRadarPopup(activeAccountId);
+    if (!res?.ok) {
+      addFarmEvent('info', `Não foi possível abrir o Radar de Mercado (${res?.error || 'erro'}).`, activeAccountId);
+    } else if (config.radarExtEnabled === false) {
+      config.radarExtEnabled = true;
+      if ($('#chk-radar-ext')) $('#chk-radar-ext').checked = true;
+      if ($('#chk-radar-ext-card')) $('#chk-radar-ext-card').checked = true;
+      const b = $('#radar-ext-badge');
+      if (b) { b.textContent = 'Extensão v2.1'; b.classList.add('on'); }
+      saveConfig();
+    }
+  }
+  async function alternarRadarExt(enabled) {
+    config.radarExtEnabled = !!enabled;
+    if ($('#chk-radar-ext')) $('#chk-radar-ext').checked = config.radarExtEnabled;
+    if ($('#chk-radar-ext-card')) $('#chk-radar-ext-card').checked = config.radarExtEnabled;
+    const b = $('#radar-ext-badge');
+    if (b) {
+      b.textContent = config.radarExtEnabled ? 'Extensão v2.1' : 'Desligada';
+      b.classList.toggle('on', config.radarExtEnabled);
+    }
+    await hub.setRadarExt(config.radarExtEnabled);
+    saveConfig();
+  }
+  if ($('#btn-radar-popup')) $('#btn-radar-popup').onclick = abrirPainelRadarExt;
+  if ($('#btn-radar-popup-card')) $('#btn-radar-popup-card').onclick = abrirPainelRadarExt;
+  if ($('#chk-radar-ext-card')) $('#chk-radar-ext-card').onchange = () => alternarRadarExt($('#chk-radar-ext-card').checked);
+
   $('#btn-rotom-cockpit').onclick = async () => {
     const res = await hub.openRotomCockpit(activeAccountId);
     if (!res?.ok) {
@@ -1967,6 +2055,21 @@
   $('#btn-view-matches').onclick = () => { feedView = 'matches'; renderFeed(); };
   $('#btn-view-all').onclick = () => { feedView = 'all'; renderFeed(); };
   $('#btn-clear-feed').onclick = () => { feedMatches = []; feedAll = []; seenDealKeys.clear(); renderFeed(); };
+  if ($('#inp-feed-search')) {
+    $('#inp-feed-search').addEventListener('input', (e) => {
+      feedSearch = e.target.value || '';
+      renderFeed();
+    });
+  }
+  document.querySelectorAll('#feed-filter-chips .chip-filter').forEach((chip) => {
+    chip.onclick = () => {
+      feedFilter = chip.dataset.filter || 'all';
+      document.querySelectorAll('#feed-filter-chips .chip-filter').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+      });
+      renderFeed();
+    };
+  });
 
   $('#btn-toggle-form').onclick = () => {
     const box = $('#new-rule-box');
@@ -1992,6 +2095,8 @@
       alcMin: Number($('#r-alc').value) || 1,
       apenasShiny: $('#r-shiny').checked,
       apenasMega: $('#r-mega').checked,
+      apenasZMove: !!$('#r-zmove')?.checked,
+      apenasAoe: !!$('#r-aoe')?.checked,
       apenasComPassiva: $('#r-passiva').checked,
       semOutland: false,
       ordemServidor: 'baratos',
@@ -2045,6 +2150,9 @@
     await hub.setRotomExt(config.rotomExtEnabled);
     saveConfig();
   };
+  if ($('#chk-radar-ext')) {
+    $('#chk-radar-ext').onchange = () => alternarRadarExt($('#chk-radar-ext').checked);
+  }
 
   // Calc & Comparador A x B & Analisador Enxuto
   $('#c-busca').addEventListener('input', () => { currentCalcRefino = null; });

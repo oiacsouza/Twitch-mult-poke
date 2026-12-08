@@ -1,0 +1,76 @@
+{
+"update_url": "https://clients2.google.com/service/update2/crx",
+
+  "manifest_version": 3,
+  "name": "Radar de Mercado · pokeidle.io",
+  "short_name": "Radar de Mercado",
+  "version": "2.1.0",
+  "description": "Assistente do pokeidle.io: avalia os anúncios do Mercado, alertas, compra por regra, reabastecer e tempo para o nível.",
+  "icons": {
+    "16": "icones/16.png",
+    "48": "icones/48.png",
+    "128": "icones/128.png"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://vgxjjgqnwauhcghcrfvf.supabase.co/*",
+    "https://radar-pokeidle.github.io/*"
+  ],
+  "background": {
+    "service_worker": "fundo.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pokeidle.io/*"
+      ],
+      "js": [
+        "gancho.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://pokeidle.io/*"
+      ],
+      "js": [
+        "motor.js",
+        "local.js",
+        "reabastecer.js",
+        "nivel.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://pokeidle.io/*"
+      ],
+      "js": [
+        "cartao.js",
+        "etiquetas.js",
+        "janelas.js",
+        "telas.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "popup.html"
+      ],
+      "matches": [
+        "https://pokeidle.io/*"
+      ]
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Radar de Mercado"
+  }
+}

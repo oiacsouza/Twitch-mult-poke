@@ -59,7 +59,8 @@ const UI_PRELOAD = path.join(__dirname, 'preload.js');
 const GAME_PRELOAD = path.join(__dirname, 'game-preload.js');
 const HUNT_EXT_DIR = path.join(__dirname, 'extensions', 'hunt-for-pokeidle');
 const ROTOM_EXT_DIR = path.join(__dirname, 'extensions', 'rotom-sniper');
-const EXTENSION_DIRS = { hunt: HUNT_EXT_DIR, rotom: ROTOM_EXT_DIR };
+const RADAR_EXT_DIR = path.join(__dirname, 'extensions', 'radar-de-mercado');
+const EXTENSION_DIRS = { hunt: HUNT_EXT_DIR, rotom: ROTOM_EXT_DIR, radar: RADAR_EXT_DIR };
 const APP_ICON = path.join(__dirname, 'assets', 'pokeidle.png');
 const WATCHLIST_FILE = () => path.join(app.getPath('userData'), IS_MINI ? 'pokeidle-mini-config.json' : 'pokeidle-hub-config.json');
 
@@ -83,6 +84,7 @@ let activeAccountId = IS_MINI ? 'c2' : 'c1';
 let autoReloadEnabled = true;
 let huntExtEnabled = !IS_MINI;
 let rotomExtEnabled = !IS_MINI;
+let radarExtEnabled = !IS_MINI;
 let ultraLightEnabled = IS_MINI;
 let lanEnabled = IS_MINI;
 let lanPort = Number(process.env.POKEIDLE_LAN_PORT) || 4789;
@@ -646,6 +648,7 @@ function createEmptyTelemetry() {
 const configuredPartitions = new Set();
 const extIdByKey = new Map();
 const rotomCockpitByPartition = new Map();
+const radarPopupByPartition = new Map();
 let quittingInProgress = false;
 let didFlushOnQuit = false;
 let lastStorageFlushAt = 0;
@@ -675,12 +678,13 @@ function agendarFlushSessao(minIntervalMs = 45000) {
 }
 
 function encerrarJanelasEViewsSecundarias() {
-  for (const win of [...rotomCockpitByPartition.values()]) {
+  for (const win of [...rotomCockpitByPartition.values(), ...radarPopupByPartition.values()]) {
     try {
       if (win && !win.isDestroyed()) win.destroy();
     } catch {}
   }
   rotomCockpitByPartition.clear();
+  radarPopupByPartition.clear();
 
   for (const win of BrowserWindow.getAllWindows()) {
     if (win !== mainWindow && !win.isDestroyed()) {
@@ -790,6 +794,7 @@ async function sincronizarExtensaoParticao(kind, particao, ativar) {
 async function sincronizarExtensao(kind, ativar) {
   if (kind === 'hunt') huntExtEnabled = !!ativar;
   else if (kind === 'rotom') rotomExtEnabled = !!ativar;
+  else if (kind === 'radar') radarExtEnabled = !!ativar;
   const alvos = new Set([...configuredPartitions, ACCOUNT_SLOTS[0].partition]);
   let ok = true;
   for (const particao of alvos) {
@@ -824,7 +829,7 @@ async function abrirCockpitRotom(accountId) {
     title: `Rotom Sniper — ${acc.label}`,
     icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
     autoHideMenuBar: true,
-    backgroundColor: '#130b10',
+    backgroundColor: '#0b0e14',
     webPreferences: {
       partition: acc.partition,
       nodeIntegration: false,
@@ -836,6 +841,50 @@ async function abrirCockpitRotom(accountId) {
   win.on('page-title-updated', (ev) => ev.preventDefault());
   win.on('closed', () => rotomCockpitByPartition.delete(acc.partition));
   await win.loadURL(`chrome-extension://${extId}/cockpit.html`);
+  return { ok: true, extId };
+}
+
+async function abrirRadarMercadoPopup(accountId) {
+  const acc = getAccount(accountId || activeAccountId);
+  if (!acc) return { ok: false, error: 'Conta inválida' };
+  const existing = radarPopupByPartition.get(acc.partition);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return { ok: true, reused: true };
+  }
+  radarExtEnabled = true;
+  await configurarSessaoParticao(acc.partition);
+  await sincronizarExtensaoParticao('radar', acc.partition, true);
+  const extId = extIdByKey.get(`radar:${acc.partition}`);
+  if (!extId) return { ok: false, error: 'Extensão Radar de Mercado não encontrada' };
+
+  const win = new BrowserWindow({
+    width: 390,
+    height: 700,
+    minWidth: 340,
+    minHeight: 500,
+    show: !IS_SMOKE,
+    title: `Radar de Mercado — ${acc.label}`,
+    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
+    autoHideMenuBar: true,
+    backgroundColor: '#121722',
+    webPreferences: {
+      partition: acc.partition,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  radarPopupByPartition.set(acc.partition, win);
+  win.on('page-title-updated', (ev) => ev.preventDefault());
+  win.on('closed', () => radarPopupByPartition.delete(acc.partition));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  await win.loadURL(`chrome-extension://${extId}/popup.html`);
   return { ok: true, extId };
 }
 
@@ -870,6 +919,7 @@ async function configurarSessaoParticao(particao) {
   }
   await sincronizarExtensaoParticao('hunt', particao, huntExtEnabled);
   await sincronizarExtensaoParticao('rotom', particao, rotomExtEnabled);
+  await sincronizarExtensaoParticao('radar', particao, radarExtEnabled);
 }
 
 function getAccount(id = activeAccountId) {
@@ -951,6 +1001,7 @@ function persistirEstadoContasConfig() {
     ultraLightEnabled,
     huntExtEnabled,
     rotomExtEnabled,
+    radarExtEnabled,
     autoReloadOnUpdate: autoReloadEnabled,
     lanEnabled,
     lanPort,
@@ -1084,6 +1135,7 @@ async function conectarConta(accountId, opts = {}) {
       url: wc.getURL(),
       huntExtLoaded: !!extIdByKey.get(`hunt:${acc.partition}`),
       rotomExtLoaded: !!extIdByKey.get(`rotom:${acc.partition}`),
+      radarExtLoaded: !!extIdByKey.get(`radar:${acc.partition}`),
     });
     broadcastAccountsState();
     agendarFlushSessao(45000);
@@ -1422,12 +1474,14 @@ async function alternarExtensaoERecarregar(kind, enabled) {
       acc.view.webContents.reload();
     }
   }
-  return { ok, active: kind === 'hunt' ? huntExtEnabled : rotomExtEnabled };
+  return { ok, active: kind === 'hunt' ? huntExtEnabled : kind === 'rotom' ? rotomExtEnabled : radarExtEnabled };
 }
 
 ipcMain.handle('hub:set-hunt-ext', (_ev, enabled) => alternarExtensaoERecarregar('hunt', enabled));
 ipcMain.handle('hub:set-rotom-ext', (_ev, enabled) => alternarExtensaoERecarregar('rotom', enabled));
+ipcMain.handle('hub:set-radar-ext', (_ev, enabled) => alternarExtensaoERecarregar('radar', enabled));
 ipcMain.handle('hub:open-rotom-cockpit', (_ev, accountId) => abrirCockpitRotom(accountId));
+ipcMain.handle('hub:open-radar-popup', (_ev, accountId) => abrirRadarMercadoPopup(accountId));
 
 ipcMain.handle('hub:fetch-tracker', async (_ev, nickRaw) => {
   const nick = String(nickRaw || '').trim().replace(/[^a-zA-Z0-9_.\- ]/g, '').slice(0, 24);
@@ -1561,6 +1615,7 @@ function getMetricsSnapshot() {
     ultraLight: ultraLightEnabled,
     huntExtActive: huntExtEnabled,
     rotomExtActive: rotomExtEnabled,
+    radarExtActive: radarExtEnabled,
     isMini: IS_MINI,
     noGpu: NO_GPU,
     platform: process.platform,
@@ -1575,6 +1630,7 @@ ipcMain.handle('hub:get-app-info', () => ({
   platform: process.platform,
   huntExtEnabled,
   rotomExtEnabled,
+  radarExtEnabled,
   ultraLightEnabled,
   lanEnabled,
   lanPort,
@@ -1683,6 +1739,7 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
         ultraLightEnabled,
         huntExtEnabled,
         rotomExtEnabled,
+        radarExtEnabled,
         accounts: getAccountsSnapshot(),
       }),
       connectAccount: async (accountId, body = {}) => {
@@ -1727,6 +1784,11 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
           await sincronizarExtensao('rotom', !!enabled);
           persistirEstadoContasConfig();
           return { rotomExtEnabled };
+        }
+        if (action === 'radar-ext') {
+          await sincronizarExtensao('radar', !!enabled);
+          persistirEstadoContasConfig();
+          return { radarExtEnabled };
         }
         const acc = getAccount(accountId || activeAccountId);
         if (action === 'reload' && acc?.view && !acc.view.webContents.isDestroyed()) {
@@ -1884,6 +1946,8 @@ app.whenReady().then(async () => {
   else if (IS_MINI) huntExtEnabled = false;
   if (typeof cfg?.rotomExtEnabled === 'boolean') rotomExtEnabled = cfg.rotomExtEnabled;
   else if (IS_MINI) rotomExtEnabled = false;
+  if (typeof cfg?.radarExtEnabled === 'boolean') radarExtEnabled = cfg.radarExtEnabled;
+  else if (IS_MINI) radarExtEnabled = false;
   if (typeof cfg?.ultraLightEnabled === 'boolean') ultraLightEnabled = cfg.ultraLightEnabled;
   else if (IS_MINI) ultraLightEnabled = true;
 
@@ -1920,7 +1984,7 @@ app.whenReady().then(async () => {
     title: IS_MINI ? 'PokeIdle Mini — Debian Ultra-Leve' : 'PokeIdle Hub — 4 Contas & Radar de Mercado',
     icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
     autoHideMenuBar: true,
-    backgroundColor: '#130b10',
+    backgroundColor: '#0b0e14',
     webPreferences: {
       preload: UI_PRELOAD,
       nodeIntegration: false,
@@ -1969,7 +2033,7 @@ app.whenReady().then(async () => {
   if (IS_SMOKE) {
     const c1 = accounts.get('c1');
     const dexSize = Object.keys(JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'pokedex.json'), 'utf8'))).length;
-    console.log(`[SMOKE] mode=${IS_MINI ? 'mini' : 'full'} pokedex=${dexSize} huntExtLoaded=${!!extIdByKey.get('hunt:' + c1.partition)} rotomExtLoaded=${!!extIdByKey.get('rotom:' + c1.partition)} slots=${ACCOUNT_SLOTS.length} lanOk=${lanServerInfo.ok}`);
+    console.log(`[SMOKE] mode=${IS_MINI ? 'mini' : 'full'} pokedex=${dexSize} huntExtLoaded=${!!extIdByKey.get('hunt:' + c1.partition)} rotomExtLoaded=${!!extIdByKey.get('rotom:' + c1.partition)} radarExtLoaded=${!!extIdByKey.get('radar:' + c1.partition)} slots=${ACCOUNT_SLOTS.length} lanOk=${lanServerInfo.ok}`);
     mainWindow.webContents.on('did-finish-load', () => {
       console.log('[SMOKE] UI carregada');
     });
@@ -2053,12 +2117,32 @@ app.whenReady().then(async () => {
         sincronizarVisibilidadeContas();
         console.log(`[SMOKE] headlessTicks=${ticks} noElectronUA=${!/Electron/i.test(probe.ua)} snapOk=${!!snapRes.ok} lanApiOk=${lanApiOk}`);
 
+        let radarPopupOk = true;
+        const radarLoaded = !!extIdByKey.get('radar:' + c1.partition);
+        if (!IS_MINI && radarLoaded) {
+          const rOpen = await abrirRadarMercadoPopup('c1');
+          const rWin = radarPopupByPartition.get(c1.partition);
+          let radarProbe = { ok: false };
+          if (rOpen?.ok && rWin && !rWin.isDestroyed()) {
+            radarProbe = await rWin.webContents.executeJavaScript(`({
+              ok: !!document.getElementById('ligado') && !!document.getElementById('travar'),
+              totalEl: !!document.getElementById('total'),
+              title: document.querySelector('.topo')?.textContent?.trim() || ''
+            })`, true).catch((e) => ({ ok: false, err: e.message }));
+            rWin.close();
+          }
+          radarPopupOk = !!radarProbe?.ok;
+          console.log('[SMOKE] radarPopup:', JSON.stringify(radarProbe));
+        }
+
         const huntExpected = IS_MINI ? true : (!!probe.huntObj && !!probe.huntHook);
         const rotomExpected = IS_MINI ? true : (!!probe.rotomItemsDb && !!rotomCockpitOk);
+        const radarExpected = IS_MINI ? true : (radarLoaded && radarPopupOk);
         const ok = !!probe.hooked
           && !!probe.autoReloadWatcher
           && huntExpected
           && rotomExpected
+          && radarExpected
           && !!probe.wsConstructOk
           && !!trRes?.jogador?.nick
           && probe.hasWs === 'function'

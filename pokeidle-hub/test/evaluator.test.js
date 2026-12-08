@@ -317,4 +317,40 @@ assert.equal(ev.filtrarLinhasMercadoAbertas({ t: 'market', aba: 'vitrine', linha
 assert.equal(ev.filtrarLinhasMercadoAbertas({ t: 'market', aba: 'vitrine', linhas: [anuncioOmastarOk] }, 'sucodesaco').length, 1);
 assert.equal(ev.filtrarLinhasMercadoAbertas({ t: 'market', aba: 'favoritos', linhas: [{ ...anuncioOmastarOk, estado: 'aberto' }] }, 'sucodesaco').length, 1);
 
-console.log(`evaluator.test.js PASS (${totalEspecies} especies, Blastoise=30560, Starmie=25347, RhyperiorPvP=57498/Outland1521=6025, Parser+Time+Prompt=${promptEnxuto.length}chars, FilterGuard=OK)`);
+// 10. Filtros Z-Move / AoE e novos presets Mega Meta
+const regraMegaMeta = ev.PRESETS_PADRAO.find((r) => r.id === 'preset-radar-mega-meta');
+const regraZMove = ev.PRESETS_PADRAO.find((r) => r.id === 'preset-radar-zmove-aoe');
+assert.ok(regraMegaMeta && regraZMove);
+const anuncioTtarZ = {
+  id: 'z1',
+  tipo: 'pokemon',
+  moeda: 'orb',
+  preco: 13000,
+  vendedor: 'TopSeller',
+  ficha: {
+    speciesId: 3248,
+    nome: 'Mega Tyranitar',
+    level: 2200,
+    potencia: 1,
+    quality: 1.15,
+    shiny: true,
+    tmElemental: 'ROCK',
+    tmAoe: true,
+    ivs: { hp: 22, atk: 28, def: 20, spAtk: 15, spDef: 20, speed: 25 },
+  },
+};
+assert.equal(ev.avaliarAnuncio(anuncioTtarZ, [regraMegaMeta, regraZMove], pokedex).matched.length, 2);
+assert.equal(
+  ev.avaliarAnuncio({ ...anuncioTtarZ, ficha: { ...anuncioTtarZ.ficha, tmElemental: null, tmAoe: false } }, [regraZMove], pokedex).matched.length,
+  0,
+);
+assert.equal(
+  ev.anuncioBateRegra(ev.resumoFicha(anuncioTtarZ, pokedex), { ativa: true, moeda: 'orb', apenasAoe: true }),
+  true,
+);
+assert.equal(
+  ev.anuncioBateRegra(ev.resumoFicha({ ...anuncioTtarZ, ficha: { ...anuncioTtarZ.ficha, tmAoe: false } }, pokedex), { ativa: true, moeda: 'orb', apenasAoe: true }),
+  false,
+);
+
+console.log(`evaluator.test.js PASS (${totalEspecies} especies, Blastoise=30560, Starmie=25347, RhyperiorPvP=57498/Outland1521=6025, Parser+Time+Prompt=${promptEnxuto.length}chars, FilterGuard+ZMoveAoE=OK)`);

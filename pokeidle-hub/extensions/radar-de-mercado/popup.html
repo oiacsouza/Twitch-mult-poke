@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; width: 320px; font: 13px/1.45 system-ui, sans-serif; background: #1c1015; color: #f6ece6; }
+  .topo { padding: 12px 14px; background: linear-gradient(180deg, #c06f48, #a2573a); font-weight: 700; }
+  .topo small { display: block; font-weight: 500; color: #ffe2b8; }
+  .corpo { padding: 12px 14px; display: grid; gap: 10px; }
+  .linha { display: flex; justify-content: space-between; color: #cdb3b6; }
+  .linha b { color: #f6ece6; }
+  label { display: flex; gap: 8px; align-items: center; }
+  button, a.botao { border: 0; border-radius: 999px; padding: 7px 12px; background: #9356dc; color: #fff; font-weight: 600; cursor: pointer; text-align: center; text-decoration: none; }
+  a.botao { background: #3a222d; }
+  button.perigo { background: #a8323e; }
+  button.secundario { background: #3a222d; }
+  .erro { color: #ff7a7a; font-size: 12px; }
+  .aviso { color: #93767c; font-size: 11px; }
+  details { border: 1px solid #57323f; border-radius: 10px; padding: 8px 10px; }
+  summary { cursor: pointer; font-weight: 600; }
+  .grade { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+  .grade label { flex-direction: column; align-items: stretch; gap: 2px; font-size: 11px; color: #cdb3b6; }
+  /* selects com nomes compridos de item alargavam a grade e o menu ganhava rolagem para o lado */
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { overflow-x: hidden; }
+  .grade > *, .grade label { min-width: 0; }
+  input[type=text], input[type=number], select { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+  input[type=text], input[type=number], select { background: #2a1820; color: #f6ece6; border: 1px solid #57323f; border-radius: 6px; padding: 4px 6px; font: inherit; }
+  .reg { font-size: 11px; color: #cdb3b6; max-height: 110px; overflow: auto; }
+  .reg div { border-top: 1px solid #3a222d; padding: 2px 0; }
+  .nova { display: block; padding: 8px 14px; background: #f0b93a; color: #2a1820; font-weight: 700; text-decoration: none; }
+  .nova small { display: block; font-weight: 500; }
+  .nova[hidden] { display: none; }
+  .passos { padding: 10px 14px 12px; background: #3a2a12; border-bottom: 2px solid #f0b93a; font-size: 12px; line-height: 1.45; }
+  .passos[hidden] { display: none; }
+  .passos b { color: #f0b93a; }
+  .passos ol { margin: 6px 0 8px; padding-left: 18px; }
+  .passos li { margin: 3px 0; }
+  .passos button { width: 100%; margin: 2px 0 6px; padding: 7px; border: 0; border-radius: 8px; background: #f0b93a; color: #2a1820; font-weight: 700; cursor: pointer; }
+  .passos a { color: #f0b93a; }
+  /* dentro do jogo (janela flutuante): a janela já tem título e largura própria */
+  .embutido body { width: auto; }
+  .embutido .topo { display: none; }
+</style>
+</head>
+<body>
+  <div class="topo">Radar de Mercado<small>para pokeidle.io</small></div>
+  <a id="novaVersao" class="nova" href="https://radar-pokeidle.github.io/extensao/#atualizar" target="_blank" rel="noopener" hidden></a>
+  <!-- 07/12/2026: clicar na faixa já baixa o .zip; os passos ficam aqui, sem precisar ir ao site -->
+  <div id="passosVersao" class="passos" hidden>
+    <b>Baixando a versão nova…</b>
+    <ol>
+      <li>Nos Downloads, botão direito no <b>radar-de-mercado-extensao.zip</b> → Extrair Tudo…</li>
+      <li>Em Procurar…, escolha a <b>mesma pasta</b> de quando instalou → Extrair → Substituir os arquivos.</li>
+      <li>Volte aqui e clique no botão abaixo.</li>
+    </ol>
+    <button id="recarregarExtensao">Já extraí · recarregar a extensão</button>
+    <a id="baixarDeNovo" href="#">Baixar de novo</a> ·
+    <a href="https://radar-pokeidle.github.io/extensao/#atualizar" target="_blank" rel="noopener">Guia com fotos no site</a>
+  </div>
+  <div class="corpo">
+    <div class="linha"><span>Anúncios avaliados</span><b id="total">—</b></div>
+    <div class="linha"><span>Atualizado</span><b id="quando">—</b></div>
+    <div id="erro" class="erro"></div>
+    <label><input type="checkbox" id="ligado"> Etiquetas nos cards do mercado</label>
+    <label><input type="checkbox" id="alertas"> Avisar ÓTIMO e EXCEPCIONAL novos</label>
+    <label title="Com o jogo aberto, o Radar pede ao jogo a página de anúncios novos uma vez por minuto em cada moeda. Desligado, ele só avalia o que você mesmo folhear no Mercado, e os alertas e a compra de Pokémon passam a ver só isso."><input type="checkbox" id="acompanhar"> Acompanhar os anúncios novos</label>
+
+    <details id="caixaApoio">
+      <summary>★ Apoiador <span id="statusApoio" class="aviso"></span></summary>
+      <div class="aviso" style="margin-top:6px">Quem apoia o Radar libera o alerta de preço e a compra automática de itens aqui e as ferramentas avançadas no site. Cole o código que você recebeu ao apoiar (RADAR-…).</div>
+      <div class="grade" style="grid-template-columns:1fr auto">
+        <input type="text" id="chave" placeholder="RADAR-XXXX-XXXX-XXXX-XXXX" autocomplete="off">
+        <button id="salvarChave">Salvar</button>
+      </div>
+      <a href="https://radar-pokeidle.github.io/apoiar/" target="_blank" rel="noopener" style="display:block;margin-top:8px;font-size:11px;color:#f0b93a">Ainda não apoia? Veja como apoiar →</a>
+    </details>
+
+    <details id="caixaAlertas">
+      <summary>Alertas sob medida</summary>
+      <div class="aviso" style="margin-top:4px">Monte a sua regra: deixe em branco o que não importa. Avisa cada anúncio novo que bater em tudo.</div>
+      <div class="grade">
+        <label>Espécie<input type="text" id="aEspecie" placeholder="qualquer"></label>
+        <label>Moeda<select id="aMoeda"><option value="g">gemas</option><option value="c">coins</option></select></label>
+        <label>Nota mínima<input type="number" id="aNota" step="0.1" min="0" max="10"></label>
+        <label>Preço máximo<input type="number" id="aPreco" min="1"></label>
+        <label>Potência mínima<select id="aPot"><option value="">qualquer</option><option value="2">P2+</option><option value="3">P3+</option><option value="4">P4+</option><option value="5">P5</option></select></label>
+        <label>Nível mínimo<input type="number" id="aNivel" min="1"></label>
+        <label>Veredito mínimo<select id="aVeredito"><option value="">qualquer</option><option value="justo">JUSTO</option><option value="bom">BOM</option><option value="otimo">ÓTIMO</option><option value="excepcional">EXCEPCIONAL</option></select></label>
+        <label>Abaixo do mercado (%)<input type="number" id="aAbaixo" min="1" max="99" placeholder="ex.: 20"></label>
+        <label style="grid-column:1/-1;flex-direction:row;align-items:center"><input type="checkbox" id="aShiny" style="width:auto"> Só shiny</label>
+      </div>
+      <button id="addAlerta" class="secundario" style="margin-top:6px;width:100%">Adicionar regra</button>
+      <div id="listaAlertas" class="reg"></div>
+    </details>
+
+    <details id="caixaItens">
+      <summary>Alerta de preço de item <span class="aviso">(apoiador)</span></summary>
+      <div class="grade">
+        <label>Item<select id="iItem"></select></label>
+        <label>Moeda<select id="iMoeda"><option value="g">gemas</option><option value="c">coins</option></select></label>
+        <label>Avisar quando custar até<input type="number" id="iPreco" min="1"></label>
+        <div id="iAgora" class="aviso" style="align-self:end"></div>
+      </div>
+      <button id="addItem" class="secundario" style="margin-top:6px;width:100%">Adicionar alerta</button>
+      <div id="listaItens" class="reg"></div>
+      <div class="aviso" style="margin-top:4px">Olha o anúncio mais barato de cada item a cada 15 minutos, com o jogo aberto. Só avisa, não compra.</div>
+    </details>
+
+    <details id="caixaCompra">
+      <summary>Compra automática</summary>
+      <label style="margin-top:8px"><input type="checkbox" id="cLigado"> Ligada</label>
+      <div class="grade">
+        <label>Moeda<select id="cMoeda"><option value="g">gemas</option><option value="c">coins</option></select></label>
+        <label>Veredito mínimo<select id="cVeredito"><option value="excepcional">EXCEPCIONAL</option><option value="otimo">ÓTIMO</option><option value="bom">BOM</option></select></label>
+        <label>Preço máx. por compra<input type="number" id="cPreco" min="1"></label>
+        <label>Gasto máx. por dia<input type="number" id="cGasto" min="1"></label>
+        <label>Compras por dia<input type="number" id="cCompras" min="1" max="50"></label>
+        <label>Só estas espécies<input type="text" id="cEspecies" placeholder="vírgula; vazio = todas"></label>
+      </div>
+      <button id="salvarCompra" style="margin-top:6px;width:100%">Salvar regras</button>
+      <div class="aviso" style="margin-top:4px">Compra só anúncios novos, um por vez, com o jogo aberto. Três recusas seguidas pausam 30 min.</div>
+      <div class="linha" style="margin-top:6px"><span>Hoje</span><b id="hoje">—</b></div>
+      <div id="registro" class="reg"></div>
+    </details>
+
+    <details id="caixaCompraItens">
+      <summary>Compra automática de itens <span class="aviso">(apoiador)</span></summary>
+      <label style="margin-top:8px"><input type="checkbox" id="ciLigado"> Ligada</label>
+      <div class="grade">
+        <label>Item<select id="ciItem"></select></label>
+        <label>Moeda<select id="ciMoeda"><option value="g">gemas</option><option value="c">coins</option></select></label>
+        <label>Preço máx. por unidade<input type="number" id="ciPreco" min="1"></label>
+        <label>Unidades por dia<input type="number" id="ciQtd" min="1" value="10"></label>
+      </div>
+      <div id="ciAgora" class="aviso" style="margin-top:4px"></div>
+      <button id="ciAdd" class="secundario" style="margin-top:6px;width:100%">Adicionar item</button>
+      <div id="ciLista" class="reg"></div>
+      <div class="aviso" style="margin-top:4px">Compra o anúncio mais barato do item quando ele está no seu preço ou abaixo, até as unidades do dia. Olha cada item a cada 20 segundos, com o jogo aberto.</div>
+    </details>
+
+    <details id="caixaNivel">
+      <summary>Tempo para o nível</summary>
+      <div id="nvTreinador" class="reg" style="margin-top:6px"></div>
+      <label style="margin-top:4px">Nível-alvo do treinador<input type="number" id="nvAlvoTr" min="2" max="10000" style="width:90px"></label>
+      <div id="nvPokemon" class="reg" style="margin-top:8px"></div>
+      <label style="margin-top:4px">Nível-alvo do pokémon<input type="number" id="nvAlvoPk" min="2" max="10000" style="width:90px"></label>
+      <div class="aviso" style="margin-top:4px">XP por hora dos últimos 30 minutos caçando, com o jogo aberto. A previsão supõe o mesmo ritmo até lá.</div>
+    </details>
+
+    <details id="caixaReabastecer">
+      <summary>Reabastecer bolas, poções e revives</summary>
+      <label style="margin-top:8px"><input type="checkbox" id="rbLigado"> Ligado</label>
+      <div class="grade">
+        <label style="grid-column:1/-1">Item da loja<select id="rbItem"></select></label>
+        <label>Abaixo de<input type="number" id="rbMinimo" min="0" placeholder="ex.: 500"></label>
+        <label>Compra até ter<input type="number" id="rbAlvo" min="1" placeholder="ex.: 3000"></label>
+        <label style="grid-column:1/-1" title="Sem reserva, o reabastecer pode usar todas as suas coins.">Nunca gastar as últimas (coins; vazio = pode usar todas)<input type="number" id="rbReserva" min="0" placeholder="0"></label>
+      </div>
+      <button id="rbAdd" class="secundario" style="margin-top:6px;width:100%">Adicionar regra</button>
+      <div id="rbLista" class="reg"></div>
+      <div id="rbAgora" class="aviso" style="margin-top:4px"></div>
+      <div class="aviso" style="margin-top:4px">Compra na loja do jogo, em coins, como o botão "comprar": quando o item fica abaixo do número, compra até chegar no outro. Uma compra por vez, com o jogo aberto. A lista de itens aparece depois de abrir o jogo.</div>
+    </details>
+
+    <button id="travar" class="perigo">🔒 Travar todas as compras</button>
+    <button id="agora">Atualizar agora</button>
+    <a class="botao" href="https://radar-pokeidle.github.io/mercado/" target="_blank" rel="noopener">Abrir o site</a>
+    <div class="aviso">Ferramenta independente, sem ligação oficial com o jogo. Use por sua conta e risco.</div>
+  </div>
+  <script src="popup.js"></script>
+  <script src="popup-itens.js"></script>
+  <script src="popup-reabastecer.js"></script>
+  <script src="popup-nivel.js"></script>
+</body>
+</html>

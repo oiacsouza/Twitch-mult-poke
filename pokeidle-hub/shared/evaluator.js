@@ -179,6 +179,8 @@
     if (!regra || regra.ativa === false) return false;
     if (regra.apenasShiny && !resumo.shiny) return false;
     if (regra.apenasMega && !resumo.mega) return false;
+    if (regra.apenasZMove && !resumo.tmElemental) return false;
+    if (regra.apenasAoe && !resumo.tmAoe) return false;
     if (regra.semOutland && resumo.outland) return false;
     if (regra.potMin && resumo.potencia < Number(regra.potMin)) return false;
     if (regra.qualMin && resumo.quality < Number(regra.qualMin)) return false;
@@ -396,14 +398,14 @@
 
   const PERFIL_TIME_PADRAO = {
     nick: 'sucodesaco',
-    posicao: 758,
-    winratePct: 51.9,
+    posicao: 601,
+    winratePct: 51.6,
     meleeCount: 4,
-    objetivo: 'Backline 3🏹+ / Passiva / Mega para Top 500',
+    objetivo: 'Mega Meta (Ttar / Zard Y / Blast) com Z-Move/AoE para Top 500',
     blastoisePwr1500: 38630,
-    timeResumo: 'Blastoise 2🏹 | Shiny Clefable 1🗡️ | Shiny Infernape 1🗡️ | Shiny Wormadam Trash 1🗡️ | Shiny Abomasnow 1🗡️',
-    counters: ['Mega Charizard X (19.9% WR)', 'Mega Blastoise (27.0% WR)', 'Mega Garchomp (28.7% WR)'],
-    tiposJaNoTime: ['FIRE', 'FIGHTING', 'BUG', 'STEEL', 'GRASS', 'ICE', 'FAIRY', 'WATER'],
+    timeResumo: 'Shiny Whiscash 1🗡️ | Shiny Infernape 1🗡️ | Shiny Abomasnow 1🗡️ | Shiny Clefable 1🗡️ | Shiny Magnezone 4🏹',
+    counters: ['Mega Charizard X (27.0% WR)', 'Mega Charizard Y (36.2% WR)', 'Mega Blastoise (39.7% WR)'],
+    tiposJaNoTime: ['WATER', 'GROUND', 'FIRE', 'FIGHTING', 'GRASS', 'ICE', 'FAIRY', 'ELECTRIC', 'STEEL'],
   };
 
   function analisarParaTime(resumoOuPk, perfilArg, pokedexMap) {
@@ -607,6 +609,48 @@
   }
 
   const PRESETS_PADRAO = [
+    {
+      id: 'preset-radar-mega-meta',
+      nome: 'Mega Meta S+/S/A ✨ (Ttar · Zard Y · Blast · Meganium)',
+      ativa: true,
+      especies: 'mega tyranitar, mega charizard y, mega blastoise, mega meganium, mega swampert, mega garchomp, mega gyarados, mega dragonite, mega venusaur',
+      apenasShiny: true,
+      apenasMega: true,
+      apenasZMove: false,
+      apenasAoe: false,
+      apenasComPassiva: false,
+      semOutland: false,
+      alcMin: 1,
+      potMin: 1,
+      qualMin: 0,
+      nvMax: 0,
+      moeda: 'orb',
+      precoMaxOrb: 15000,
+      precoMaxGold: 0,
+      buscaServidor: '',
+      ordemServidor: 'baratos',
+    },
+    {
+      id: 'preset-radar-zmove-aoe',
+      nome: 'Carry Shiny c/ ⚡ Z-Move (<= 16.000 💎)',
+      ativa: true,
+      especies: '',
+      apenasShiny: true,
+      apenasMega: false,
+      apenasZMove: true,
+      apenasAoe: false,
+      apenasComPassiva: false,
+      semOutland: false,
+      alcMin: 1,
+      potMin: 1,
+      qualMin: 0,
+      nvMax: 0,
+      moeda: 'orb',
+      precoMaxOrb: 16000,
+      precoMaxGold: 0,
+      buscaServidor: '',
+      ordemServidor: 'baratos',
+    },
     {
       id: 'preset-ranged-anti-zard',
       nome: 'Backline 3🏹+ ✨ Shiny (Top 500)',
