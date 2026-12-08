@@ -30,6 +30,12 @@ const repararSlotEmAndamento = new Set();
 // Padrão: Painel Oculto + Ultra-Eco + C1 Fixa + Rodízio C2-C4 (só 3 players pro i3-5005U)
 let modoUltraEco = localStorage.getItem('modoUltraEco') !== 'false';
 let modoOculto = localStorage.getItem('ocultarPlayers') !== 'false';
+if (!localStorage.getItem('perfilFarmMigradoV2')) {
+  if (localStorage.getItem('perfilFarm') === '4-2') {
+    localStorage.setItem('perfilFarm', 'rot-1');
+  }
+  localStorage.setItem('perfilFarmMigradoV2', '1');
+}
 let perfilFarm = localStorage.getItem('perfilFarm') || 'rot-1';
 
 const ULTRA_ECO_CSS = `
@@ -91,7 +97,7 @@ function atualizarVisualModoOculto() {
     btnOcultarPlayers.style.borderColor = modoOculto ? '#00c853' : '#4b4b54';
     btnOcultarPlayers.style.color = modoOculto ? '#00c853' : '#e4e4e7';
   }
-  try { window.twitchMod?.setWebviewFps?.(modoOculto ? 2 : 15); } catch {}
+  try { window.twitchMod?.setWebviewFps?.(modoOculto ? 1 : 15); } catch {}
   renderizarPainelOculto();
 }
 
@@ -255,6 +261,8 @@ if (btnSalvarToken) {
 function gerarScriptInjecao() {
   return `
 (function() {
+  if (window.__twitchModInjetado) return;
+  window.__twitchModInjetado = true;
   try {
     localStorage.setItem('video-quality', '{"default":"160p30"}');
     localStorage.setItem('lowLatencyModeEnabled', 'false');
@@ -585,7 +593,7 @@ function processarFilaCarga() {
     setTimeout(() => {
       carregandoWebview = false;
       processarFilaCarga();
-    }, 1200);
+    }, 2500);
   };
   const onPronto = () => liberar();
   const maxTimer = setTimeout(liberar, 8000);
@@ -1133,6 +1141,9 @@ async function iniciar() {
 
     const cfg = await window.twitchMod.getConfig();
     intervalo = Math.max(30, Number(cfg.intervalo) || 60);
+    if (cfg.perfilForcado) {
+      aplicarPerfilFarm(cfg.perfilForcado);
+    }
     if (selPerfilFarm) selPerfilFarm.value = perfilFarm;
 
     atualizarSaldosBg().then(() => agendarRenderPainelOculto());

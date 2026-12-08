@@ -555,6 +555,16 @@ function configurarTodasSessoes() {
     '*://*.jtvnw.net/cf_vods/*',
     '*://*.sentry.io/*',
     '*://*.bugsnag.com/*',
+    '*://*.ipredictive.com/*',
+    '*://*.stickyadstv.com/*',
+    '*://*.tapad.com/*',
+    '*://*.adsafeprotected.com/*',
+    '*://*.moatads.com/*',
+    '*://*.demdex.net/*',
+    '*://*.rlcdn.com/*',
+    '*://*.krxd.net/*',
+    '*://*.bluekai.com/*',
+    '*://*.jtvnw.net/user-default-pictures-uv/*',
     '*://clips-media-assets2.twitch.tv/*'
   ];
 
@@ -718,6 +728,12 @@ async function obterAuditoriaCanais(forcar = false) {
   return cacheParceirosGql;
 }
 
+function obterPerfilForcadoCli() {
+  const arg = process.argv.find((a) => String(a).startsWith('--perfil='));
+  const bruto = (arg ? arg.slice('--perfil='.length) : process.env.TWITCH_PERFIL || '').trim();
+  return ['rot-1', '1-2', '4-1', '4-2'].includes(bruto) ? bruto : null;
+}
+
 ipcMain.handle('config', () => {
   const cfg = lerCfg();
   return {
@@ -725,6 +741,7 @@ ipcMain.handle('config', () => {
     maxLivesSimultaneas: cfg.maxLivesSimultaneas,
     intervalo: cfg.intervalo,
     usandoSyncAoVivo: cfg.usandoSyncAoVivo,
+    perfilForcado: obterPerfilForcadoCli(),
   };
 });
 
@@ -942,10 +959,10 @@ ipcMain.handle('salvar-auth-token', async (_evento, slotId, tokenString) => {
   }
 });
 
-let currentWebviewFps = 2;
+let currentWebviewFps = 1;
 
 ipcMain.on('set-webview-fps', (_ev, fpsRaw) => {
-  const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 2)));
+  const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 1)));
   currentWebviewFps = fps;
   for (const wc of webContents.getAllWebContents()) {
     try {
@@ -1069,7 +1086,7 @@ app.whenReady().then(async () => {
           console.error('[TWITCH_SMOKE] erro:', err);
           app.exit(1);
         }
-      }, 15000);
+      }, 20000);
     }
   } catch (erro) {
     console.error('Erro ao iniciar:', erro);

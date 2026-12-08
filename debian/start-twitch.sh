@@ -10,7 +10,7 @@ if [ ! -x "$ELECTRON_BIN" ]; then
   exit 1
 fi
 
-export TWITCH_NO_GPU=1
+export TWITCH_PERFIL="${TWITCH_PERFIL:-rot-1}"
 
-echo "[Twitch Mod] Iniciando em modo Mini-PC (--no-gpu)..."
-exec "$ELECTRON_BIN" "$ROOT_DIR/main.js" --no-gpu "$@"
+echo "[Twitch Mod] Iniciando em modo Mini-PC leve (perfil=${TWITCH_PERFIL}, usando GPU X11)..."
+exec "$ELECTRON_BIN" "$ROOT_DIR/main.js" --perfil="$TWITCH_PERFIL" "$@"

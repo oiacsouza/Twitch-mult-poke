@@ -16,6 +16,7 @@ if ! command -v xvfb-run >/dev/null 2>&1; then
 fi
 
 export TWITCH_NO_GPU=1
+export TWITCH_PERFIL="${TWITCH_PERFIL:-rot-1}"
 
-echo "[Twitch Mod] Iniciando em modo headless Xvfb (--no-gpu)..."
-exec xvfb-run -a -s "-screen 0 1280x800x16" "$ELECTRON_BIN" "$ROOT_DIR/main.js" --no-gpu "$@"
+echo "[Twitch Mod] Iniciando em modo headless Xvfb (perfil=${TWITCH_PERFIL}, --no-gpu)..."
+exec xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/main.js" --no-gpu --perfil="$TWITCH_PERFIL" "$@"
