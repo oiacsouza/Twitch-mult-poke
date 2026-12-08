@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('twitchMod', {
   getSaldosCanais: () => ipcRenderer.invoke('saldos-canais'),
   checarContas: () => ipcRenderer.invoke('checar-contas'),
   importarTokensArquivo: () => ipcRenderer.invoke('importar-tokens'),
+  repararSlot: (slotId) => ipcRenderer.invoke('reparar-slot', slotId),
   salvarAuthToken: (slotId, token) => ipcRenderer.invoke('salvar-auth-token', slotId, token),
   deslogarConta: (slotId) => ipcRenderer.invoke('deslogar-conta', slotId),
   login: (slotId) => ipcRenderer.send('login', slotId),
@@ -13,6 +14,11 @@ contextBridge.exposeInMainWorld('twitchMod', {
   setWebviewFps: (fps) => ipcRenderer.send('set-webview-fps', fps),
   aoAtualizarContas: (callback) => {
     ipcRenderer.on('twitch-contas-atualizadas', (_evento, dados) => {
+      callback(dados);
+    });
+  },
+  aoCrashWebview: (callback) => {
+    ipcRenderer.on('twitch-webview-crash', (_evento, dados) => {
       callback(dados);
     });
   }

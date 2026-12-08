@@ -2,11 +2,18 @@ const { app, BrowserWindow, ipcMain, shell, session, webContents } = require('el
 const fs = require('fs');
 const path = require('path');
 
+const IS_SMOKE = process.env.TWITCH_SMOKE === '1';
+
+if (!IS_SMOKE && !app.requestSingleInstanceLock()) {
+  app.exit(0);
+  process.exit(0);
+}
+
 if (process.argv.includes('--no-gpu') || process.env.TWITCH_NO_GPU === '1') {
   app.disableHardwareAcceleration();
 }
 
-// ── Otimizações Extremas para Mini-PC (i3-5005U + 8GB RAM + HD 1TB) ──────────
+// ── Otimizações para Mini-PC (i3-5005U + 8GB RAM + HD 1TB) ─────────────────
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -17,13 +24,10 @@ app.commandLine.appendSwitch(
 );
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('mute-audio');
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=384');
 app.commandLine.appendSwitch('disable-smooth-scrolling');
 app.commandLine.appendSwitch('disable-breakpad');
 app.commandLine.appendSwitch('log-level', '3');
-
-// Agrupa os webviews do domínio twitch.tv por sessão (reduz drasticamente o uso de RAM)
-app.commandLine.appendSwitch('process-per-site');
 
 // Mantém cache leve de JS/V8 (64MB) para não recompilar Twitch a cada boot, sem cachear vídeo no HDD
 app.commandLine.appendSwitch('disk-cache-size', '67108864');
@@ -412,16 +416,21 @@ async function validarTokenUsuario(tokenLimpo) {
   let login = null;
   let userId = null;
   let displayName = null;
+  let respostaDefinitivaInvalida = false;
+  let respondeuRede = false;
 
   try {
     const resp = await fetch('https://id.twitch.tv/oauth2/validate', {
       headers: { Authorization: `OAuth ${tokenLimpo}` }
     });
+    respondeuRede = true;
     if (resp.ok) {
       const dados = await resp.json();
       login = dados.login || null;
       userId = dados.user_id || null;
       displayName = dados.login || null;
+    } else if (resp.status === 401) {
+      respostaDefinitivaInvalida = true;
     }
   } catch {}
 
@@ -438,22 +447,45 @@ async function validarTokenUsuario(tokenLimpo) {
           query: 'query { currentUser { id login displayName } }'
         })
       });
+      respondeuRede = true;
       const gqlData = await respGql.json();
       const user = gqlData?.data?.currentUser;
       if (user && user.login) {
         login = user.login.toLowerCase();
         userId = user.id;
         displayName = user.displayName || user.login;
+        respostaDefinitivaInvalida = false;
+      } else if (respGql.ok && gqlData?.data && gqlData.data.currentUser === null) {
+        respostaDefinitivaInvalida = true;
       }
     } catch {}
   }
 
   return {
     valido: Boolean(login),
+    invalidoDefinitivo: !login && respostaDefinitivaInvalida,
+    erroRede: !login && !respondeuRede,
     login: login || null,
     userId: userId || '0',
     displayName: displayName || login || null
   };
+}
+
+const cacheValidacaoToken = new Map();
+const TOKEN_VALIDATION_TTL_MS = 10 * 60 * 1000;
+
+async function validarTokenUsuarioCached(tokenLimpo, forcar = false) {
+  const key = String(tokenLimpo || '');
+  if (!key) return { valido: false, invalidoDefinitivo: true, erroRede: false, login: null, userId: '0', displayName: null };
+  const cached = cacheValidacaoToken.get(key);
+  if (!forcar && cached && Date.now() - cached.em < TOKEN_VALIDATION_TTL_MS) {
+    return cached.res;
+  }
+  const res = await validarTokenUsuario(key);
+  if (res.valido || res.invalidoDefinitivo) {
+    cacheValidacaoToken.set(key, { em: Date.now(), res });
+  }
+  return res;
 }
 
 /** Remove qualidades 1080p/720p/480p/360p da playlist HLS deixando apenas a menor (160p). */
@@ -550,7 +582,7 @@ function configurarTodasSessoes() {
   }
 }
 
-async function verificarSlot(slot) {
+async function verificarSlot(slot, forcarValidacao = false) {
   try {
     const ses = session.fromPartition(slot.partition);
     const cookies = await ses.cookies.get({ domain: '.twitch.tv' });
@@ -575,10 +607,20 @@ async function verificarSlot(slot) {
     }
 
     if (auth && auth.value) {
-      if (!usuarioDetectado) {
-        const validacao = await validarTokenUsuario(auth.value);
-        usuarioDetectado = validacao.login || `conta_${slot.id}`;
+      const validacao = await validarTokenUsuarioCached(auth.value, forcarValidacao);
+      const falhaPorRedeComCookie = validacao.erroRede && Boolean(usuarioDetectado);
+      if (!validacao.valido && !falhaPorRedeComCookie) {
+        return {
+          id: slot.id,
+          nomeSlot: slot.nomeSlot,
+          partition: slot.partition,
+          logado: false,
+          tokenInvalido: Boolean(validacao.invalidoDefinitivo || !validacao.erroRede),
+          usuario: usuarioDetectado || null,
+          token: null
+        };
       }
+      usuarioDetectado = validacao.login || usuarioDetectado || `conta_${slot.id}`;
       return {
         id: slot.id,
         nomeSlot: slot.nomeSlot,
@@ -600,10 +642,10 @@ async function verificarSlot(slot) {
   };
 }
 
-async function verificarTodasContas() {
+async function verificarTodasContas(forcarValidacao = false) {
   const resultados = [];
   for (const slot of SLOTS_CONTAS) {
-    resultados.push(await verificarSlot(slot));
+    resultados.push(await verificarSlot(slot, forcarValidacao));
   }
   return resultados;
 }
@@ -831,7 +873,45 @@ async function importarTokensDeArquivo({ somenteVazios = true } = {}) {
 }
 
 ipcMain.handle('importar-tokens', async () => {
-  return importarTokensDeArquivo({ somenteVazios: false });
+  const res = await importarTokensDeArquivo({ somenteVazios: false });
+  const contas = await notificarContasAtualizadas();
+  return { ...res, contas };
+});
+
+ipcMain.handle('reparar-slot', async (_evento, slotId) => {
+  const slot = SLOTS_CONTAS.find(s => s.id === Number(slotId));
+  if (!slot) return { reparado: false };
+  const statusAtual = await verificarSlot(slot, true);
+  if (statusAtual.logado && fs.existsSync(tokensFilePath)) {
+    try {
+      const mapa = JSON.parse(fs.readFileSync(tokensFilePath, 'utf8'));
+      const rawTok = String(mapa?.[String(slot.id)] || '').trim().replace(/^["']|["']$/g, '').replace(/^oauth:\s*/i, '');
+      if (rawTok && rawTok.length >= 10) {
+        const res = await aplicarTokenNoSlot(slot, rawTok);
+        if (res.sucesso) {
+          await notificarContasAtualizadas();
+          return { reparado: true, usuario: res.usuario };
+        }
+      }
+    } catch {}
+    await notificarContasAtualizadas();
+    return { reparado: true, usuario: statusAtual.usuario };
+  }
+  if (!statusAtual.logado && fs.existsSync(tokensFilePath)) {
+    try {
+      const mapa = JSON.parse(fs.readFileSync(tokensFilePath, 'utf8'));
+      const rawTok = mapa?.[String(slot.id)];
+      if (rawTok && !String(rawTok).includes('COLE_')) {
+        const res = await aplicarTokenNoSlot(slot, rawTok);
+        if (res.sucesso) {
+          await notificarContasAtualizadas();
+          return { reparado: true, usuario: res.usuario };
+        }
+      }
+    } catch {}
+  }
+  await notificarContasAtualizadas();
+  return { reparado: false };
 });
 
 ipcMain.handle('salvar-auth-token', async (_evento, slotId, tokenString) => {
@@ -888,6 +968,14 @@ app.on('web-contents-created', (_ev, contents) => {
     };
     aplicarLimites();
     contents.once('dom-ready', aplicarLimites);
+    contents.on('render-process-gone', (_e, details) => {
+      if (janelaPrincipal && !janelaPrincipal.isDestroyed()) {
+        janelaPrincipal.webContents.send('twitch-webview-crash', {
+          wcId: contents.id,
+          reason: details?.reason || 'crashed',
+        });
+      }
+    });
   }
 });
 
@@ -986,6 +1074,14 @@ app.whenReady().then(async () => {
   } catch (erro) {
     console.error('Erro ao iniciar:', erro);
     app.quit();
+  }
+});
+
+app.on('second-instance', () => {
+  if (janelaPrincipal && !janelaPrincipal.isDestroyed()) {
+    if (janelaPrincipal.isMinimized()) janelaPrincipal.restore();
+    janelaPrincipal.show();
+    janelaPrincipal.focus();
   }
 });
 

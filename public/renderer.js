@@ -24,6 +24,8 @@ let consultando = false;
 let saldosCache = { saldosPorConta: {}, parceirosMap: {} };
 let lastPainelRenderAt = 0;
 let painelRenderTimer = null;
+const lastDeslogadoReparoAt = {};
+const repararSlotEmAndamento = new Set();
 
 // Padrão: Painel Oculto + Ultra-Eco + C1 Fixa + Rodízio C2-C4 (só 3 players pro i3-5005U)
 let modoUltraEco = localStorage.getItem('modoUltraEco') !== 'false';
@@ -161,6 +163,10 @@ function renderizarBarraContas() {
   for (const conta of contasAtuais) {
     const box = document.createElement('div');
     box.className = `slot-conta ${conta.logado ? 'conectada' : ''}`;
+    if (conta.tokenInvalido) {
+      box.style.borderColor = '#e91916';
+      box.style.background = 'rgba(233, 25, 22, 0.14)';
+    }
 
     const dot = document.createElement('span');
     dot.className = 'dot';
@@ -169,7 +175,7 @@ function renderizarBarraContas() {
     label.className = 'slot-nome';
     label.textContent = conta.logado
       ? `${conta.id}: ${conta.usuario}`
-      : `Conta ${conta.id}: Vazia`;
+      : (conta.tokenInvalido ? `⚠️ ${conta.id}: Token expirado` : `Conta ${conta.id}: Vazia`);
 
     const btnTok = document.createElement('button');
     btnTok.className = 'btn-secundario';
@@ -655,6 +661,9 @@ function criarCelulaConta(canalNome, conta) {
     celula,
     player,
     nomeUser,
+    tagChat,
+    tagRes,
+    tagBau,
     tagSaldo,
     usuario: conta.usuario,
     chatOk: false,
@@ -666,6 +675,8 @@ function criarCelulaConta(canalNome, conta) {
     baus: 0,
     ultimoTempoVideo: -1,
     ticksTravado: 0,
+    falhasExec: 0,
+    deslogado: false,
     loadItem: null,
     intervalCheck: null,
   };
@@ -673,7 +684,35 @@ function criarCelulaConta(canalNome, conta) {
   const url = `https://www.twitch.tv/${encodeURIComponent(canalNome)}`;
   registroCel.loadItem = agendarCargaWebview(player, url, conta.id, registroCel);
 
+  function agendarReloadCrash(motivo) {
+    registroCel.chatOk = false;
+    registroCel.chatTxt = `💥 ${motivo}, recarregando...`;
+    tagChat.style.borderColor = '#e91916';
+    tagChat.style.color = '#fca5a5';
+    tagChat.textContent = '💥 Crash';
+    registroCel.falhasExec = 0;
+    registroCel.ticksTravado = 0;
+    agendarRenderPainelOculto();
+    setTimeout(() => {
+      if (!registroCel.celula.isConnected) return;
+      try {
+        if (player.getAttribute('src')) {
+          player.reload();
+        } else {
+          player.loadURL(url);
+        }
+      } catch {}
+    }, 2500);
+  }
+
+  registroCel.agendarReloadCrash = agendarReloadCrash;
+
+  player.addEventListener('render-process-gone', () => {
+    agendarReloadCrash('Crash');
+  });
+
   player.addEventListener('dom-ready', () => {
+    registroCel.falhasExec = 0;
     player.setAudioMuted(true);
     // Zoom 0.35 garante largura interna >1000px mantendo a coluna do Chat e Baú montada
     player.setZoomFactor(0.35);
@@ -684,33 +723,61 @@ function criarCelulaConta(canalNome, conta) {
     checarStatusCelula();
   });
 
+  async function tentarRepararDeslogado() {
+    if (typeof window.twitchMod.repararSlot !== 'function') return;
+    if (repararSlotEmAndamento.has(conta.id)) return;
+    const agora = Date.now();
+    if (agora - (lastDeslogadoReparoAt[conta.id] || 0) < 120_000) return;
+
+    lastDeslogadoReparoAt[conta.id] = agora;
+    repararSlotEmAndamento.add(conta.id);
+    try {
+      const res = await window.twitchMod.repararSlot(conta.id);
+      if (res?.reparado && registroCel.celula.isConnected) {
+        registroCel.chatTxt = '🔄 Token reaplicado...';
+        registroCel.ticksTravado = 0;
+        registroCel.deslogado = false;
+        agendarRenderPainelOculto();
+        try { player.reload(); } catch {}
+      }
+    } catch {} finally {
+      repararSlotEmAndamento.delete(conta.id);
+    }
+  }
+
   async function checarStatusCelula() {
-    if (!player.getAttribute('src')) return;
+    if (!player.getAttribute('src') || !registroCel.celula.isConnected) return;
     try {
       player.setAudioMuted(true);
-      const info = await player.executeJavaScript(`
-        (function() {
-          const chatContainer = document.querySelector('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [data-test-selector="chat-room-component-layout"], [data-test-selector="community-points-summary"]');
-          const loginBtn = document.querySelector('[data-a-target="login-button"]');
-          const video = document.querySelector('video');
-          return {
-            chatAtivo: Boolean(chatContainer),
-            deslogado: Boolean(loginBtn),
-            alturaVideo: video ? (video.videoHeight || 0) : 0,
-            tempoVideo: video ? (video.currentTime || 0) : 0,
-            pausado: video ? Boolean(video.paused) : true,
-            baus: Number(window.__twitchModBaus || 0)
-          };
-        })()
-      `);
+      const info = await Promise.race([
+        player.executeJavaScript(`
+          (function() {
+            const chatContainer = document.querySelector('[data-a-target="chat-scroller"], .chat-scrollable-area__message-container, [data-test-selector="chat-room-component-layout"], [data-test-selector="community-points-summary"]');
+            const loginBtn = document.querySelector('[data-a-target="login-button"]');
+            const video = document.querySelector('video');
+            return {
+              chatAtivo: Boolean(chatContainer),
+              deslogado: Boolean(loginBtn),
+              alturaVideo: video ? (video.videoHeight || 0) : 0,
+              tempoVideo: video ? (video.currentTime || 0) : 0,
+              pausado: video ? Boolean(video.paused) : true,
+              baus: Number(window.__twitchModBaus || 0)
+            };
+          })()
+        `),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('exec_timeout')), 4000))
+      ]);
 
+      registroCel.falhasExec = 0;
       if (info) {
+        registroCel.deslogado = Boolean(info.deslogado);
         if (info.deslogado) {
           registroCel.chatOk = false;
           registroCel.chatTxt = '⚠️ Deslogado!';
           tagChat.style.borderColor = '#e91916';
           tagChat.style.color = '#fca5a5';
           tagChat.textContent = '⚠️ Deslogado';
+          tentarRepararDeslogado();
         } else if (info.chatAtivo) {
           registroCel.chatOk = true;
           registroCel.chatTxt = '💬 OK';
@@ -752,7 +819,20 @@ function criarCelulaConta(canalNome, conta) {
         tagSaldo.textContent = registroCel.saldoTxt;
       }
       agendarRenderPainelOculto();
-    } catch {}
+    } catch {
+      registroCel.falhasExec = (registroCel.falhasExec || 0) + 1;
+      registroCel.chatOk = false;
+      registroCel.chatTxt = `⚠️ Sem resp (${registroCel.falhasExec}/3)`;
+      tagChat.style.borderColor = '#e91916';
+      tagChat.style.color = '#fca5a5';
+      tagChat.textContent = `⚠️ Travou (${registroCel.falhasExec})`;
+      agendarRenderPainelOculto();
+      if (registroCel.falhasExec >= 3) {
+        registroCel.falhasExec = 0;
+        registroCel.ticksTravado = 0;
+        try { player.reload(); } catch {}
+      }
+    }
   }
 
   registroCel.intervalCheck = setInterval(checarStatusCelula, 15000);
@@ -984,6 +1064,30 @@ async function abrirModalSaldos() {
 
 document.getElementById('btn-auditar-saldos')?.addEventListener('click', abrirModalSaldos);
 document.getElementById('btn-fechar-saldos')?.addEventListener('click', () => document.getElementById('modal-saldos')?.close());
+document.getElementById('btn-reaplicar-tokens')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-reaplicar-tokens');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await window.twitchMod.importarTokensArquivo();
+    if (Array.isArray(res?.contas)) {
+      contasAtuais = res.contas;
+      renderizarBarraContas();
+    }
+    for (const registro of Object.values(cards)) {
+      sincronizarCelulasDoCanal(registro);
+      for (const cel of Object.values(registro.celulas)) {
+        if (cel.deslogado || !cel.chatOk) {
+          try { cel.player.reload(); } catch {}
+        }
+      }
+    }
+    status.textContent = `Tokens reaplicados: ${Number(res?.importados || 0)} slot(s) atualizado(s).`;
+  } catch (err) {
+    status.textContent = `Erro ao reaplicar tokens: ${err.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
 
 async function atualizar() {
   if (consultando) return;
@@ -1053,6 +1157,22 @@ if (typeof window.twitchMod.aoAtualizarContas === 'function') {
     renderizarBarraContas();
     for (const registro of Object.values(cards)) {
       sincronizarCelulasDoCanal(registro);
+    }
+  });
+}
+
+if (typeof window.twitchMod.aoCrashWebview === 'function') {
+  window.twitchMod.aoCrashWebview((payload) => {
+    const wcIdAlvo = Number(payload?.wcId || 0);
+    if (!wcIdAlvo) return;
+    for (const registro of Object.values(cards)) {
+      for (const cel of Object.values(registro.celulas)) {
+        try {
+          if (cel.player.getWebContentsId?.() === wcIdAlvo) {
+            cel.agendarReloadCrash?.(payload?.reason || 'Crash');
+          }
+        } catch {}
+      }
     }
   });
 }
