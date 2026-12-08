@@ -206,4 +206,40 @@ test('Radar contém a lista exata de 4 alvos PvP (Mega Tyranitar, Mega Charizard
   assert.strictEqual(preset.apenasMega, true);
 });
 
+test('Seleção configurável de bônus filtra exatamente o que usuário escolher na Twitch e Kick', () => {
+  const somenteXp = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c1',
+    canal: 'rodil',
+    saldo: 5000,
+    ledger: {},
+    allowedBonusIds: ['xp_3h'],
+  });
+  assert.deepStrictEqual(somenteXp.map((x) => x.id), ['xp_3h']);
+
+  const nenhum = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c1',
+    canal: 'rodil',
+    saldo: 5000,
+    ledger: {},
+    allowedBonusIds: [],
+  });
+  assert.strictEqual(nenhum.length, 0);
+
+  assert.ok(twitchKick.textoBateBonusKick('+15% Shiny Boost (1h)', ['shiny']));
+  assert.strictEqual(twitchKick.textoBateBonusKick('+15% Shiny Boost (1h)', ['xp', 'captura']), null);
+});
+
+test('Kick seleciona até 2 canais distintos combinando manuais + oficiais ao vivo', () => {
+  const canais = twitchKick.selecionarCanaisKick2Lives({
+    manualSlugs: ['https://kick.com/streamer1/'],
+    oficiais: [
+      { slug: 'streamer1', nome: 'Streamer 1', ativo: true, aoVivo: true },
+      { slug: 'streamer2', nome: 'Streamer 2', ativo: true, aoVivo: true },
+      { slug: 'streamer3', nome: 'Streamer 3', ativo: true, aoVivo: true },
+    ],
+  });
+  assert.strictEqual(canais.length, 2);
+  assert.deepStrictEqual(canais.map((c) => c.slug), ['streamer1', 'streamer2']);
+});
+
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

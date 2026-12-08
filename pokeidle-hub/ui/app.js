@@ -1894,6 +1894,57 @@
     if ($('#chk-auto-redeem-twitch')) $('#chk-auto-redeem-twitch').checked = st.autoRedeemTwitch !== false;
     if ($('#chk-auto-redeem-kick')) $('#chk-auto-redeem-kick').checked = !!st.autoRedeemKickC1;
 
+    const prefs = st.bonusPrefs || { twitchBonuses: [], secretLureOnlyC1: true, kickBonuses: [] };
+    const twSet = new Set(prefs.twitchBonuses || []);
+    const kkSet = new Set(prefs.kickBonuses || []);
+
+    if ($('#twitch-prefs-summary')) $('#twitch-prefs-summary').textContent = `${twSet.size} selecionado(s)`;
+    if ($('#kick-prefs-summary')) $('#kick-prefs-summary').textContent = `${kkSet.size} selecionado(s)`;
+    if ($('#chk-lure-only-c1')) $('#chk-lure-only-c1').checked = prefs.secretLureOnlyC1 !== false;
+
+    const twBox = $('#twitch-bonus-checkboxes');
+    const twCat = Array.isArray(st.twitchCatalog) ? st.twitchCatalog : [];
+    if (twBox && twCat.length) {
+      twBox.innerHTML = twCat.map((item) => `
+        <label class="chk">
+          <input type="checkbox" data-tw-bonus="${escHtml(item.id)}" ${twSet.has(item.id) ? 'checked' : ''}>
+          <span>${escHtml(item.nome)} <span class="muted">(${fmtNum(item.custo)} pts)</span></span>
+        </label>
+      `).join('');
+      twBox.querySelectorAll('[data-tw-bonus]').forEach((cb) => {
+        cb.onchange = () => {
+          const selected = [...twBox.querySelectorAll('[data-tw-bonus]:checked')].map((el) => el.dataset.twBonus);
+          hub.runBonusAction({ action: 'update-bonus-prefs', bonusPrefs: { twitchBonuses: selected } });
+        };
+      });
+    }
+
+    const kkBox = $('#kick-bonus-checkboxes');
+    const kkCat = Array.isArray(st.kickCatalog) ? st.kickCatalog : [];
+    if (kkBox && kkCat.length) {
+      kkBox.innerHTML = kkCat.map((item) => `
+        <label class="chk">
+          <input type="checkbox" data-kk-bonus="${escHtml(item.id)}" ${kkSet.has(item.id) ? 'checked' : ''}>
+          <span>${escHtml(item.nome)}</span>
+        </label>
+      `).join('');
+      kkBox.querySelectorAll('[data-kk-bonus]').forEach((cb) => {
+        cb.onchange = () => {
+          const selected = [...kkBox.querySelectorAll('[data-kk-bonus]:checked')].map((el) => el.dataset.kkBonus);
+          hub.runBonusAction({ action: 'update-bonus-prefs', bonusPrefs: { kickBonuses: selected } });
+        };
+      });
+    }
+
+    const manCh = Array.isArray(st.kickManualChannels) ? st.kickManualChannels : ['', ''];
+    if ($('#inp-kick-ch1') && document.activeElement !== $('#inp-kick-ch1')) $('#inp-kick-ch1').value = manCh[0] || '';
+    if ($('#inp-kick-ch2') && document.activeElement !== $('#inp-kick-ch2')) $('#inp-kick-ch2').value = manCh[1] || '';
+
+    const kickBadge = $('#kick-scope-badge');
+    if (kickBadge) {
+      kickBadge.textContent = `Integrado · ${kk.activeCount || 0}/${kk.maxLives || 2}`;
+    }
+
     const twPill = $('#twitch-global-pill');
     if (twPill) {
       if (tw.redeeming) {
@@ -1939,6 +1990,33 @@
       }
     }
 
+    const slotsHost = $('#kick-slots-list');
+    if (slotsHost) {
+      const slots = Array.isArray(kk.slots) ? kk.slots : [];
+      slotsHost.innerHTML = slots.map((s) => {
+        const labelCh = s.channelSlug ? `#${escHtml(s.channelSlug)}` : (s.active ? 'kick.com (Login)' : 'Parado');
+        const modeTxt = !s.active ? 'Desligado' : (s.visible ? 'Visível no Deck' : '2º plano (mudo)');
+        return `
+          <div class="bonus-row">
+            <div>
+              <div><b>Live ${s.index + 1}</b> · ${labelCh} ${statusPillHtml(s.active ? s.status : 'pendente')}</div>
+              <div class="autosell-meta">${modeTxt}${s.error ? ` · ${escHtml(s.error)}` : ''}</div>
+            </div>
+            <div class="row">
+              ${s.active ? `<button class="sm ${s.visible ? 'primary' : 'cyan'}" data-kick-view="${s.index}">${s.visible ? 'Ocultar' : 'Ver'}</button>` : ''}
+              ${s.active ? `<button class="sm ghost" data-kick-stop="${s.index}" title="Parar Live ${s.index + 1}">✕</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+      slotsHost.querySelectorAll('[data-kick-view]').forEach((btn) => {
+        btn.onclick = () => hub.runBonusAction({ action: 'toggle-kick-view', slotIndex: Number(btn.dataset.kickView) });
+      });
+      slotsHost.querySelectorAll('[data-kick-stop]').forEach((btn) => {
+        btn.onclick = () => hub.runBonusAction({ action: 'close-kick-c1', slotIndex: Number(btn.dataset.kickStop) });
+      });
+    }
+
     const kickBox = $('#kick-c1-box');
     if (kickBox) {
       const liveList = Array.isArray(kk.liveChannels) ? kk.liveChannels : [];
@@ -1953,10 +2031,10 @@
           <span><b>C1 · Kick</b> ${kk.gameLogin ? `(@${escHtml(kk.gameLogin)})` : '(vincule no jogo)'}</span>
           ${statusPillHtml(kk.status || 'pendente')}
         </div>
-        <div class="autosell-meta">Janela Live C1: <b>${kk.liveOpen ? `Aberta (${escHtml(kk.channelSlug || 'kick.com')})` : 'Fechada'}</b></div>
         <div class="autosell-meta">Parceiros ao vivo: ${escHtml(liveTxt)}</div>
         ${bonusActive.length ? `<div class="autosell-meta" style="color:#6ee7b7;">Bônus ativos no jogo: ${escHtml(bonusActive.join(' · '))}</div>` : ''}
         ${kk.error ? `<div class="autosell-meta" style="color:#fdba74; margin-top:3px;">${escHtml(kk.error)}</div>` : ''}
+        <div class="autosell-meta" style="margin-top:3px;">Dica: clique em <b>Ver</b> numa live para fazer login/Cloudflare 1x dentro do Deck e depois clique em <b>Ocultar</b> para farmar em 2º plano.</div>
       `;
     }
 
@@ -2475,11 +2553,32 @@
     });
   }
   if ($('#btn-kick-open')) {
-    $('#btn-kick-open').onclick = () => hub.runBonusAction({ action: 'open-kick-c1' });
+    $('#btn-kick-open').onclick = () => {
+      const ch1 = String($('#inp-kick-ch1')?.value || '').trim();
+      const ch2 = String($('#inp-kick-ch2')?.value || '').trim();
+      hub.runBonusAction({ action: 'start-kick-c1', channels: [ch1, ch2], showInsideDeck: false });
+    };
   }
   if ($('#btn-kick-close')) {
     $('#btn-kick-close').onclick = () => hub.runBonusAction({ action: 'close-kick-c1' });
   }
+  if ($('#chk-lure-only-c1')) {
+    $('#chk-lure-only-c1').onchange = () => hub.runBonusAction({
+      action: 'update-bonus-prefs',
+      bonusPrefs: { secretLureOnlyC1: !!$('#chk-lure-only-c1').checked },
+    });
+  }
+  ['#inp-kick-ch1', '#inp-kick-ch2'].forEach((sel) => {
+    const el = $(sel);
+    if (el) {
+      el.addEventListener('change', () => {
+        hub.runBonusAction({
+          action: 'update-bonus-prefs',
+          kickManualChannels: [String($('#inp-kick-ch1')?.value || '').trim(), String($('#inp-kick-ch2')?.value || '').trim()],
+        });
+      });
+    }
+  });
   if ($('#btn-kick-redeem')) {
     $('#btn-kick-redeem').onclick = () => hub.runBonusAction({ action: 'redeem-kick-c1', accountId: 'c1' });
   }

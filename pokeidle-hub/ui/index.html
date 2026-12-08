@@ -444,17 +444,29 @@
               <span class="st-pill pendente" id="twitch-global-pill">Pronto</span>
             </div>
             <div class="muted" style="margin-bottom:8px;">
-              As lives da Twitch rodam no Mini-PC; o Deck consulta os saldos usando <code>tokens-contas.json</code> e resgata os bônus automaticamente sem duplicar.
+              As lives da Twitch rodam no Mini-PC; o Deck consulta os saldos usando <code>tokens-contas.json</code> e resgata apenas os bônus marcados abaixo, sem duplicar.
             </div>
             <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
               <button id="btn-twitch-check" class="sm" style="flex:1;">Consultar Saldos</button>
               <button id="btn-twitch-redeem-all" class="sm primary" style="flex:1;">Resgatar Todas</button>
             </div>
-            <div class="row between" style="margin-bottom:8px;">
+            <div class="row between" style="margin-bottom:6px;">
               <label class="chk">
                 <input type="checkbox" id="chk-auto-redeem-twitch" checked> Resgate automático Twitch no Deck
               </label>
             </div>
+            <details class="card-fold" id="fold-twitch-bonus-prefs" style="margin-bottom:8px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Escolher bônus Twitch</span>
+                <span class="muted" id="twitch-prefs-summary">5 selecionados</span>
+              </summary>
+              <div class="fold-body">
+                <div id="twitch-bonus-checkboxes" class="form-grid" style="grid-template-columns:1fr; gap:5px; margin-top:0;"></div>
+                <label class="chk" style="border-top:1px solid var(--border); padding-top:6px;">
+                  <input type="checkbox" id="chk-lure-only-c1" checked> Secret Lure apenas na Conta 1 (C1)
+                </label>
+              </div>
+            </details>
             <div class="feed-list" id="twitch-accounts-list">
               <div class="muted">Clique em "Consultar Saldos" para verificar as 4 contas da Twitch.</div>
             </div>
@@ -462,22 +474,42 @@
 
           <div class="card">
             <div class="card-head">
-              <span class="card-title">Kick · Somente Conta 1 (PC Principal)</span>
-              <span class="badge on" id="kick-scope-badge">C1 · Sem Mini-PC</span>
+              <span class="card-title">Kick · 2 Lives no Deck (Somente C1)</span>
+              <span class="badge on" id="kick-scope-badge">Integrado · 0/2</span>
             </div>
             <div class="muted" style="margin-bottom:8px;">
-              Lives e bônus da Kick ficam <b>exclusivamente no PC principal</b> e <b>apenas na Conta 1 (C1)</b> para não sobrecarregar o Mini-PC.
+              Roda <b>integrado ao Deck em 2º plano</b> (sem janela externa), até <b>2 lives simultâneas</b> na <b>Conta 1 (C1)</b>. Mini-PC fica sem Kick.
             </div>
-            <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
-              <button id="btn-kick-open" class="sm cyan" style="flex:1;">Abrir Live Kick C1</button>
-              <button id="btn-kick-redeem" class="sm primary" style="flex:1;">Resgatar Kick C1</button>
-              <button id="btn-kick-close" class="sm ghost" title="Fechar janela Kick C1">✕</button>
-            </div>
-            <div class="row between" style="margin-bottom:8px;">
-              <label class="chk">
-                <input type="checkbox" id="chk-auto-redeem-kick"> Auto-resgate Kick C1 (quando live estiver aberta)
+            <div class="form-grid" style="margin-bottom:8px; margin-top:0;">
+              <label class="field">
+                <span>Canal Live 1 (vazio = auto)</span>
+                <input id="inp-kick-ch1" type="text" placeholder="auto (parceiro ao vivo)">
+              </label>
+              <label class="field">
+                <span>Canal Live 2 (vazio = auto)</span>
+                <input id="inp-kick-ch2" type="text" placeholder="auto (2º ao vivo)">
               </label>
             </div>
+            <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
+              <button id="btn-kick-open" class="sm cyan" style="flex:1;">Iniciar 2 Lives (2º plano)</button>
+              <button id="btn-kick-redeem" class="sm primary" style="flex:1;">Resgatar Kick C1</button>
+              <button id="btn-kick-close" class="sm danger" title="Parar as 2 lives da Kick">Parar</button>
+            </div>
+            <div class="row between" style="margin-bottom:6px;">
+              <label class="chk">
+                <input type="checkbox" id="chk-auto-redeem-kick"> Auto-resgate Kick C1 (lives em 2º plano)
+              </label>
+            </div>
+            <details class="card-fold" id="fold-kick-bonus-prefs" style="margin-bottom:8px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Escolher bônus Kick C1</span>
+                <span class="muted" id="kick-prefs-summary">2 selecionados</span>
+              </summary>
+              <div class="fold-body">
+                <div id="kick-bonus-checkboxes" class="form-grid" style="grid-template-columns:1fr 1fr; gap:5px; margin-top:0;"></div>
+              </div>
+            </details>
+            <div id="kick-slots-list" class="feed-list" style="margin-bottom:6px;"></div>
             <div id="kick-c1-box" class="verdict-box muted">Aguardando status da Kick na Conta 1...</div>
           </div>
 

@@ -108,6 +108,8 @@ let routineSettings = {
   autoClaimBattlePass: true,
   autoRedeemTwitch: !IS_MINI,
   autoRedeemKickC1: false,
+  bonusPrefs: twitchKick.normalizarBonusPrefs(null),
+  kickManualChannels: ['', ''],
 };
 
 let overlayPrefs = {
@@ -121,13 +123,15 @@ let overlayPrefs = {
 
 let overlayWindow = null;
 let overlayBroadcastTimer = null;
-let kickWindow = null;
+let kickVisibleSlot = null; // null = 2º plano oculto; 0 ou 1 = visível dentro do Deck (#game-pane)
+const kickSlots = [
+  { index: 0, view: null, active: false, channelSlug: '', channelName: '', status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
+  { index: 1, view: null, active: false, channelSlug: '', channelName: '', status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
+];
 let kickC1State = {
   allowed: !IS_MINI,
   accountId: 'c1',
-  liveOpen: false,
-  channelSlug: '',
-  channelName: '',
+  maxLives: twitchKick.KICK_MAX_LIVES,
   status: IS_MINI ? 'atencao' : 'pendente',
   lastCheckAt: 0,
   lastRedeemAt: 0,
@@ -770,11 +774,19 @@ function encerrarJanelasEViewsSecundarias() {
     try { overlayWindow.destroy(); } catch {}
   }
   overlayWindow = null;
-  if (kickWindow && !kickWindow.isDestroyed()) {
-    try { kickWindow.destroy(); } catch {}
+  for (const slot of kickSlots) {
+    if (slot.view) {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(slot.view);
+      } catch {}
+      try {
+        if (!slot.view.webContents.isDestroyed()) slot.view.webContents.close();
+      } catch {}
+      slot.view = null;
+      slot.active = false;
+    }
   }
-  kickWindow = null;
-  kickC1State.liveOpen = false;
+  kickVisibleSlot = null;
   for (const win of [...rotomCockpitByPartition.values(), ...radarPopupByPartition.values()]) {
     try {
       if (win && !win.isDestroyed()) win.destroy();
@@ -1252,11 +1264,16 @@ function buildBonusSnapshot() {
     .sort((a, b) => (b.ts || 0) - (a.ts || 0))
     .slice(0, 50);
 
+  const activeKickSlots = kickSlots.filter((s) => !IS_MINI && s.active && s.view && !s.view.webContents.isDestroyed());
   return {
     updatedAt: Date.now(),
     isMini: IS_MINI,
     autoRedeemTwitch: !!routineSettings.autoRedeemTwitch,
     autoRedeemKickC1: !IS_MINI && !!routineSettings.autoRedeemKickC1,
+    bonusPrefs: twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs),
+    kickManualChannels: Array.isArray(routineSettings.kickManualChannels) ? routineSettings.kickManualChannels.slice(0, 2) : ['', ''],
+    twitchCatalog: twitchKick.RECOMPENSAS_TWITCH_CATALOGO.map((r) => ({ id: r.id, nome: r.nomeCurto, custo: r.custo, group: r.group })),
+    kickCatalog: twitchKick.KICK_BONUS_CATALOGO.map((r) => ({ id: r.id, nome: r.nome })),
     twitch: {
       checking: !!twitchState.checking,
       redeeming: !!twitchState.redeeming,
@@ -1268,9 +1285,19 @@ function buildBonusSnapshot() {
     kick: {
       allowed: !IS_MINI,
       accountId: 'c1',
-      liveOpen: !IS_MINI && !!kickWindow && !kickWindow.isDestroyed(),
-      channelSlug: kickC1State.channelSlug,
-      channelName: kickC1State.channelName,
+      maxLives: twitchKick.KICK_MAX_LIVES,
+      activeCount: activeKickSlots.length,
+      liveOpen: activeKickSlots.length > 0,
+      visibleSlot: kickVisibleSlot,
+      slots: kickSlots.map((s) => ({
+        index: s.index,
+        active: !IS_MINI && s.active && !!s.view && !s.view.webContents.isDestroyed(),
+        visible: kickVisibleSlot === s.index,
+        channelSlug: s.channelSlug,
+        channelName: s.channelName,
+        status: IS_MINI ? 'atencao' : s.status,
+        error: IS_MINI ? 'Kick desativado no Mini-PC.' : s.error,
+      })),
       status: IS_MINI ? 'atencao' : kickC1State.status,
       error: IS_MINI ? 'Kick desativado no Mini-PC (mantido apenas no PC principal · Conta 1).' : kickC1State.error,
       lastCheckAt: kickC1State.lastCheckAt,
@@ -1427,15 +1454,9 @@ function aplicarModoBaixoConsumo(enabled) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.setFrameRate(6);
     }
-    if (kickWindow && !kickWindow.isDestroyed()) {
-      kickWindow.webContents.setFrameRate(2);
-    }
   } else {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.setFrameRate(IS_MINI ? 10 : 60);
-    }
-    if (kickWindow && !kickWindow.isDestroyed()) {
-      kickWindow.webContents.setFrameRate(15);
     }
     const cur = getAccount(activeAccountId);
     if (cur && cur.connected && !IS_MINI) {
@@ -1640,6 +1661,12 @@ async function resgatarTwitchMain(targetAccountId = null) {
       let secretLureFeito = false;
       let resgatouAlgo = false;
 
+      const bonusPrefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
+      if (!bonusPrefs.twitchBonuses.length) {
+        summary.push({ accountId: item.accountId, status: 'pendente', detail: 'Nenhum bônus Twitch marcado nas preferências.' });
+        continue;
+      }
+
       for (const ch of gql.canaisComSaldo.slice(0, 3)) {
         const alvos = twitchKick.selecionarAlvosTwitch({
           accountId: item.accountId,
@@ -1647,6 +1674,8 @@ async function resgatarTwitchMain(targetAccountId = null) {
           saldo: ch.saldo,
           ledger: redeemLedger,
           secretLureFeito,
+          allowedBonusIds: bonusPrefs.twitchBonuses,
+          secretLureOnlyC1: bonusPrefs.secretLureOnlyC1,
         });
         if (!alvos.length) continue;
 
@@ -1695,7 +1724,89 @@ async function resgatarTwitchMain(targetAccountId = null) {
   }
 }
 
-async function abrirLiveKickC1(channelSlugOverride = '') {
+async function iniciarSlotKickEmbutido(slotIndex, slug, nome = '', showInsideDeck = false) {
+  const idx = Number(slotIndex) === 1 ? 1 : 0;
+  const slot = kickSlots[idx];
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'Janela principal indisponível.' };
+  const cleanSlug = String(slug || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?kick\.com\//i, '').replace(/[/?#].*$/, '');
+  const targetUrl = cleanSlug ? `https://kick.com/${encodeURIComponent(cleanSlug)}` : 'https://kick.com/';
+
+  const part = 'persist:kick-c1';
+  const ses = session.fromPartition(part);
+  ses.setUserAgent(limparUserAgent(ses.getUserAgent()));
+
+  if (!slot.view || slot.view.webContents.isDestroyed()) {
+    const view = new WebContentsView({
+      webPreferences: {
+        partition: part,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    view.webContents.setUserAgent(limparUserAgent(view.webContents.getUserAgent()));
+    view.webContents.setAudioMuted(true);
+    view.webContents.setWindowOpenHandler(({ url }) => {
+      if (/kick\.com|cloudflare/i.test(String(url || ''))) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 560,
+            height: 700,
+            autoHideMenuBar: true,
+            webPreferences: { partition: part, nodeIntegration: false, contextIsolation: true, sandbox: true },
+          },
+        };
+      }
+      shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    });
+    mainWindow.contentView.addChildView(view);
+    slot.view = view;
+  }
+
+  const changedUrl = slot.url !== targetUrl;
+  slot.active = true;
+  slot.channelSlug = cleanSlug;
+  slot.channelName = nome || cleanSlug || 'Kick (Login)';
+  slot.url = targetUrl;
+  slot.status = 'concluido';
+  slot.error = null;
+  if (showInsideDeck) kickVisibleSlot = idx;
+
+  sincronizarVisibilidadeContas();
+  if (changedUrl) {
+    slot.view.webContents.loadURL(targetUrl).catch(() => {});
+  }
+  return { ok: true, index: idx, channelSlug: cleanSlug, url: targetUrl };
+}
+
+function pararSlotKickEmbutido(slotIndex = null) {
+  const indices = slotIndex === 0 || slotIndex === 1 ? [slotIndex] : [0, 1];
+  for (const idx of indices) {
+    const slot = kickSlots[idx];
+    if (slot.view) {
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(slot.view);
+      } catch {}
+      try {
+        if (!slot.view.webContents.isDestroyed()) slot.view.webContents.close();
+      } catch {}
+      slot.view = null;
+    }
+    slot.active = false;
+    slot.url = '';
+    slot.status = 'pendente';
+    slot.error = null;
+    if (kickVisibleSlot === idx) kickVisibleSlot = null;
+  }
+  sincronizarVisibilidadeContas();
+  broadcastBonusState();
+  return { ok: true };
+}
+
+async function abrirLiveKickC1(opts = {}) {
   if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId: 'c1' })) {
     return {
       ok: false,
@@ -1707,74 +1818,51 @@ async function abrirLiveKickC1(channelSlugOverride = '') {
   }
   const c1Rt = getRoutineRuntime('c1');
   const oficiais = Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [];
-  const live = oficiais.find((o) => o && o.ativo !== false && o.aoVivo) || oficiais[0] || null;
-  const slug = String(channelSlugOverride || live?.slug || '').trim().toLowerCase();
-  const targetUrl = slug ? `https://kick.com/${encodeURIComponent(slug)}` : 'https://kick.com/';
+  const manualList = Array.isArray(opts.channels)
+    ? opts.channels
+    : (typeof opts === 'string' && opts ? [opts] : (routineSettings.kickManualChannels || []));
+  const chosen = twitchKick.selecionarCanaisKick2Lives({ manualSlugs: manualList, oficiais });
 
-  if (kickWindow && !kickWindow.isDestroyed()) {
-    if (slug && kickC1State.channelSlug !== slug) {
-      kickC1State.channelSlug = slug;
-      kickC1State.channelName = live?.nome || slug;
-      await kickWindow.loadURL(targetUrl).catch(() => {});
+  // Se nenhum canal foi encontrado ainda, abre slot 0 em kick.com para login/navegação dentro do Deck
+  const targets = chosen.length ? chosen : [{ slug: '', nome: 'Kick (Login)' }];
+  const showInside = !!opts.showInsideDeck;
+
+  for (let i = 0; i < twitchKick.KICK_MAX_LIVES; i++) {
+    const t = targets[i];
+    if (t) {
+      await iniciarSlotKickEmbutido(i, t.slug, t.nome, showInside && i === 0);
+    } else if (opts.autoFill !== false) {
+      pararSlotKickEmbutido(i);
     }
-    if (kickWindow.isMinimized()) kickWindow.restore();
-    kickWindow.show();
-    kickWindow.focus();
-    kickC1State.liveOpen = true;
-    kickC1State.status = 'concluido';
-    kickC1State.error = null;
-    broadcastBonusState();
-    return { ok: true, reused: true, channelSlug: slug, url: targetUrl };
   }
-
-  const part = 'persist:kick-c1';
-  const ses = session.fromPartition(part);
-  ses.setUserAgent(limparUserAgent(ses.getUserAgent()));
-
-  kickWindow = new BrowserWindow({
-    width: 980,
-    height: 640,
-    minWidth: 640,
-    minHeight: 420,
-    show: !IS_SMOKE,
-    title: `Kick Live — C1 Principal${slug ? ` (${slug})` : ''}`,
-    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
-    autoHideMenuBar: true,
-    backgroundColor: '#0b0e14',
-    webPreferences: {
-      partition: part,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      backgroundThrottling: false,
-    },
-  });
-  kickWindow.webContents.setAudioMuted(true);
-  kickWindow.webContents.setFrameRate(lowPowerMode ? 2 : 15);
-  kickWindow.on('closed', () => {
-    kickWindow = null;
-    kickC1State.liveOpen = false;
-    broadcastBonusState();
-  });
-  kickC1State.liveOpen = true;
-  kickC1State.channelSlug = slug;
-  kickC1State.channelName = live?.nome || slug || 'Kick';
   kickC1State.status = 'concluido';
   kickC1State.error = null;
   kickC1State.lastCheckAt = Date.now();
   broadcastBonusState();
-  await kickWindow.loadURL(targetUrl).catch(() => {});
-  return { ok: true, channelSlug: slug, url: targetUrl };
+  return { ok: true, activeCount: targets.length, channels: targets.map((t) => t.slug), visibleSlot: kickVisibleSlot };
 }
 
-function fecharLiveKickC1() {
-  if (kickWindow && !kickWindow.isDestroyed()) {
-    try { kickWindow.close(); } catch {}
+function mostrarOuOcultarKickNoDeck(slotIndex = null) {
+  if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId: 'c1' })) {
+    return { ok: false, error: 'Kick disponível apenas no PC principal (Conta 1).' };
   }
-  kickWindow = null;
-  kickC1State.liveOpen = false;
+  if (slotIndex === null || slotIndex === undefined || slotIndex === -1) {
+    kickVisibleSlot = null;
+  } else {
+    const idx = Number(slotIndex) === 1 ? 1 : 0;
+    const slot = kickSlots[idx];
+    if (!slot.active || !slot.view || slot.view.webContents.isDestroyed()) {
+      return { ok: false, error: `Live Kick #${idx + 1} não está ativa. Inicie as lives primeiro.` };
+    }
+    kickVisibleSlot = kickVisibleSlot === idx ? null : idx;
+  }
+  sincronizarVisibilidadeContas();
   broadcastBonusState();
-  return { ok: true };
+  return { ok: true, visibleSlot: kickVisibleSlot };
+}
+
+function fecharLiveKickC1(slotIndex = null) {
+  return pararSlotKickEmbutido(slotIndex);
 }
 
 async function resgatarKickC1Main(accountId = 'c1') {
@@ -1784,46 +1872,67 @@ async function resgatarKickC1Main(accountId = 'c1') {
       : `Kick bloqueado em ${String(accountId || '').toUpperCase()} — habilitado somente na Conta 1 (C1).`;
     return { ok: false, status: 'atencao', error: err };
   }
-  const c1Rt = getRoutineRuntime('c1');
-  const live = (c1Rt?.kick?.oficiais || []).find((o) => o && o.ativo !== false && o.aoVivo);
-  const slug = kickC1State.channelSlug || live?.slug || '';
-  const res = await twitchKick.tentarResgateKickC1({
-    kickWindow,
-    isMini: IS_MINI,
-    accountId: 'c1',
-    channelSlug: slug,
-    ledger: redeemLedger,
-  });
-  kickC1State.lastRedeemAt = Date.now();
-  kickC1State.status = res.status || (res.ok ? 'concluido' : 'falha');
-  kickC1State.error = res.error || null;
+  const activeSlots = kickSlots.filter((s) => s.active && s.view && !s.view.webContents.isDestroyed());
+  if (!activeSlots.length) {
+    kickC1State.status = 'pendente';
+    kickC1State.error = 'Nenhuma live Kick (C1) rodando no Deck. Clique em "Iniciar 2 Lives (2º plano)".';
+    broadcastBonusState();
+    return { ok: false, status: 'pendente', error: kickC1State.error, state: buildBonusSnapshot() };
+  }
 
-  if (Array.isArray(res.results) && res.results.length) {
-    for (const r of res.results) {
+  const bonusPrefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
+  const allResults = [];
+  let anyOk = false;
+  let lastStatus = 'pendente';
+  let lastErr = null;
+
+  for (const slot of activeSlots) {
+    const res = await twitchKick.tentarResgateKickC1({
+      webContents: slot.view.webContents,
+      isMini: IS_MINI,
+      accountId: 'c1',
+      channelSlug: slot.channelSlug,
+      ledger: redeemLedger,
+      allowedKickBonuses: bonusPrefs.kickBonuses,
+    });
+    slot.status = res.status || (res.ok ? 'concluido' : 'falha');
+    slot.error = res.error || null;
+    if (res.ok) anyOk = true;
+    lastStatus = slot.status;
+    if (res.error) lastErr = res.error;
+
+    if (Array.isArray(res.results) && res.results.length) {
+      for (const r of res.results) {
+        allResults.push(r);
+        redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+          accountId: 'c1',
+          platform: 'kick',
+          channel: r.channel || slot.channelSlug || `live-${slot.index + 1}`,
+          bonusId: r.bonusId || 'kick_bonus',
+          bonusName: r.bonusName || 'Bônus Kick',
+          status: r.status,
+          error: r.error,
+        });
+      }
+    } else if (res.error) {
       redeemLedger = routines.registrarResgateLedger(redeemLedger, {
         accountId: 'c1',
         platform: 'kick',
-        channel: r.channel || slug || 'kick',
-        bonusId: r.bonusId || 'kick_bonus',
-        bonusName: r.bonusName || 'Bônus Kick',
-        status: r.status,
-        error: r.error,
+        channel: slot.channelSlug || `live-${slot.index + 1}`,
+        bonusId: `kick_slot_${slot.index + 1}`,
+        bonusName: `Bônus Kick (Live ${slot.index + 1})`,
+        status: res.status || 'atencao',
+        error: res.error,
       });
     }
-  } else if (res.error) {
-    redeemLedger = routines.registrarResgateLedger(redeemLedger, {
-      accountId: 'c1',
-      platform: 'kick',
-      channel: slug || 'kick',
-      bonusId: 'kick_c1',
-      bonusName: 'Bônus Kick (C1)',
-      status: res.status || 'atencao',
-      error: res.error,
-    });
   }
+
+  kickC1State.lastRedeemAt = Date.now();
+  kickC1State.status = anyOk ? 'concluido' : lastStatus;
+  kickC1State.error = anyOk ? null : lastErr;
   persistirEstadoContasConfig();
   broadcastBonusState();
-  return { ...res, state: buildBonusSnapshot() };
+  return { ok: anyOk, status: kickC1State.status, error: kickC1State.error, results: allResults, state: buildBonusSnapshot() };
 }
 
 function verificarNotificacaoVip(accId, vipEval) {
@@ -1865,8 +1974,9 @@ async function executarRotinasAutomaticas() {
         await resgatarTwitchMain(null).catch(() => {});
       }
     }
-    // 3. Resgate automático de bônus Kick SOMENTE na C1 no PC principal (se janela Kick aberta)
-    if (!IS_MINI && routineSettings.autoRedeemKickC1 && kickWindow && !kickWindow.isDestroyed()) {
+    // 3. Resgate automático de bônus Kick SOMENTE na C1 no PC principal (se houver live Kick embutida ativa)
+    const temKickAtiva = kickSlots.some((s) => s.active && s.view && !s.view.webContents.isDestroyed());
+    if (!IS_MINI && routineSettings.autoRedeemKickC1 && temKickAtiva) {
       const now = Date.now();
       if (now - (kickC1State.lastRedeemAt || 0) >= 20 * 60_000) {
         await resgatarKickC1Main('c1').catch(() => {});
@@ -1902,10 +2012,13 @@ function broadcastCommandAll(cmd, args) {
 }
 
 function sincronizarVisibilidadeContas() {
+  const kickShowing = !IS_MINI && (kickVisibleSlot === 0 || kickVisibleSlot === 1) && kickSlots[kickVisibleSlot]?.active && kickSlots[kickVisibleSlot]?.view && !kickSlots[kickVisibleSlot].view.webContents.isDestroyed();
+  if (!kickShowing) kickVisibleSlot = null;
+
   for (const acc of accounts.values()) {
     if (!acc.view || acc.view.webContents.isDestroyed()) continue;
     try {
-      const mostrar = acc.id === activeAccountId && acc.videoMode !== 'headless';
+      const mostrar = !kickShowing && acc.id === activeAccountId && acc.videoMode !== 'headless';
       acc.view.setVisible(mostrar);
       acc.view.webContents.setBackgroundThrottling(false);
       acc.view.webContents.setFrameRate(mostrar ? (lowPowerMode ? 10 : (IS_MINI ? 8 : 60)) : 1);
@@ -1918,6 +2031,20 @@ function sincronizarVisibilidadeContas() {
         mini: IS_MINI,
       });
     } catch {}
+  }
+
+  if (!IS_MINI) {
+    for (const slot of kickSlots) {
+      if (!slot.view || slot.view.webContents.isDestroyed()) continue;
+      try {
+        const showSlot = kickShowing && kickVisibleSlot === slot.index;
+        slot.view.setVisible(showSlot);
+        slot.view.webContents.setBackgroundThrottling(false);
+        slot.view.webContents.setFrameRate(showSlot ? (lowPowerMode ? 6 : 15) : 1);
+        slot.view.webContents.setAudioMuted(!showSlot);
+        slot.view.setBounds(showSlot ? lastGameBounds : { x: 0, y: 0, width: 320, height: 180 });
+      } catch {}
+    }
   }
 }
 
@@ -2452,14 +2579,41 @@ ipcMain.handle('hub:bonus-action', async (_ev, body = {}) => {
   if (action === 'redeem-twitch') {
     return resgatarTwitchMain(body.accountId ? String(body.accountId).toLowerCase() : null);
   }
-  if (action === 'open-kick-c1') {
-    return abrirLiveKickC1(body.channelSlug || '');
+  if (action === 'open-kick-c1' || action === 'start-kick-c1') {
+    if (Array.isArray(body.channels)) {
+      routineSettings.kickManualChannels = [String(body.channels[0] || '').trim(), String(body.channels[1] || '').trim()];
+      persistirEstadoContasConfig();
+    }
+    return abrirLiveKickC1({
+      channels: Array.isArray(body.channels) ? body.channels : (body.channelSlug ? [body.channelSlug] : undefined),
+      showInsideDeck: !!body.showInsideDeck,
+    });
+  }
+  if (action === 'toggle-kick-view') {
+    return mostrarOuOcultarKickNoDeck(body.slotIndex);
   }
   if (action === 'close-kick-c1') {
-    return fecharLiveKickC1();
+    return fecharLiveKickC1(body.slotIndex ?? null);
   }
   if (action === 'redeem-kick-c1') {
     return resgatarKickC1Main(body.accountId || 'c1');
+  }
+  if (action === 'update-bonus-prefs') {
+    if (body.bonusPrefs && typeof body.bonusPrefs === 'object') {
+      routineSettings.bonusPrefs = twitchKick.normalizarBonusPrefs({
+        ...routineSettings.bonusPrefs,
+        ...body.bonusPrefs,
+      });
+    }
+    if (Array.isArray(body.kickManualChannels)) {
+      routineSettings.kickManualChannels = [
+        String(body.kickManualChannels[0] || '').trim(),
+        String(body.kickManualChannels[1] || '').trim(),
+      ];
+    }
+    persistirEstadoContasConfig();
+    broadcastBonusState();
+    return { ok: true, state: buildBonusSnapshot() };
   }
   if (action === 'clear-ledger') {
     redeemLedger = {};
@@ -2516,6 +2670,7 @@ ipcMain.handle('hub:overlay-action', (_ev, body = {}) => {
 ipcMain.handle('hub:switch-account', async (_ev, accountId) => {
   const acc = accounts.get(accountId);
   if (!acc) return null;
+  kickVisibleSlot = null; // Voltar para uma conta do jogo oculta a visualização da Kick (mantendo farm em 2º plano)
   if (!acc.connected || !acc.view || acc.view.webContents.isDestroyed()) {
     // Primeiro clique em conta secundária abre visível para permitir login rápido
     await conectarConta(accountId, { makeActive: true, videoMode: 'normal' });
@@ -2561,9 +2716,8 @@ ipcMain.handle('hub:set-perf-mode', (_ev, opts = {}) => {
     }
   }
 
+  if (opts.videoMode === 'normal') kickVisibleSlot = null;
   sincronizarVisibilidadeContas();
-  broadcastAccountsState();
-  persistirEstadoContasConfig();
   const cur = getAccount(activeAccountId);
   return {
     accountId: cur.id,
@@ -3100,6 +3254,10 @@ app.whenReady().then(async () => {
       ...cfg.routineSettings,
       autoRedeemTwitch: !IS_MINI && cfg.routineSettings.autoRedeemTwitch !== false,
       autoRedeemKickC1: !IS_MINI && !!cfg.routineSettings.autoRedeemKickC1,
+      bonusPrefs: twitchKick.normalizarBonusPrefs(cfg.routineSettings.bonusPrefs),
+      kickManualChannels: Array.isArray(cfg.routineSettings.kickManualChannels)
+        ? [String(cfg.routineSettings.kickManualChannels[0] || ''), String(cfg.routineSettings.kickManualChannels[1] || '')]
+        : ['', ''],
     };
   }
   if (cfg?.overlayPrefs && typeof cfg.overlayPrefs === 'object') {
@@ -3295,7 +3453,16 @@ app.whenReady().then(async () => {
           if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.destroy();
           overlayWindow = null;
           const kickC2Res = await resgatarKickC1Main('c2');
-          kickGuardOk = kickC2Res?.ok === false && routines.podeUsarKickNaConta({ isMini: false, accountId: 'c1' }) && !routines.podeUsarKickNaConta({ isMini: true, accountId: 'c1' });
+          const kickStart = await abrirLiveKickC1({ channels: ['canal_a', 'canal_b'], showInsideDeck: false });
+          const kickCountActive = kickSlots.filter((s) => s.active && s.view && !s.view.webContents.isDestroyed()).length;
+          const kickNoExtraWin = BrowserWindow.getAllWindows().length === 1;
+          fecharLiveKickC1(null);
+          kickGuardOk = kickC2Res?.ok === false
+            && kickStart?.ok === true
+            && kickCountActive === 2
+            && kickNoExtraWin
+            && routines.podeUsarKickNaConta({ isMini: false, accountId: 'c1' })
+            && !routines.podeUsarKickNaConta({ isMini: true, accountId: 'c1' });
           const lpOn = aplicarModoBaixoConsumo(true);
           const lpOff = aplicarModoBaixoConsumo(false);
           lowPowerOk = lpOn.lowPowerMode === true && lpOff.lowPowerMode === false;
