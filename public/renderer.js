@@ -754,7 +754,8 @@ function criarCelulaConta(canalNome, conta) {
   }
 
   async function checarStatusCelula() {
-    if (!player.getAttribute('src') || !registroCel.celula.isConnected) return;
+    if (registroCel.checando || !player.getAttribute('src') || !registroCel.celula.isConnected) return;
+    registroCel.checando = true;
     try {
       player.setAudioMuted(true);
       const info = await Promise.race([
@@ -773,7 +774,7 @@ function criarCelulaConta(canalNome, conta) {
             };
           })()
         `),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('exec_timeout')), 4000))
+        new Promise((_, reject) => setTimeout(() => reject(new Error('exec_timeout')), 10000))
       ]);
 
       registroCel.falhasExec = 0;
@@ -830,20 +831,22 @@ function criarCelulaConta(canalNome, conta) {
     } catch {
       registroCel.falhasExec = (registroCel.falhasExec || 0) + 1;
       registroCel.chatOk = false;
-      registroCel.chatTxt = `⚠️ Sem resp (${registroCel.falhasExec}/3)`;
+      registroCel.chatTxt = `⚠️ Sem resp (${registroCel.falhasExec}/6)`;
       tagChat.style.borderColor = '#e91916';
       tagChat.style.color = '#fca5a5';
       tagChat.textContent = `⚠️ Travou (${registroCel.falhasExec})`;
       agendarRenderPainelOculto();
-      if (registroCel.falhasExec >= 3) {
+      if (registroCel.falhasExec >= 6) {
         registroCel.falhasExec = 0;
         registroCel.ticksTravado = 0;
         try { player.reload(); } catch {}
       }
+    } finally {
+      registroCel.checando = false;
     }
   }
 
-  registroCel.intervalCheck = setInterval(checarStatusCelula, 15000);
+  registroCel.intervalCheck = setInterval(checarStatusCelula, 20000);
 
   player.addEventListener('new-window', (evento) => {
     evento.preventDefault();
