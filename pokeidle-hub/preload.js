@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer, clipboard } = require('electron');
 
 contextBridge.exposeInMainWorld('pokeidleHub', {
   setPerfMode: (opts) => ipcRenderer.invoke('hub:set-perf-mode', opts),
+  setLowPowerMode: (enabled) => ipcRenderer.invoke('hub:set-low-power', enabled),
   getAccountsState: () => ipcRenderer.invoke('hub:get-accounts-state'),
   switchAccount: (accountId) => ipcRenderer.invoke('hub:switch-account', accountId),
   connectAccount: (accountId, opts) => ipcRenderer.invoke('hub:connect-account', accountId, opts),
@@ -47,6 +48,24 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
     ipcRenderer.on('hub:autosell-state', fn);
     return () => ipcRenderer.removeListener('hub:autosell-state', fn);
   },
+  // Rotinas, Drops Outland, Passe, IdleHub, Poções/Auto-Revive e VIP
+  getRoutinesState: () => ipcRenderer.invoke('hub:routines-get-state'),
+  onRoutinesState: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:routines-state', fn);
+    return () => ipcRenderer.removeListener('hub:routines-state', fn);
+  },
+  runRoutineAction: (payload) => ipcRenderer.invoke('hub:routines-action', payload),
+  // Bônus Twitch (todas as contas via tokens-contas.json) e Kick (PC principal, somente C1)
+  getBonusState: () => ipcRenderer.invoke('hub:bonus-get-state'),
+  onBonusState: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:bonus-state', fn);
+    return () => ipcRenderer.removeListener('hub:bonus-state', fn);
+  },
+  runBonusAction: (payload) => ipcRenderer.invoke('hub:bonus-action', payload),
+  // Relatório Flutuante (Overlay HUD)
+  overlayAction: (payload) => ipcRenderer.invoke('hub:overlay-action', payload),
   loadPokedex: () => ipcRenderer.invoke('hub:load-pokedex'),
   openGameDevTools: () => ipcRenderer.invoke('hub:open-devtools'),
   notifyDeal: (payload) => ipcRenderer.send('hub:notify-deal', payload),

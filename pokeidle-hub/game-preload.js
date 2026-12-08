@@ -367,8 +367,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function filtrarEventosBatalha(evs) {
     const out = [];
     for (const e of evs) {
-      if (!e || !EVENTOS_BATALHA_UTEIS.has(e.tipo || e.ev)) continue;
-      const tipo = e.tipo || e.ev;
+      const tipo = e && (e.k || e.tipo || e.ev);
+      if (!e || !EVENTOS_BATALHA_UTEIS.has(tipo)) continue;
       if (tipo === 'morte') {
         if (e.quem !== 'selvagem' || !Array.isArray(e.drops) || !e.drops.length) continue;
         const temRaro = e.drops.some((d) =>
@@ -379,6 +379,193 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       out.push(e);
     }
     return out;
+  }
+
+  const itemCatalogMap = new Map();
+  let lastRoutinesEmitAt = 0;
+  let lastRoutinesSig = '';
+  let pendingPassClaim = null;
+
+  function registrarCatalogoItens(m) {
+    if (!m || typeof m !== 'object') return;
+    if (Array.isArray(m.itensNossos)) {
+      for (const it of m.itensNossos) {
+        if (!it || it.id == null) continue;
+        const id = Number(it.id);
+        itemCatalogMap.set(id, {
+          id,
+          nome: String(it.nome || it.name || ('Item #' + id)),
+          category: String(it.category || it.categoria || ''),
+          npcPrice: Number(it.npcPrice) || 0,
+        });
+      }
+    }
+    const cat = m.mercado?.catalogo || m.dados?.mercado?.catalogo;
+    if (Array.isArray(cat)) {
+      for (const it of cat) {
+        if (!it || it.id == null) continue;
+        const id = Number(it.id);
+        const prev = itemCatalogMap.get(id) || { id };
+        itemCatalogMap.set(id, {
+          id,
+          nome: String(it.nome || it.name || prev.nome || ('Item #' + id)),
+          category: String(it.categoria || it.category || prev.category || ''),
+          npcPrice: Number(prev.npcPrice) || 0,
+        });
+      }
+    }
+  }
+
+  function resolverNomeItem(itemId, fallback) {
+    const id = Number(itemId) || 0;
+    if (fallback && String(fallback).trim()) return String(fallback).trim();
+    const meta = id > 0 ? itemCatalogMap.get(id) : null;
+    if (meta && meta.nome) return meta.nome;
+    return id > 0 ? ('Item #' + id) : 'Item';
+  }
+
+  function extrairDropsEventosBatalha(evs) {
+    const drops = [];
+    const zone = String(invState.campos?.huntSlug || '');
+    for (const e of evs) {
+      if (!e) continue;
+      const tipo = e.k || e.tipo || e.ev;
+      if (tipo === 'votoCreditado') {
+        postToPreload('idlehub-vote-credited', { qtd: Number(e.qtd) || 1, ts: Date.now() });
+      }
+      if (tipo === 'morte' && e.quem === 'selvagem' && Array.isArray(e.drops) && e.drops.length) {
+        for (const d of e.drops) {
+          if (!d) continue;
+          const itemId = Number(d.itemId ?? d.id) || 0;
+          const qtd = Math.max(1, Number(d.qtd ?? d.qty ?? 1));
+          drops.push({
+            itemId,
+            nome: resolverNomeItem(itemId, d.nome || d.name),
+            qtd,
+            zone,
+            collected: true,
+            source: String(e.nome || 'selvagem'),
+            ts: Date.now(),
+          });
+        }
+      }
+    }
+    return drops;
+  }
+
+  function emitirRoutinesState(force) {
+    if (!invState.initialized) return;
+    const now = Date.now();
+    if (!force && now - lastRoutinesEmitAt < 1500) return;
+    const c = invState.campos || {};
+    const loja = c.loja && typeof c.loja === 'object' ? c.loja : {};
+    const auto = c.automation && typeof c.automation === 'object' ? c.automation : null;
+    const passe = c.passe && typeof c.passe === 'object' ? c.passe : null;
+    const items = c.items && typeof c.items === 'object' ? c.items : null;
+    const tw = c.twitch && typeof c.twitch === 'object' ? c.twitch : null;
+    const kk = c.kick && typeof c.kick === 'object' ? c.kick : null;
+    const zone = String(c.huntSlug || '');
+
+    const relevantCatalog = [];
+    for (const it of itemCatalogMap.values()) {
+      if (
+        it.category === 'heal' ||
+        it.category === 'revive' ||
+        (items && items[it.id] > 0) ||
+        it.id === 70000 ||
+        it.id === 70070
+      ) {
+        relevantCatalog.push(it);
+      }
+    }
+
+    const payload = {
+      zone,
+      level: Number(c.level) || 0,
+      nick: String(c.nick || ''),
+      serverOffsetMs: invState.serverOffsetMs || 0,
+      vip: {
+        ativo: !!loja.vip,
+        vipAte: Number(loja.vipAte) || 0,
+      },
+      passe: passe ? {
+        ultimo: passe.ultimo ?? null,
+        degrau: Number(passe.degrau) || 0,
+        vipAte: Number(passe.vipAte) || 0,
+        ultimoVip: passe.ultimoVip ?? null,
+        ciclos: Number(passe.ciclos) || 0,
+        total: Number(passe.total) || 0,
+      } : null,
+      automation: auto ? {
+        autoPotion: typeof auto.autoPotion === 'boolean' ? auto.autoPotion : null,
+        autoRevive: typeof auto.autoRevive === 'boolean' ? auto.autoRevive : null,
+        autoVoltarHunt: typeof auto.autoVoltarHunt === 'boolean' ? auto.autoVoltarHunt : null,
+        autoBallAteCapturar: !!auto.autoBallAteCapturar,
+        autoBallSemParar: !!auto.autoBallSemParar,
+        potionIds: Array.isArray(auto.potionIds) ? auto.potionIds.slice(0, 12) : [],
+        reviveIds: Array.isArray(auto.reviveIds) ? auto.reviveIds.slice(0, 12) : [],
+        hpLimiar: auto.hpLimiar != null ? Number(auto.hpLimiar) : null,
+      } : null,
+      items: items ? Object.assign({}, items) : null,
+      itemCatalog: relevantCatalog.slice(0, 260),
+      twitch: tw ? {
+        vinculado: !!(tw.vinculado ?? tw.login),
+        login: tw.login ? String(tw.login) : '',
+        pct: Number(tw.pct) || 0,
+        bonus: tw.bonus && typeof tw.bonus === 'object' ? Object.assign({}, tw.bonus) : {},
+        oficiaisLive: Array.isArray(tw.oficiais) ? tw.oficiais.filter((o) => o && o.ativo !== false && o.aoVivo).map((o) => ({ login: String(o.login || '').toLowerCase(), nome: String(o.nome || o.login || '') })) : [],
+      } : null,
+      kick: kk ? {
+        vinculado: !!(kk.vinculado ?? kk.login),
+        login: kk.login ? String(kk.login) : '',
+        pct: Number(kk.pct) || 0,
+        minutos: Number(kk.minutos) || 60,
+        bonus: kk.bonus && typeof kk.bonus === 'object' ? Object.assign({}, kk.bonus) : {},
+        recompensas: Array.isArray(kk.recompensas) ? kk.recompensas.map((r) => ({ tipo: String(r.tipo || ''), custo: Number(r.custo) || 0 })) : [],
+        oficiais: Array.isArray(kk.oficiais) ? kk.oficiais.map((o) => ({ slug: String(o.slug || o.login || '').toLowerCase(), nome: String(o.nome || o.slug || ''), ativo: o.ativo !== false, aoVivo: !!o.aoVivo })) : [],
+      } : null,
+    };
+
+    const sig = JSON.stringify([payload.zone, payload.level, payload.vip, payload.passe, payload.automation, payload.items, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
+    if (!force && sig === lastRoutinesSig) return;
+    lastRoutinesSig = sig;
+    lastRoutinesEmitAt = now;
+    postToPreload('routines-state', payload);
+  }
+
+  async function consultarVotoIdleHubNaPagina() {
+    try {
+      const raw = localStorage.getItem('sessao');
+      const sess = raw ? JSON.parse(raw) : null;
+      if (!sess || !sess.token) {
+        postToPreload('idlehub-vote-state', { ok: false, error: 'Sessão do jogo não encontrada (faça login).' });
+        return;
+      }
+      const r = await fetch('/idlehub/me', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: sess.token }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        postToPreload('idlehub-vote-state', { ok: false, error: String(d?.erro || ('HTTP ' + r.status)) });
+        return;
+      }
+      postToPreload('idlehub-vote-state', {
+        ok: true,
+        ativo: d.ativo !== false,
+        esperaMs: Number(d.esperaMs) || 0,
+        url: String(d.url || ''),
+        votos: Number(d.votos) || 0,
+        diamantes: Number(d.diamantes) || 0,
+        noPar: Number(d.noPar) || 0,
+        votosPorDiamante: Number(d.votosPorDiamante) || 0,
+        porPar: Number(d.porPar) || 0,
+        fetchedAt: Date.now(),
+      });
+    } catch (e) {
+      postToPreload('idlehub-vote-state', { ok: false, error: String(e?.message || 'Falha ao consultar IdleHub') });
+    }
   }
 
   const invState = {
@@ -450,8 +637,11 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     if (Number.isFinite(srvNow) && srvNow > 1e12) {
       invState.serverOffsetMs = Date.now() - srvNow;
     }
-    if (m?.t === 'welcome' && m.mercado && typeof m.mercado === 'object') {
-      invState.mercado = Object.assign({}, m.mercado);
+    if (m?.t === 'welcome') {
+      registrarCatalogoItens(m);
+      if (m.mercado && typeof m.mercado === 'object') {
+        invState.mercado = Object.assign({}, m.mercado);
+      }
     }
     const parcial = m?.estado;
     if (!parcial || typeof parcial !== 'object') return;
@@ -464,7 +654,19 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       );
       invState.initialized = true;
     } else {
+      const prevItems = invState.campos.items;
+      const prevAuto = invState.campos.automation;
+      const prevLoja = invState.campos.loja;
       Object.assign(invState.campos, resto);
+      if (resto.items && typeof resto.items === 'object' && prevItems && typeof prevItems === 'object') {
+        invState.campos.items = Object.assign({}, prevItems, resto.items);
+      }
+      if (resto.automation && typeof resto.automation === 'object' && prevAuto && typeof prevAuto === 'object') {
+        invState.campos.automation = Object.assign({}, prevAuto, resto.automation);
+      }
+      if (resto.loja && typeof resto.loja === 'object' && prevLoja && typeof prevLoja === 'object') {
+        invState.campos.loja = Object.assign({}, prevLoja, resto.loja);
+      }
       if (Array.isArray(lista)) {
         invState.pokemons = new Map(
           lista.filter((k) => k && k.id != null).map((k) => [String(k.id), k])
@@ -508,6 +710,17 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     if (mudancaForte || Date.now() - invState.lastEmitAt >= 1200) {
       emitirInventorySync(mudancaForte);
     }
+    const mudouRotina =
+      m.t === 'welcome' ||
+      !!cheio ||
+      Object.prototype.hasOwnProperty.call(resto, 'items') ||
+      Object.prototype.hasOwnProperty.call(resto, 'automation') ||
+      Object.prototype.hasOwnProperty.call(resto, 'loja') ||
+      Object.prototype.hasOwnProperty.call(resto, 'passe') ||
+      Object.prototype.hasOwnProperty.call(resto, 'huntSlug') ||
+      Object.prototype.hasOwnProperty.call(resto, 'twitch') ||
+      Object.prototype.hasOwnProperty.call(resto, 'kick');
+    emitirRoutinesState(mudouRotina);
   }
 
   function normalizarAdId(raw) {
@@ -680,7 +893,29 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } else if (m.t === 'batalha' && Array.isArray(m.ev)) {
         const uteis = filtrarEventosBatalha(m.ev);
         if (uteis.length) postToPreload('battle-events', uteis);
+        const allDrops = extrairDropsEventosBatalha(m.ev);
+        if (allDrops.length) postToPreload('item-drops', allDrops);
+      } else if (m.t === 'passe') {
+        if (pendingPassClaim) {
+          clearTimeout(pendingPassClaim.timer);
+          pendingPassClaim = null;
+        }
+        postToPreload('battle-pass-result', {
+          ok: true,
+          resgate: m.resgate || null,
+          ts: Date.now(),
+        });
+        emitirRoutinesState(true);
       } else if (m.t === 'erro') {
+        if (pendingPassClaim && Date.now() - pendingPassClaim.at < 7000) {
+          clearTimeout(pendingPassClaim.timer);
+          pendingPassClaim = null;
+          postToPreload('battle-pass-result', {
+            ok: false,
+            error: String(m.msg || m.chave || 'Erro ao resgatar passe'),
+            ts: Date.now(),
+          });
+        }
         postToPreload('market-erro', { chave: m.chave || null, msg: m.msg || null, params: m.params || null });
       }
     } catch {}
@@ -819,6 +1054,35 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       try {
         enviarComandoAutoSell(cmd, ev.data?.args);
       } catch {}
+    } else if (cmd === 'sync-routines-state') {
+      emitirRoutinesState(true);
+    } else if (cmd === 'claim-battle-pass') {
+      if (!activeSocket || activeSocket.readyState !== 1) {
+        postToPreload('battle-pass-result', { ok: false, error: 'WebSocket desconectado.', ts: Date.now() });
+        return;
+      }
+      if (pendingPassClaim?.timer) clearTimeout(pendingPassClaim.timer);
+      pendingPassClaim = {
+        at: Date.now(),
+        timer: setTimeout(() => {
+          pendingPassClaim = null;
+          postToPreload('battle-pass-result', { ok: false, error: 'Sem resposta do servidor (talvez já resgatado hoje).', ts: Date.now() });
+        }, 7500),
+      };
+      activeSocket.send(JSON.stringify({ t: 'passe.resgatar' }));
+    } else if (cmd === 'check-idlehub-vote') {
+      consultarVotoIdleHubNaPagina();
+    } else if (cmd === 'set-automation') {
+      if (!activeSocket || activeSocket.readyState !== 1) return;
+      const patch = args && typeof args === 'object' ? args : {};
+      const cur = invState.campos?.automation && typeof invState.campos.automation === 'object' ? invState.campos.automation : {};
+      const fields = ['autoBallAteCapturar', 'autoBallSemParar', 'autoBall', 'ballIds', 'autoRevive', 'reviveIds', 'autoPotion', 'potionIds', 'hpLimiar', 'autoVoltarHunt', 'pvpAutoFila'];
+      const pkt = { t: 'auto.set' };
+      for (const f of fields) {
+        if (Object.prototype.hasOwnProperty.call(cur, f)) pkt[f] = cur[f];
+      }
+      Object.assign(pkt, patch);
+      activeSocket.send(JSON.stringify(pkt));
     }
   });
 })();

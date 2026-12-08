@@ -610,6 +610,27 @@
 
   const PRESETS_PADRAO = [
     {
+      id: 'preset-lista-pvp-alvos',
+      nome: 'Lista PvP Prioritária ✨ (Ttar · Zard Y · Blast · Meganium)',
+      ativa: true,
+      especies: 'mega tyranitar, mega charizard y, mega blastoise, mega meganium',
+      apenasShiny: true,
+      apenasMega: true,
+      apenasZMove: false,
+      apenasAoe: false,
+      apenasComPassiva: false,
+      semOutland: false,
+      alcMin: 1,
+      potMin: 1,
+      qualMin: 1.1,
+      nvMax: 0,
+      moeda: 'orb',
+      precoMaxOrb: 21000,
+      precoMaxGold: 0,
+      buscaServidor: '',
+      ordemServidor: 'baratos',
+    },
+    {
       id: 'preset-radar-mega-meta',
       nome: 'Mega Meta S+/S/A ✨ (Ttar · Zard Y · Blast · Meganium)',
       ativa: true,

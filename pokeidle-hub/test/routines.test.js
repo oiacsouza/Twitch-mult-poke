@@ -1,0 +1,209 @@
+'use strict';
+
+const assert = require('assert');
+const routines = require('../shared/routines');
+const ev = require('../shared/evaluator');
+const twitchKick = require('../shared/twitch-kick-service');
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  passed++;
+  console.log(`  ✓ ${name}`);
+}
+
+console.log('Testando shared/routines.js + Radar Lista PvP + Guards Kick/Twitch...');
+
+test('Kick permitido APENAS em C1 no PC principal e bloqueado no Mini-PC e em C2/C3/C4', () => {
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: false, accountId: 'c1' }), true);
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: true, accountId: 'c1' }), false);
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: false, accountId: 'c2' }), false);
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: false, accountId: 'c3' }), false);
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: false, accountId: 'c4' }), false);
+});
+
+test('Outland drops registram conta, item, quantidade, estado de coleta e sincronizam mochila', () => {
+  let store = { recent: [], totalsByAccount: {} };
+  store = routines.registrarDropsItens(store, [
+    { itemId: 70000, nome: 'Boss Token', qtd: 2, collected: true },
+    { itemId: 5012, nome: 'Outland Essence', qtd: 5, collected: true },
+  ], { accountId: 'c2', accountLabel: 'C2 Outland', zone: 'outland-6', inventoryItems: { 70000: 14, 5012: 33 }, nowMs: 1700000000000 });
+
+  assert.strictEqual(store.recent.length, 2);
+  assert.strictEqual(store.totalsByAccount.c2['id:5012'].qtdSessao, 5);
+  assert.strictEqual(store.totalsByAccount.c2['id:5012'].qtdInventario, 33);
+  assert.strictEqual(store.totalsByAccount.c2['id:5012'].estadoColeta, 'coletado');
+  assert.strictEqual(store.totalsByAccount.c2['id:5012'].isOutland, true);
+
+  store = routines.sincronizarInventarioDrops(store, {
+    accountId: 'c3',
+    accountLabel: 'C3 Outland',
+    zone: 'outland-6',
+    items: { 203: 500, 205: 80, 5013: 19 },
+    itemCatalog: [
+      { id: 203, nome: 'Hyper Potion', category: 'heal' },
+      { id: 205, nome: 'Revive', category: 'revive' },
+      { id: 5013, nome: 'Outland Stone', category: 'drop' },
+    ],
+  });
+  assert.ok(store.totalsByAccount.c3['id:5013'], 'Item não-consumível de Outland deve aparecer na mochila');
+  assert.strictEqual(store.totalsByAccount.c3['id:5013'].estadoColeta, 'em_estoque');
+  assert.strictEqual(store.totalsByAccount.c3['id:203'], undefined, 'Poções não poluem lista de drops Outland');
+});
+
+test('Passe de Batalha detecta pendente hoje, concluído hoje e VIP pendente no fuso BRT', () => {
+  const agora = Date.UTC(2026, 11, 8, 15, 0, 0); // 12:00 BRT
+  const hoje = routines.diaDoPasse(agora);
+
+  const pendente = routines.avaliarPasseBatalha({
+    connected: true,
+    wsReady: true,
+    level: 1000,
+    passe: { ultimo: hoje - 1, degrau: 5, vipAte: 0 },
+    serverNowMs: agora,
+  });
+  assert.strictEqual(pendente.status, 'pendente');
+  assert.strictEqual(pendente.podeResgatar, true);
+  assert.strictEqual(pendente.degrau, 6);
+
+  const concluido = routines.avaliarPasseBatalha({
+    connected: true,
+    wsReady: true,
+    level: 1000,
+    passe: { ultimo: hoje, degrau: 6, vipAte: 0 },
+    serverNowMs: agora,
+  });
+  assert.strictEqual(concluido.status, 'concluido');
+  assert.strictEqual(concluido.podeResgatar, false);
+
+  const vipPend = routines.avaliarPasseBatalha({
+    connected: true,
+    wsReady: true,
+    level: 1000,
+    passe: { ultimo: hoje, degrau: 6, vipAte: agora + 86400_000, ultimoVip: hoje - 1 },
+    serverNowMs: agora,
+  });
+  assert.strictEqual(vipPend.status, 'pendente');
+  assert.strictEqual(vipPend.vipPendenteHoje, true);
+  assert.strictEqual(vipPend.podeResgatar, true);
+});
+
+test('IdleHub voto diferencia disponível (pendente), votado (concluído) e erro (falha)', () => {
+  const disp = routines.avaliarVotoIdleHub({
+    connected: true,
+    wsReady: true,
+    voteData: { ativo: true, esperaMs: 0, url: 'https://idlehub.example/vote', votos: 12, diamantes: 6, noPar: 1, votosPorDiamante: 2, fetchedAt: 1000 },
+    nowMs: 2000,
+  });
+  assert.strictEqual(disp.status, 'pendente');
+  assert.strictEqual(disp.podeVotar, true);
+
+  const ok = routines.avaliarVotoIdleHub({
+    connected: true,
+    wsReady: true,
+    voteData: { ativo: true, esperaMs: 3600_000, url: 'https://idlehub.example/vote', votos: 13, diamantes: 7, noPar: 0, votosPorDiamante: 2, fetchedAt: 1000 },
+    nowMs: 2000,
+  });
+  assert.strictEqual(ok.status, 'concluido');
+  assert.strictEqual(ok.podeVotar, false);
+
+  const err = routines.avaliarVotoIdleHub({
+    connected: true,
+    wsReady: true,
+    voteData: null,
+    lastError: 'Sessão expirada',
+  });
+  assert.strictEqual(err.status, 'falha');
+});
+
+test('Poções e Auto-Revive sinalizam atenção quando desligados ou abaixo do mínimo', () => {
+  const ok = routines.avaliarPocoesERevive({
+    connected: true,
+    wsReady: true,
+    automation: { autoPotion: true, autoRevive: true, potionIds: [203], reviveIds: [205], hpLimiar: 40 },
+    items: { 203: 120, 205: 40 },
+    minPotions: 30,
+    minRevives: 15,
+  });
+  assert.strictEqual(ok.status, 'concluido');
+  assert.strictEqual(ok.alertas.length, 0);
+
+  const warn = routines.avaliarPocoesERevive({
+    connected: true,
+    wsReady: true,
+    automation: { autoPotion: true, autoRevive: false, potionIds: [203], reviveIds: [205], hpLimiar: 40 },
+    items: { 203: 10, 205: 0 },
+    minPotions: 30,
+    minRevives: 15,
+  });
+  assert.strictEqual(warn.status, 'atencao');
+  assert.ok(warn.alertas.some((a) => /Auto-Revive desligado/.test(a)));
+  assert.ok(warn.alertas.some((a) => /Sem Revives/.test(a)));
+  assert.ok(warn.alertas.some((a) => /Poções baixas/.test(a)));
+});
+
+test('Monitor de VIP respeita prazo configurável de aviso antes do vencimento', () => {
+  const now = 1700000000000;
+  const vip30h = routines.avaliarVipConta({
+    connected: true,
+    wsReady: true,
+    vip: { ativo: true, vipAte: now + 30 * 3600_000 },
+    warnHours: 48,
+    nowMs: now,
+  });
+  assert.strictEqual(vip30h.status, 'atencao');
+  assert.strictEqual(vip30h.expirandoEmBreve, true);
+
+  const vip30hPrazo24 = routines.avaliarVipConta({
+    connected: true,
+    wsReady: true,
+    vip: { ativo: true, vipAte: now + 30 * 3600_000 },
+    warnHours: 24,
+    nowMs: now,
+  });
+  assert.strictEqual(vip30hPrazo24.status, 'concluido');
+  assert.strictEqual(vip30hPrazo24.expirandoEmBreve, false);
+});
+
+test('Deduplicação de resgates Twitch/Kick impede resgate duplicado dentro do cooldown', () => {
+  const now = 1700000000000;
+  let ledger = {};
+  ledger = routines.registrarResgateLedger(ledger, {
+    accountId: 'c1',
+    platform: 'twitch',
+    channel: 'rodil',
+    bonusId: 'xp_3h',
+    bonusName: '+15% XP (3h)',
+    cost: 900,
+    status: 'concluido',
+  }, now);
+
+  assert.strictEqual(
+    routines.jaResgatadoRecentemente(ledger, { platform: 'twitch', accountId: 'c1', channel: 'rodil', bonusId: 'xp_3h' }, 45 * 60_000, now + 5 * 60_000),
+    true,
+  );
+  assert.strictEqual(
+    routines.jaResgatadoRecentemente(ledger, { platform: 'twitch', accountId: 'c1', channel: 'rodil', bonusId: 'xp_3h' }, 45 * 60_000, now + 50 * 60_000),
+    false,
+  );
+
+  // Selecionador Twitch pula xp_3h já resgatado recentemente e evita duplicação
+  const alvos = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c2',
+    canal: 'rodil',
+    saldo: 2000,
+    ledger: routines.registrarResgateLedger({}, { accountId: 'c2', platform: 'twitch', channel: 'rodil', bonusId: 'xp_3h', status: 'concluido' }, now),
+    nowMs: now + 1000,
+  });
+  assert.ok(!alvos.some((a) => a.id === 'xp_3h'), 'Não deve selecionar xp_3h já resgatado recentemente');
+});
+
+test('Radar contém a lista exata de 4 alvos PvP (Mega Tyranitar, Mega Charizard Y, Mega Blastoise, Mega Meganium)', () => {
+  const preset = ev.PRESETS_PADRAO.find((p) => p.id === 'preset-lista-pvp-alvos');
+  assert.ok(preset, 'Preset preset-lista-pvp-alvos deve existir');
+  assert.strictEqual(preset.especies, 'mega tyranitar, mega charizard y, mega blastoise, mega meganium');
+  assert.strictEqual(preset.apenasShiny, true);
+  assert.strictEqual(preset.apenasMega, true);
+});
+
+console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

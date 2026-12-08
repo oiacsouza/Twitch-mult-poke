@@ -392,19 +392,19 @@ button.lg { padding: 9px 18px; font-size: 13px; border-radius: 9px; }
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(7, 1fr);
   border-bottom: 1px solid var(--border);
   background: #0e131d;
-  padding: 4px 6px 0;
-  gap: 2px;
+  padding: 4px 4px 0;
+  gap: 1px;
 }
 .tab-btn {
   border: none;
   border-bottom: 2px solid transparent;
   border-radius: 6px 6px 0 0;
   background: transparent;
-  padding: 8px 2px 7px;
-  font-size: 11px;
+  padding: 8px 1px 7px;
+  font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;
   color: var(--muted);
@@ -773,3 +773,133 @@ input::placeholder, textarea::placeholder { color: #56657d; }
 }
 .autosell-row.skipped { opacity: 0.52; }
 .autosell-meta { font-size: 10px; color: var(--muted); margin-top: 2px; }
+
+/* ── Estados Semânticos (Concluído / Pendente / Falha / Atenção) ─────────── */
+.st-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.st-pill.concluido {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+}
+.st-pill.pendente {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: #fcd34d;
+}
+.st-pill.atencao {
+  background: rgba(249, 115, 22, 0.18);
+  border-color: rgba(249, 115, 22, 0.45);
+  color: #fdba74;
+}
+.st-pill.falha {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+}
+
+/* Barra compacta de alertas prioritários (sem spam) */
+.priority-alerts-bar {
+  background: #121723;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.prio-alert-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: rgba(249, 115, 22, 0.1);
+  border: 1px solid rgba(249, 115, 22, 0.28);
+  cursor: pointer;
+}
+.prio-alert-item.falha {
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.34);
+}
+.prio-alert-item:hover { background: rgba(249, 115, 22, 0.18); }
+
+/* Cards de Rotinas por Conta & Drops Outland */
+.routine-acc-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.routine-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 11px;
+}
+.routine-row-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.drop-row, .bonus-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 11px;
+}
+.hl-drops-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+/* Botão Modo Jogo ativo */
+#btn-low-power.active {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(16, 185, 129, 0.52);
+  color: #a7f3d0;
+}
+
+/* ── Modo Baixo Consumo (Jogo) ───────────────────────────────────────────── */
+body.low-power *, body.low-power *::before, body.low-power *::after {
+  transition: none !important;
+  animation: none !important;
+  box-shadow: none !important;
+}
+body.low-power .card.radar-hero,
+body.low-power .deal-card.match {
+  background: var(--surface-2) !important;
+}
+body.low-power .headless-panel {
+  box-shadow: none !important;
+}

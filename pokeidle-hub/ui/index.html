@@ -23,6 +23,9 @@
         <button id="btn-mode-headless" title="Oculta o vídeo e economiza GPU mantendo conta e Radar 100% online">Oculto</button>
       </div>
       <span class="tb-divider"></span>
+      <button id="btn-low-power" class="ghost" title="Modo Jogo (Baixo Consumo): reduz FPS, animações e polling do deck sem pausar o farm">Modo Jogo</button>
+      <button id="btn-toggle-overlay" class="ghost" title="Mostrar ou ocultar relatório flutuante compacto sobre outras janelas">HUD</button>
+      <span class="tb-divider"></span>
       <button id="btn-eco-jogo" class="ghost" title="Alterna o Modo Economia visual dentro do PokeIdle">Eco</button>
       <button id="btn-mute" class="ghost" title="Mutar / Desmutar áudio do jogo">Som</button>
       <button id="btn-clear-cache" class="ghost" title="Limpar cache HTTP manualmente (não desloga)">Cache</button>
@@ -72,19 +75,23 @@
         </div>
         <div class="muted" id="hl-last-deal">Radar de Mercado: aguardando alertas.</div>
         <div class="muted" id="hl-pvp-decay">Decaimento PvP: aguardando dados.</div>
+        <div class="hl-drops-box" id="hl-outland-drops" style="display:none;"></div>
         <div id="hl-accounts-overview" class="hl-accounts-grid"></div>
-        <div class="row" style="justify-content:center; margin-top:4px;">
+        <div class="row" style="justify-content:center; margin-top:4px; gap:8px;">
           <button id="btn-restore-video" class="primary lg">Voltar ao Vídeo (Esta Conta)</button>
+          <button id="btn-exit-low-power" class="lg" style="display:none;">Sair do Modo Jogo</button>
         </div>
       </div>
     </section>
 
     <aside class="sidebar" id="sidebar">
+      <div class="priority-alerts-bar" id="priority-alerts-bar" style="display:none;"></div>
       <nav class="tabs">
         <button class="tab-btn active" data-tab="radar">Radar</button>
         <button class="tab-btn" data-tab="farm">Farm</button>
+        <button class="tab-btn" data-tab="rotina">Rotinas</button>
+        <button class="tab-btn" data-tab="bonus">Bônus</button>
         <button class="tab-btn" data-tab="calc">Calc</button>
-        <button class="tab-btn" data-tab="rotina">PvP</button>
         <button class="tab-btn" data-tab="minipc">Mini-PC</button>
         <button class="tab-btn" data-tab="autosell">Venda</button>
       </nav>
@@ -216,6 +223,29 @@
         <div class="tab-pane" id="tab-farm">
           <div class="card">
             <div class="card-head">
+              <span class="card-title">Modo Leve · Itens Dropados (Outland)</span>
+              <div class="row">
+                <span class="badge outland" id="outland-drops-count">0 itens</span>
+                <button id="btn-clear-drops" class="sm ghost" title="Limpar contador da sessão">Zerar</button>
+              </div>
+            </div>
+            <div class="row between" style="margin-bottom:7px;">
+              <div class="chip-row" id="drops-scope-chips">
+                <button type="button" class="chip-filter active" data-scope="outland">Outland (C2/C3)</button>
+                <button type="button" class="chip-filter" data-scope="all">Todas</button>
+              </div>
+              <div class="chip-row" id="drops-mode-chips">
+                <button type="button" class="chip-filter active" data-mode="grouped">Resumo</button>
+                <button type="button" class="chip-filter" data-mode="recent">Recentes</button>
+              </div>
+            </div>
+            <div class="feed-list" id="outland-drops-list">
+              <div class="muted">Aguardando drops ou sincronização do inventário das contas Outland (C2/C3 local ou Mini-PC).</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
               <span class="card-title">Contas Conectadas</span>
               <span class="muted" id="farm-total-rate">-- Ouro/h</span>
             </div>
@@ -338,36 +368,127 @@
           </div>
         </div>
 
-        <!-- ABA 4: PVP, TRACKER & NOTAS -->
+        <!-- ABA 3: ROTINAS DIÁRIAS, POÇÕES, VIP & PVP -->
         <div class="tab-pane" id="tab-rotina">
           <div class="card">
             <div class="card-head">
-              <span class="card-title">Tracker PvP Oficial</span>
-              <div class="row">
+              <span class="card-title">Rotinas &amp; Verificações</span>
+              <span class="muted" id="routines-sync-info">Por conta</span>
+            </div>
+            <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
+              <button id="btn-claim-pass-all" class="sm primary" style="flex:1;">Resgatar Passe (Todas)</button>
+              <button id="btn-check-vote-all" class="sm cyan" style="flex:1;">Verificar IdleHub</button>
+            </div>
+            <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;">
+              <label class="field">
+                <span>Aviso VIP (horas)</span>
+                <input id="inp-vip-warn-hours" type="number" min="1" max="720" value="48">
+              </label>
+              <label class="field">
+                <span>Mín. Poções</span>
+                <input id="inp-min-potions" type="number" min="0" max="9999" value="30">
+              </label>
+              <label class="field">
+                <span>Mín. Revives</span>
+                <input id="inp-min-revives" type="number" min="0" max="9999" value="15">
+              </label>
+            </div>
+            <div class="row between" style="margin-top:8px;">
+              <label class="chk">
+                <input type="checkbox" id="chk-auto-claim-pass" checked> Resgatar Passe automaticamente todo dia
+              </label>
+            </div>
+          </div>
+
+          <div class="feed-list" id="routines-accounts-list">
+            <div class="card muted">Conecte suas contas (local ou Mini-PC) para acompanhar Passe, IdleHub, Poções/Auto-Revive e VIP.</div>
+          </div>
+
+          <details class="card-fold" id="fold-pvp-tracker">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Tracker PvP &amp; Decaimento</span>
+              <span class="muted" id="pvp-fold-summary">sucodesaco</span>
+            </summary>
+            <div class="fold-body">
+              <div class="row between">
+                <input id="inp-tracker-nick" type="text" value="sucodesaco" placeholder="Nick no Tracker" style="flex:1;">
                 <button id="btn-tracker-web" class="sm ghost" title="Abrir página oficial no navegador">Site</button>
                 <button id="btn-tracker-fetch" class="primary sm">Atualizar</button>
               </div>
+              <div id="tracker-box" class="muted">Carregando dados de sucodesaco...</div>
+              <div class="row between" style="border-top:1px solid var(--border); padding-top:8px;">
+                <span class="card-title">Decaimento PvP</span>
+                <button id="btn-pvp-played" class="sm ghost">Marcar</button>
+              </div>
+              <div id="pvp-live-box" class="muted">Posição e Tier lidos automaticamente ao abrir o jogo ou Tracker.</div>
+              <p class="muted" id="pvp-decay-info">Sem registro ainda.</p>
             </div>
-            <div class="row" style="margin-bottom:7px;">
-              <input id="inp-tracker-nick" type="text" value="sucodesaco" placeholder="Nick no Tracker" style="flex:1;">
+          </details>
+
+          <details class="card-fold" id="fold-notes">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Notas</span>
+              <span class="muted">Metas &amp; preços</span>
+            </summary>
+            <div class="fold-body">
+              <textarea id="txt-notes" rows="4" style="width:100%; resize:vertical;" placeholder="Metas, preços vistos, combinações de time..."></textarea>
             </div>
-            <div id="tracker-box" class="muted">Carregando dados de sucodesaco...</div>
+          </details>
+        </div>
+
+        <!-- ABA 4: BÔNUS TWITCH & KICK -->
+        <div class="tab-pane" id="tab-bonus">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Twitch · Auto-Resgate (PC Principal)</span>
+              <span class="st-pill pendente" id="twitch-global-pill">Pronto</span>
+            </div>
+            <div class="muted" style="margin-bottom:8px;">
+              As lives da Twitch rodam no Mini-PC; o Deck consulta os saldos usando <code>tokens-contas.json</code> e resgata os bônus automaticamente sem duplicar.
+            </div>
+            <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
+              <button id="btn-twitch-check" class="sm" style="flex:1;">Consultar Saldos</button>
+              <button id="btn-twitch-redeem-all" class="sm primary" style="flex:1;">Resgatar Todas</button>
+            </div>
+            <div class="row between" style="margin-bottom:8px;">
+              <label class="chk">
+                <input type="checkbox" id="chk-auto-redeem-twitch" checked> Resgate automático Twitch no Deck
+              </label>
+            </div>
+            <div class="feed-list" id="twitch-accounts-list">
+              <div class="muted">Clique em "Consultar Saldos" para verificar as 4 contas da Twitch.</div>
+            </div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <span class="card-title">Decaimento PvP</span>
-              <button id="btn-pvp-played" class="sm ghost">Marcar</button>
+              <span class="card-title">Kick · Somente Conta 1 (PC Principal)</span>
+              <span class="badge on" id="kick-scope-badge">C1 · Sem Mini-PC</span>
             </div>
-            <div id="pvp-live-box" class="muted" style="margin-bottom:6px;">Posição e Tier lidos automaticamente ao abrir o jogo ou Tracker.</div>
-            <p class="muted" id="pvp-decay-info">Sem registro ainda.</p>
+            <div class="muted" style="margin-bottom:8px;">
+              Lives e bônus da Kick ficam <b>exclusivamente no PC principal</b> e <b>apenas na Conta 1 (C1)</b> para não sobrecarregar o Mini-PC.
+            </div>
+            <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
+              <button id="btn-kick-open" class="sm cyan" style="flex:1;">Abrir Live Kick C1</button>
+              <button id="btn-kick-redeem" class="sm primary" style="flex:1;">Resgatar Kick C1</button>
+              <button id="btn-kick-close" class="sm ghost" title="Fechar janela Kick C1">✕</button>
+            </div>
+            <div class="row between" style="margin-bottom:8px;">
+              <label class="chk">
+                <input type="checkbox" id="chk-auto-redeem-kick"> Auto-resgate Kick C1 (quando live estiver aberta)
+              </label>
+            </div>
+            <div id="kick-c1-box" class="verdict-box muted">Aguardando status da Kick na Conta 1...</div>
           </div>
 
           <div class="card">
             <div class="card-head">
-              <span class="card-title">Notas</span>
+              <span class="card-title">Estado dos Resgates (Sem Duplicação)</span>
+              <button id="btn-bonus-clear-ledger" class="sm ghost">Limpar</button>
             </div>
-            <textarea id="txt-notes" rows="5" style="width:100%; resize:vertical;" placeholder="Metas, preços vistos, combinações de time..."></textarea>
+            <div class="feed-list" id="bonus-ledger-list">
+              <div class="muted">Nenhum resgate registrado ainda. Conta, plataforma, bônus, estado e erros aparecem separados aqui.</div>
+            </div>
           </div>
         </div>
 
@@ -420,8 +541,8 @@
                 <button id="btn-mini-peek-close" class="sm ghost">✕</button>
               </div>
             </div>
-            <div class="muted" style="margin-bottom:6px;">Clique direto na imagem para enviar clique ao Mini-PC.</div>
-            <img id="mini-peek-img" alt="Print remoto do Mini-PC" style="width:100%; border:1px solid var(--border); border-radius:7px; cursor:crosshair; background:#080a0f;" />
+            <div class="muted" style="margin-bottom:6px;">Clique direto na imagem para enviar clique ao Mini-PC. (Mini-PC mantém apenas farm/Twitch — sem Kick.)</div>
+            <img id="mini-peek-img" loading="lazy" alt="Print remoto do Mini-PC" style="width:100%; border:1px solid var(--border); border-radius:7px; cursor:crosshair; background:#080a0f;" />
           </div>
         </div>
 
@@ -534,6 +655,7 @@
 
   <script src="../shared/evaluator.js"></script>
   <script src="../shared/autosell.js"></script>
+  <script src="../shared/routines.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';">
+  <title>PokeIdle HUD</title>
+  <link rel="stylesheet" href="overlay.css">
+</head>
+<body>
+  <div class="hud-shell" id="hud-shell">
+    <div class="hud-bar">
+      <div class="hud-title">
+        <span class="hud-dot" id="hud-dot"></span>
+        <span id="hud-title-txt">PokeIdle HUD</span>
+      </div>
+      <div class="hud-controls">
+        <button type="button" class="hud-btn" id="btn-hud-eco" title="Alternar Modo Jogo (Baixo Consumo)">Jogo</button>
+        <button type="button" class="hud-btn" id="btn-hud-main" title="Trazer Deck principal para frente">Deck</button>
+        <button type="button" class="hud-btn" id="btn-hud-min" title="Minimizar / Expandir">−</button>
+        <button type="button" class="hud-btn" id="btn-hud-hide" title="Ocultar relatório flutuante">✕</button>
+      </div>
+    </div>
+
+    <div class="hud-body" id="hud-body">
+      <div class="hud-metrics">
+        <span id="hud-farm-state">Farm: <b>--</b></span>
+        <span id="hud-hw">RAM -- MB · CPU --%</span>
+      </div>
+
+      <div class="hud-sec" id="hud-alerts-sec" style="display:none;">
+        <div class="hud-sec-title"><span>Alertas Prioritários</span><span id="hud-alerts-cnt">0</span></div>
+        <div id="hud-alerts-list"></div>
+      </div>
+
+      <div class="hud-sec">
+        <div class="hud-sec-title"><span>Contas &amp; VIP</span><span id="hud-acc-cnt">0/4</span></div>
+        <div id="hud-acc-list"><div class="hud-muted">Aguardando contas...</div></div>
+      </div>
+
+      <div class="hud-sec">
+        <div class="hud-sec-title"><span>Drops Recentes (Outland)</span><span id="hud-drops-cnt">0</span></div>
+        <div id="hud-drops-list"><div class="hud-muted">Sem drops recentes nesta sessão.</div></div>
+      </div>
+
+      <div class="hud-sec">
+        <div class="hud-sec-title"><span>Resgates &amp; Rotinas</span><span id="hud-pend-cnt">0 pend.</span></div>
+        <div id="hud-pend-list"><div class="hud-muted">Tudo em dia.</div></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="overlay.js"></script>
+</body>
+</html>

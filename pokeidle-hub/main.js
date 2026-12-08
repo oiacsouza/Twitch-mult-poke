@@ -4,6 +4,8 @@ const os = require('os');
 const path = require('path');
 const lanBridge = require('./shared/lan-bridge');
 const autosell = require('./shared/autosell');
+const routines = require('./shared/routines');
+const twitchKick = require('./shared/twitch-kick-service');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -86,12 +88,98 @@ let huntExtEnabled = !IS_MINI;
 let rotomExtEnabled = !IS_MINI;
 let radarExtEnabled = !IS_MINI;
 let ultraLightEnabled = IS_MINI;
+let lowPowerMode = false;
 let lanEnabled = IS_MINI;
 let lanPort = Number(process.env.POKEIDLE_LAN_PORT) || 4789;
 let lanToken = '';
 let lanServerHandle = null;
 let lanServerInfo = { ok: false, port: lanPort, ips: lanBridge.getLanIps(), token: '' };
 let lastGameBounds = { x: 0, y: 78, width: 1000, height: 800 };
+
+// ── Rotinas, Drops Outland, Modo Baixo Consumo, Twitch/Kick e HUD Flutuante ──
+const OVERLAY_PRELOAD = path.join(__dirname, 'overlay', 'overlay-preload.js');
+const OVERLAY_HTML = path.join(__dirname, 'overlay', 'index.html');
+const ROOT_PROJECT_DIR = path.resolve(__dirname, '..');
+
+let routineSettings = {
+  vipWarnHours: 48,
+  minPotions: 30,
+  minRevives: 15,
+  autoClaimBattlePass: true,
+  autoRedeemTwitch: !IS_MINI,
+  autoRedeemKickC1: false,
+};
+
+let overlayPrefs = {
+  visible: false,
+  collapsed: false,
+  x: null,
+  y: null,
+  width: 320,
+  height: 410,
+};
+
+let overlayWindow = null;
+let overlayBroadcastTimer = null;
+let kickWindow = null;
+let kickC1State = {
+  allowed: !IS_MINI,
+  accountId: 'c1',
+  liveOpen: false,
+  channelSlug: '',
+  channelName: '',
+  status: IS_MINI ? 'atencao' : 'pendente',
+  lastCheckAt: 0,
+  lastRedeemAt: 0,
+  error: IS_MINI ? 'Kick desativado no Mini-PC (apenas PC principal · Conta 1).' : null,
+};
+
+let redeemLedger = {};
+let twitchState = {
+  checking: false,
+  redeeming: false,
+  lastCheckAt: 0,
+  lastRedeemAt: 0,
+  error: null,
+  accounts: {},
+};
+
+let remoteMiniConfig = { endpoint: '', token: '' };
+let remoteMiniRoutines = null;
+
+function createEmptyRoutineRuntime() {
+  return {
+    zone: '',
+    level: 0,
+    nick: '',
+    serverOffsetMs: 0,
+    vip: null,
+    passe: null,
+    automation: null,
+    items: null,
+    itemCatalog: [],
+    twitch: null,
+    kick: null,
+    voteData: null,
+    voteError: null,
+    voteCreditedAt: 0,
+    lastPassClaimResult: null,
+    lastPassClaimAttemptAt: 0,
+    vipNotifiedKey: '',
+    updatedAt: 0,
+  };
+}
+
+const routineRuntimeByAccount = {
+  c1: createEmptyRoutineRuntime(),
+  c2: createEmptyRoutineRuntime(),
+  c3: createEmptyRoutineRuntime(),
+  c4: createEmptyRoutineRuntime(),
+};
+
+let dropsStore = { recent: [], totalsByAccount: {} };
+let routinesSchedulerTimer = null;
+let routineTickBusy = false;
 
 let cachedPokedexMap = null;
 function getPokedexMap() {
@@ -678,6 +766,15 @@ function agendarFlushSessao(minIntervalMs = 45000) {
 }
 
 function encerrarJanelasEViewsSecundarias() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    try { overlayWindow.destroy(); } catch {}
+  }
+  overlayWindow = null;
+  if (kickWindow && !kickWindow.isDestroyed()) {
+    try { kickWindow.destroy(); } catch {}
+  }
+  kickWindow = null;
+  kickC1State.liveOpen = false;
   for (const win of [...rotomCockpitByPartition.values(), ...radarPopupByPartition.values()]) {
     try {
       if (win && !win.isDestroyed()) win.destroy();
@@ -937,6 +1034,10 @@ function findAccountByWebContents(wc) {
 }
 
 function calcularRafMs(acc) {
+  if (lowPowerMode) {
+    if (acc.videoMode === 'headless') return 2200;
+    return 250;
+  }
   if (!ultraLightEnabled) return 16;
   if (acc.videoMode === 'headless') return 1500;
   return IS_MINI ? 250 : 95;
@@ -999,6 +1100,7 @@ function persistirEstadoContasConfig() {
   gravarConfigSalva({
     ...atual,
     ultraLightEnabled,
+    lowPowerMode,
     huntExtEnabled,
     rotomExtEnabled,
     radarExtEnabled,
@@ -1008,7 +1110,771 @@ function persistirEstadoContasConfig() {
     lanToken,
     enabledAccounts,
     accountVideoModes,
+    routineSettings,
+    overlayPrefs,
+    redeemLedger,
   });
+}
+
+function getRoutineRuntime(accId) {
+  if (!routineRuntimeByAccount[accId]) routineRuntimeByAccount[accId] = createEmptyRoutineRuntime();
+  return routineRuntimeByAccount[accId];
+}
+
+function buildLocalAccountRoutineView(accId) {
+  const acc = accounts.get(accId);
+  const rt = getRoutineRuntime(accId);
+  const connected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+  const wsReady = !!acc?.telemetry?.wsReady;
+  const nowMs = Date.now();
+  const serverNowMs = nowMs - (Number(rt.serverOffsetMs) || 0);
+  const level = Number(rt.level || acc?.telemetry?.player?.level || 0);
+  const nick = String(rt.nick || acc?.telemetry?.player?.nick || '');
+
+  const battlePass = routines.avaliarPasseBatalha({
+    connected,
+    wsReady,
+    level,
+    passe: rt.passe,
+    serverNowMs,
+    lastClaimResult: rt.lastPassClaimResult,
+  });
+  const idleHubVote = routines.avaliarVotoIdleHub({
+    connected,
+    wsReady,
+    voteData: rt.voteData,
+    lastError: rt.voteError,
+    lastCreditedAt: rt.voteCreditedAt,
+    nowMs,
+  });
+  const potions = routines.avaliarPocoesERevive({
+    connected,
+    wsReady,
+    automation: rt.automation,
+    items: rt.items,
+    itemCatalog: rt.itemCatalog,
+    minPotions: routineSettings.minPotions,
+    minRevives: routineSettings.minRevives,
+  });
+  const vip = routines.avaliarVipConta({
+    connected,
+    wsReady,
+    vip: rt.vip,
+    passeVipAte: rt.passe?.vipAte || 0,
+    warnHours: routineSettings.vipWarnHours,
+    nowMs,
+  });
+
+  return {
+    id: accId,
+    label: acc?.label || accId.toUpperCase(),
+    role: acc?.role || '',
+    source: IS_MINI ? 'mini-pc' : 'local',
+    connected,
+    wsReady,
+    nick,
+    level,
+    zone: rt.zone || '',
+    isOutland: routines.ehContaOuZonaOutland(accId, rt.zone),
+    goldH: acc ? calcularTaxasConta(acc).farmSession.goldH : null,
+    xpH: acc ? calcularTaxasConta(acc).farmSession.xpH : null,
+    battlePass,
+    idleHubVote,
+    potions,
+    vip,
+    vipShort: vip.ativo && !vip.permanente ? routines.formatarDuracaoCurta(vip.restanteMs) : (vip.permanente ? '∞' : ''),
+    twitchGame: rt.twitch || null,
+    kickGame: !IS_MINI && accId === 'c1' ? (rt.kick || null) : null,
+    updatedAt: rt.updatedAt || 0,
+  };
+}
+
+function buildCombinedRoutinesSnapshot() {
+  const localAccounts = ACCOUNT_SLOTS.map((s) => buildLocalAccountRoutineView(s.id));
+  const mergedAccounts = localAccounts.map((loc) => {
+    if (loc.connected) return loc;
+    const rem = Array.isArray(remoteMiniRoutines?.accounts)
+      ? remoteMiniRoutines.accounts.find((a) => a.id === loc.id && a.connected)
+      : null;
+    if (rem) return { ...rem, source: 'mini-pc', kickGame: null };
+    return loc;
+  });
+
+  // Mescla drops locais + drops remotos do Mini-PC (especialmente C2/C3 Outland)
+  const mergedTotals = {};
+  for (const [accId, map] of Object.entries(dropsStore.totalsByAccount || {})) {
+    mergedTotals[accId] = { ...map };
+  }
+  const remTotals = remoteMiniRoutines?.drops?.totalsByAccount || {};
+  for (const [accId, map] of Object.entries(remTotals)) {
+    const locAcc = accounts.get(accId);
+    if (!locAcc?.connected) {
+      mergedTotals[accId] = { ...(mergedTotals[accId] || {}), ...map };
+    }
+  }
+
+  const recentCombined = [
+    ...(Array.isArray(dropsStore.recent) ? dropsStore.recent : []),
+    ...(Array.isArray(remoteMiniRoutines?.drops?.recent) ? remoteMiniRoutines.drops.recent : []),
+  ]
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    .slice(0, 120);
+
+  const ledgerList = Object.values(redeemLedger || {})
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    .slice(0, 60);
+
+  const alerts = routines.construirAlertasPrioritarios({
+    accounts: mergedAccounts,
+    redemptions: ledgerList.filter((r) => Date.now() - (r.ts || 0) < 6 * 3600_000),
+    maxItems: 6,
+  });
+
+  return {
+    updatedAt: Date.now(),
+    isMini: IS_MINI,
+    lowPowerMode,
+    settings: { ...routineSettings },
+    accounts: mergedAccounts,
+    drops: {
+      recent: recentCombined,
+      totalsByAccount: mergedTotals,
+    },
+    alerts,
+  };
+}
+
+function buildBonusSnapshot() {
+  const c1Rt = getRoutineRuntime('c1');
+  const kickOficiais = !IS_MINI && Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [];
+  const kickLive = kickOficiais.filter((o) => o && o.ativo !== false && o.aoVivo);
+  const ledgerList = Object.values(redeemLedger || {})
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    .slice(0, 50);
+
+  return {
+    updatedAt: Date.now(),
+    isMini: IS_MINI,
+    autoRedeemTwitch: !!routineSettings.autoRedeemTwitch,
+    autoRedeemKickC1: !IS_MINI && !!routineSettings.autoRedeemKickC1,
+    twitch: {
+      checking: !!twitchState.checking,
+      redeeming: !!twitchState.redeeming,
+      lastCheckAt: twitchState.lastCheckAt,
+      lastRedeemAt: twitchState.lastRedeemAt,
+      error: twitchState.error,
+      accounts: twitchState.accounts,
+    },
+    kick: {
+      allowed: !IS_MINI,
+      accountId: 'c1',
+      liveOpen: !IS_MINI && !!kickWindow && !kickWindow.isDestroyed(),
+      channelSlug: kickC1State.channelSlug,
+      channelName: kickC1State.channelName,
+      status: IS_MINI ? 'atencao' : kickC1State.status,
+      error: IS_MINI ? 'Kick desativado no Mini-PC (mantido apenas no PC principal · Conta 1).' : kickC1State.error,
+      lastCheckAt: kickC1State.lastCheckAt,
+      lastRedeemAt: kickC1State.lastRedeemAt,
+      gameLinked: !IS_MINI && !!c1Rt?.kick?.vinculado,
+      gameLogin: !IS_MINI ? String(c1Rt?.kick?.login || '') : '',
+      gameBonus: !IS_MINI ? (c1Rt?.kick?.bonus || {}) : {},
+      liveChannels: kickLive,
+      allChannels: kickOficiais,
+    },
+    ledger: ledgerList,
+  };
+}
+
+function buildOverlaySnapshot() {
+  const rout = buildCombinedRoutinesSnapshot();
+  const bonus = buildBonusSnapshot();
+  const metrics = getMetricsSnapshot();
+  const pendingItems = [];
+
+  for (const a of rout.accounts) {
+    const code = a.id.toUpperCase();
+    if (a.battlePass?.podeResgatar) {
+      pendingItems.push({ scope: code, label: `Passe Dia ${a.battlePass.degrau}`, status: a.battlePass.status, statusLabel: routines.STATUS_LABELS[a.battlePass.status] });
+    }
+    if (a.idleHubVote?.podeVotar) {
+      pendingItems.push({ scope: code, label: 'Voto IdleHub', status: a.idleHubVote.status, statusLabel: routines.STATUS_LABELS[a.idleHubVote.status] });
+    }
+  }
+  for (const [accId, tw] of Object.entries(bonus.twitch.accounts || {})) {
+    if (tw?.eligibleChannels?.length) {
+      pendingItems.push({
+        scope: `${accId.toUpperCase()}·TW`,
+        label: `${tw.eligibleChannels[0].canal} (${tw.eligibleChannels[0].saldo} pts)`,
+        status: 'pendente',
+        statusLabel: 'Resgatar',
+      });
+    }
+  }
+  if (!IS_MINI && bonus.kick.liveChannels?.length && !bonus.kick.liveOpen) {
+    pendingItems.push({ scope: 'C1·Kick', label: `Live ${bonus.kick.liveChannels[0].slug}`, status: 'pendente', statusLabel: 'Abrir' });
+  }
+
+  return {
+    updatedAt: Date.now(),
+    lowPowerMode,
+    collapsed: !!overlayPrefs.collapsed,
+    metrics: { ramMb: metrics.ramMb, cpuPct: metrics.cpuPct },
+    accounts: rout.accounts.map((a) => ({
+      id: a.id,
+      label: a.label,
+      nick: a.nick,
+      connected: a.connected,
+      source: a.source,
+      goldH: a.goldH,
+      vip: a.vip,
+      vipShort: a.vipShort,
+    })),
+    recentDrops: (rout.drops?.recent || []).filter((d) => d.isOutland || d.itemId === 70000).slice(0, 6),
+    pendingItems: pendingItems.slice(0, 6),
+    alerts: rout.alerts || [],
+  };
+}
+
+function broadcastRoutinesState() {
+  const snap = buildCombinedRoutinesSnapshot();
+  enviarParaUI('hub:routines-state', snap);
+  enviarParaOverlay();
+}
+
+function broadcastBonusState() {
+  const snap = buildBonusSnapshot();
+  enviarParaUI('hub:bonus-state', snap);
+  enviarParaOverlay();
+}
+
+function enviarParaOverlay() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  try {
+    overlayWindow.webContents.send('hub:overlay-snapshot', buildOverlaySnapshot());
+  } catch {}
+}
+
+function criarOuMostrarOverlay() {
+  if (IS_MINI) return { ok: false, error: 'Relatório flutuante é exclusivo do PC principal.' };
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.showInactive();
+    overlayPrefs.visible = true;
+    persistirEstadoContasConfig();
+    enviarParaOverlay();
+    return { ok: true, visible: true, collapsed: !!overlayPrefs.collapsed };
+  }
+  const h = overlayPrefs.collapsed ? 36 : Math.max(260, Number(overlayPrefs.height) || 410);
+  const w = Math.max(270, Number(overlayPrefs.width) || 320);
+  const opts = {
+    width: w,
+    height: h,
+    minWidth: 260,
+    minHeight: 36,
+    frame: false,
+    resizable: true,
+    alwaysOnTop: true,
+    skipTaskbar: false,
+    show: !IS_SMOKE,
+    backgroundColor: '#0c1018',
+    title: 'PokeIdle HUD Flutuante',
+    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
+    webPreferences: {
+      preload: OVERLAY_PRELOAD,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  };
+  if (Number.isFinite(overlayPrefs.x) && Number.isFinite(overlayPrefs.y)) {
+    opts.x = overlayPrefs.x;
+    opts.y = overlayPrefs.y;
+  }
+  overlayWindow = new BrowserWindow(opts);
+  try { overlayWindow.setAlwaysOnTop(true, 'floating'); } catch {}
+  overlayWindow.webContents.setFrameRate(4);
+  overlayWindow.loadFile(OVERLAY_HTML);
+  overlayWindow.on('moved', () => {
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    const b = overlayWindow.getBounds();
+    overlayPrefs.x = b.x;
+    overlayPrefs.y = b.y;
+  });
+  overlayWindow.on('resized', () => {
+    if (!overlayWindow || overlayWindow.isDestroyed() || overlayPrefs.collapsed) return;
+    const b = overlayWindow.getBounds();
+    overlayPrefs.width = b.width;
+    overlayPrefs.height = b.height;
+  });
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+    overlayPrefs.visible = false;
+  });
+  overlayWindow.webContents.once('did-finish-load', () => enviarParaOverlay());
+  overlayPrefs.visible = true;
+  persistirEstadoContasConfig();
+  return { ok: true, visible: true, collapsed: !!overlayPrefs.collapsed };
+}
+
+function aplicarModoBaixoConsumo(enabled) {
+  lowPowerMode = !!enabled;
+  if (lowPowerMode) {
+    ultraLightEnabled = true;
+    for (const acc of accounts.values()) {
+      acc.videoMode = 'headless';
+      acc.muted = true;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.setFrameRate(6);
+    }
+    if (kickWindow && !kickWindow.isDestroyed()) {
+      kickWindow.webContents.setFrameRate(2);
+    }
+  } else {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.setFrameRate(IS_MINI ? 10 : 60);
+    }
+    if (kickWindow && !kickWindow.isDestroyed()) {
+      kickWindow.webContents.setFrameRate(15);
+    }
+    const cur = getAccount(activeAccountId);
+    if (cur && cur.connected && !IS_MINI) {
+      cur.videoMode = 'normal';
+    }
+  }
+  sincronizarVisibilidadeContas();
+  broadcastAccountsState();
+  broadcastRoutinesState();
+  persistirEstadoContasConfig();
+  return {
+    ok: true,
+    lowPowerMode,
+    ultraLightEnabled,
+    accounts: getAccountsSnapshot(),
+  };
+}
+
+async function acionarPasseConta(accId) {
+  const acc = accounts.get(accId);
+  if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed() && acc.telemetry?.wsReady) {
+    const rt = getRoutineRuntime(accId);
+    const now = Date.now();
+    if (now - (rt.lastPassClaimAttemptAt || 0) < 8000) {
+      return { ok: true, skipped: true, reason: 'cooldown' };
+    }
+    rt.lastPassClaimAttemptAt = now;
+    acc.view.webContents.send('game:command', 'claim-battle-pass', {});
+    return { ok: true, dispatched: 'local' };
+  }
+  // Tenta via LAN se conta estiver rodando no Mini-PC
+  if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+    const rem = Array.isArray(remoteMiniRoutines?.accounts)
+      ? remoteMiniRoutines.accounts.find((a) => a.id === accId && a.connected)
+      : null;
+    if (rem) {
+      const r = await lanBridge.callLanApi(
+        remoteMiniConfig.endpoint,
+        remoteMiniConfig.token,
+        '/api/routines',
+        'POST',
+        { action: 'claim-battle-pass', accountId: accId },
+      );
+      return { ok: !!r?.ok, dispatched: 'mini-pc', error: r?.error || null };
+    }
+  }
+  return { ok: false, error: 'Conta desconectada.' };
+}
+
+async function verificarVotoIdleHubConta(accId) {
+  const acc = accounts.get(accId);
+  if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+    acc.view.webContents.send('game:command', 'check-idlehub-vote', {});
+    return { ok: true, dispatched: 'local' };
+  }
+  if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+    const rem = Array.isArray(remoteMiniRoutines?.accounts)
+      ? remoteMiniRoutines.accounts.find((a) => a.id === accId && a.connected)
+      : null;
+    if (rem) {
+      const r = await lanBridge.callLanApi(
+        remoteMiniConfig.endpoint,
+        remoteMiniConfig.token,
+        '/api/routines',
+        'POST',
+        { action: 'check-idlehub-vote', accountId: accId },
+      );
+      return { ok: !!r?.ok, dispatched: 'mini-pc', error: r?.error || null };
+    }
+  }
+  return { ok: false, error: 'Conta desconectada.' };
+}
+
+async function checarSaldosTwitchMain() {
+  if (twitchState.checking) return buildBonusSnapshot();
+  twitchState.checking = true;
+  twitchState.error = null;
+  broadcastBonusState();
+  try {
+    const loaded = twitchKick.lerTokensContasSeguro(ROOT_PROJECT_DIR);
+    if (!loaded.ok) {
+      twitchState.error = loaded.error;
+      return buildBonusSnapshot();
+    }
+    const c1Rt = getRoutineRuntime('c1');
+    const canais = twitchKick.carregarCanaisParceirosTwitch(app.getPath('userData'), c1Rt?.twitch?.oficiaisLive || []);
+    const nextAccounts = {};
+    for (const item of loaded.accounts) {
+      try {
+        const res = await twitchKick.consultarSaldosTwitchGql(item.token, canais);
+        if (!res.valid) {
+          nextAccounts[item.accountId] = {
+            accountId: item.accountId,
+            slot: item.slot,
+            status: 'falha',
+            login: '',
+            totalPoints: 0,
+            eligibleChannels: [],
+            error: res.error,
+            checkedAt: Date.now(),
+          };
+        } else {
+          nextAccounts[item.accountId] = {
+            accountId: item.accountId,
+            slot: item.slot,
+            status: res.canaisComSaldo.length ? 'pendente' : 'concluido',
+            login: res.usuario.login,
+            displayName: res.usuario.displayName,
+            totalPoints: res.totalPoints,
+            eligibleChannels: res.canaisComSaldo.slice(0, 8),
+            error: null,
+            checkedAt: Date.now(),
+          };
+        }
+      } catch (e) {
+        nextAccounts[item.accountId] = {
+          accountId: item.accountId,
+          slot: item.slot,
+          status: 'falha',
+          login: '',
+          totalPoints: 0,
+          eligibleChannels: [],
+          error: e?.message || 'Falha GQL Twitch',
+          checkedAt: Date.now(),
+        };
+      }
+    }
+    twitchState.accounts = nextAccounts;
+    twitchState.lastCheckAt = Date.now();
+  } finally {
+    twitchState.checking = false;
+    broadcastBonusState();
+  }
+  return buildBonusSnapshot();
+}
+
+async function resgatarTwitchMain(targetAccountId = null) {
+  if (IS_MINI) {
+    return { ok: false, error: 'Resgate automático da Twitch roda no Deck do PC principal (Mini-PC foca em assistir lives).' };
+  }
+  if (twitchState.redeeming) return { ok: false, error: 'Resgate Twitch já está em andamento.' };
+  twitchState.redeeming = true;
+  twitchState.error = null;
+  broadcastBonusState();
+  const summary = [];
+  try {
+    const loaded = twitchKick.lerTokensContasSeguro(ROOT_PROJECT_DIR);
+    if (!loaded.ok) {
+      twitchState.error = loaded.error;
+      return { ok: false, error: loaded.error };
+    }
+    const c1Rt = getRoutineRuntime('c1');
+    const canais = twitchKick.carregarCanaisParceirosTwitch(app.getPath('userData'), c1Rt?.twitch?.oficiaisLive || []);
+    const list = targetAccountId
+      ? loaded.accounts.filter((a) => a.accountId === targetAccountId)
+      : loaded.accounts;
+
+    for (const item of list) {
+      let gql;
+      try {
+        gql = await twitchKick.consultarSaldosTwitchGql(item.token, canais);
+      } catch (e) {
+        redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+          accountId: item.accountId,
+          platform: 'twitch',
+          channel: 'gql',
+          bonusId: 'gql_error',
+          bonusName: 'Consulta Twitch',
+          status: 'falha',
+          error: e?.message || 'Falha na API Twitch',
+        });
+        summary.push({ accountId: item.accountId, status: 'falha', error: e?.message });
+        continue;
+      }
+      if (!gql.valid) {
+        redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+          accountId: item.accountId,
+          platform: 'twitch',
+          channel: 'auth',
+          bonusId: 'token',
+          bonusName: 'Sessão Twitch',
+          status: 'falha',
+          error: gql.error,
+        });
+        summary.push({ accountId: item.accountId, status: 'falha', error: gql.error });
+        continue;
+      }
+
+      twitchState.accounts[item.accountId] = {
+        accountId: item.accountId,
+        slot: item.slot,
+        status: gql.canaisComSaldo.length ? 'pendente' : 'concluido',
+        login: gql.usuario.login,
+        displayName: gql.usuario.displayName,
+        totalPoints: gql.totalPoints,
+        eligibleChannels: gql.canaisComSaldo.slice(0, 8),
+        error: null,
+        checkedAt: Date.now(),
+      };
+
+      const part = `persist:twitch-redeem-${item.accountId}`;
+      let secretLureFeito = false;
+      let resgatouAlgo = false;
+
+      for (const ch of gql.canaisComSaldo.slice(0, 3)) {
+        const alvos = twitchKick.selecionarAlvosTwitch({
+          accountId: item.accountId,
+          canal: ch.canal,
+          saldo: ch.saldo,
+          ledger: redeemLedger,
+          secretLureFeito,
+        });
+        if (!alvos.length) continue;
+
+        await twitchKick.injetarCookiesTwitchParticao(part, item.token, gql.usuario);
+        const r = await twitchKick.resgatarNoPopoutTwitchElectron({ partition: part, canal: ch.canal, alvos });
+        if (!r.ok) {
+          redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+            accountId: item.accountId,
+            platform: 'twitch',
+            channel: ch.canal,
+            bonusId: alvos[0].id,
+            bonusName: alvos[0].nomeCurto,
+            cost: alvos[0].custo,
+            status: 'atencao',
+            error: r.error || 'Loja indisponível no canal',
+          });
+          summary.push({ accountId: item.accountId, channel: ch.canal, status: 'atencao', error: r.error });
+        } else {
+          for (const res of r.results || []) {
+            if (res.id === 'secret_lure_1h' && res.status === 'concluido') secretLureFeito = true;
+            if (res.status === 'concluido') resgatouAlgo = true;
+            redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+              accountId: item.accountId,
+              platform: 'twitch',
+              channel: ch.canal,
+              bonusId: res.id,
+              bonusName: res.nomeCurto,
+              cost: res.cost,
+              status: res.status,
+              error: res.error,
+            });
+            summary.push({ accountId: item.accountId, channel: ch.canal, bonus: res.nomeCurto, status: res.status, error: res.error });
+          }
+        }
+      }
+      if (!resgatouAlgo && !gql.canaisComSaldo.length) {
+        summary.push({ accountId: item.accountId, status: 'concluido', detail: 'Sem saldo >= 300 pts pendente.' });
+      }
+    }
+    twitchState.lastRedeemAt = Date.now();
+    persistirEstadoContasConfig();
+    return { ok: true, summary, state: buildBonusSnapshot() };
+  } finally {
+    twitchState.redeeming = false;
+    broadcastBonusState();
+  }
+}
+
+async function abrirLiveKickC1(channelSlugOverride = '') {
+  if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId: 'c1' })) {
+    return {
+      ok: false,
+      status: 'atencao',
+      error: IS_MINI
+        ? 'Kick bloqueado no Mini-PC para não sobrecarregar o hardware.'
+        : 'Kick habilitado somente na Conta 1 (C1).',
+    };
+  }
+  const c1Rt = getRoutineRuntime('c1');
+  const oficiais = Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [];
+  const live = oficiais.find((o) => o && o.ativo !== false && o.aoVivo) || oficiais[0] || null;
+  const slug = String(channelSlugOverride || live?.slug || '').trim().toLowerCase();
+  const targetUrl = slug ? `https://kick.com/${encodeURIComponent(slug)}` : 'https://kick.com/';
+
+  if (kickWindow && !kickWindow.isDestroyed()) {
+    if (slug && kickC1State.channelSlug !== slug) {
+      kickC1State.channelSlug = slug;
+      kickC1State.channelName = live?.nome || slug;
+      await kickWindow.loadURL(targetUrl).catch(() => {});
+    }
+    if (kickWindow.isMinimized()) kickWindow.restore();
+    kickWindow.show();
+    kickWindow.focus();
+    kickC1State.liveOpen = true;
+    kickC1State.status = 'concluido';
+    kickC1State.error = null;
+    broadcastBonusState();
+    return { ok: true, reused: true, channelSlug: slug, url: targetUrl };
+  }
+
+  const part = 'persist:kick-c1';
+  const ses = session.fromPartition(part);
+  ses.setUserAgent(limparUserAgent(ses.getUserAgent()));
+
+  kickWindow = new BrowserWindow({
+    width: 980,
+    height: 640,
+    minWidth: 640,
+    minHeight: 420,
+    show: !IS_SMOKE,
+    title: `Kick Live — C1 Principal${slug ? ` (${slug})` : ''}`,
+    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
+    autoHideMenuBar: true,
+    backgroundColor: '#0b0e14',
+    webPreferences: {
+      partition: part,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  kickWindow.webContents.setAudioMuted(true);
+  kickWindow.webContents.setFrameRate(lowPowerMode ? 2 : 15);
+  kickWindow.on('closed', () => {
+    kickWindow = null;
+    kickC1State.liveOpen = false;
+    broadcastBonusState();
+  });
+  kickC1State.liveOpen = true;
+  kickC1State.channelSlug = slug;
+  kickC1State.channelName = live?.nome || slug || 'Kick';
+  kickC1State.status = 'concluido';
+  kickC1State.error = null;
+  kickC1State.lastCheckAt = Date.now();
+  broadcastBonusState();
+  await kickWindow.loadURL(targetUrl).catch(() => {});
+  return { ok: true, channelSlug: slug, url: targetUrl };
+}
+
+function fecharLiveKickC1() {
+  if (kickWindow && !kickWindow.isDestroyed()) {
+    try { kickWindow.close(); } catch {}
+  }
+  kickWindow = null;
+  kickC1State.liveOpen = false;
+  broadcastBonusState();
+  return { ok: true };
+}
+
+async function resgatarKickC1Main(accountId = 'c1') {
+  if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId })) {
+    const err = IS_MINI
+      ? 'Kick bloqueado no Mini-PC (mantenha Kick apenas no PC principal · C1).'
+      : `Kick bloqueado em ${String(accountId || '').toUpperCase()} — habilitado somente na Conta 1 (C1).`;
+    return { ok: false, status: 'atencao', error: err };
+  }
+  const c1Rt = getRoutineRuntime('c1');
+  const live = (c1Rt?.kick?.oficiais || []).find((o) => o && o.ativo !== false && o.aoVivo);
+  const slug = kickC1State.channelSlug || live?.slug || '';
+  const res = await twitchKick.tentarResgateKickC1({
+    kickWindow,
+    isMini: IS_MINI,
+    accountId: 'c1',
+    channelSlug: slug,
+    ledger: redeemLedger,
+  });
+  kickC1State.lastRedeemAt = Date.now();
+  kickC1State.status = res.status || (res.ok ? 'concluido' : 'falha');
+  kickC1State.error = res.error || null;
+
+  if (Array.isArray(res.results) && res.results.length) {
+    for (const r of res.results) {
+      redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+        accountId: 'c1',
+        platform: 'kick',
+        channel: r.channel || slug || 'kick',
+        bonusId: r.bonusId || 'kick_bonus',
+        bonusName: r.bonusName || 'Bônus Kick',
+        status: r.status,
+        error: r.error,
+      });
+    }
+  } else if (res.error) {
+    redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+      accountId: 'c1',
+      platform: 'kick',
+      channel: slug || 'kick',
+      bonusId: 'kick_c1',
+      bonusName: 'Bônus Kick (C1)',
+      status: res.status || 'atencao',
+      error: res.error,
+    });
+  }
+  persistirEstadoContasConfig();
+  broadcastBonusState();
+  return { ...res, state: buildBonusSnapshot() };
+}
+
+function verificarNotificacaoVip(accId, vipEval) {
+  if (IS_SMOKE || !vipEval?.expirandoEmBreve) return;
+  const rt = getRoutineRuntime(accId);
+  const dayKey = `${accId}:${Math.floor(Date.now() / routines.DIA_MS)}:${routineSettings.vipWarnHours}`;
+  if (rt.vipNotifiedKey === dayKey) return;
+  rt.vipNotifiedKey = dayKey;
+  try {
+    if (Notification.isSupported()) {
+      new Notification({
+        title: `VIP acabando — ${accId.toUpperCase()}`,
+        body: vipEval.detalhe,
+      }).show();
+    }
+  } catch {}
+}
+
+async function executarRotinasAutomaticas() {
+  if (routineTickBusy || IS_SMOKE) return;
+  routineTickBusy = true;
+  try {
+    // 1. Auto-resgate diário do Passe de Batalha em todas as contas conectadas (local + Mini-PC via LAN)
+    if (routineSettings.autoClaimBattlePass) {
+      const snap = buildCombinedRoutinesSnapshot();
+      for (const acc of snap.accounts) {
+        if (acc.connected && acc.wsReady && acc.battlePass?.podeResgatar) {
+          await acionarPasseConta(acc.id).catch(() => {});
+        }
+        if (acc.vip?.expirandoEmBreve) {
+          verificarNotificacaoVip(acc.id, acc.vip);
+        }
+      }
+    }
+    // 2. Resgate automático de bônus Twitch no Deck do PC principal (Mini-PC apenas assiste)
+    if (!IS_MINI && routineSettings.autoRedeemTwitch) {
+      const now = Date.now();
+      if (now - (twitchState.lastRedeemAt || 0) >= 25 * 60_000) {
+        await resgatarTwitchMain(null).catch(() => {});
+      }
+    }
+    // 3. Resgate automático de bônus Kick SOMENTE na C1 no PC principal (se janela Kick aberta)
+    if (!IS_MINI && routineSettings.autoRedeemKickC1 && kickWindow && !kickWindow.isDestroyed()) {
+      const now = Date.now();
+      if (now - (kickC1State.lastRedeemAt || 0) >= 20 * 60_000) {
+        await resgatarKickC1Main('c1').catch(() => {});
+      }
+    }
+  } finally {
+    routineTickBusy = false;
+  }
 }
 
 function enviarParaUI(channel, payload) {
@@ -1021,8 +1887,10 @@ function broadcastAccountsState() {
   enviarParaUI('hub:accounts-state', {
     activeAccountId,
     ultraLightEnabled,
+    lowPowerMode,
     accounts: getAccountsSnapshot(),
   });
+  enviarParaOverlay();
 }
 
 function broadcastCommandAll(cmd, args) {
@@ -1040,7 +1908,7 @@ function sincronizarVisibilidadeContas() {
       const mostrar = acc.id === activeAccountId && acc.videoMode !== 'headless';
       acc.view.setVisible(mostrar);
       acc.view.webContents.setBackgroundThrottling(false);
-      acc.view.webContents.setFrameRate(mostrar ? (IS_MINI ? 8 : 60) : 1);
+      acc.view.webContents.setFrameRate(mostrar ? (lowPowerMode ? 10 : (IS_MINI ? 8 : 60)) : 1);
       acc.view.webContents.setAudioMuted(!!acc.muted);
       acc.view.setBounds(mostrar ? lastGameBounds : { x: 0, y: 0, width: 80, height: 80 });
       acc.view.webContents.send('game:command', 'set-ultra-light', {
@@ -1179,6 +2047,7 @@ function desconectarConta(accountId) {
   acc.autoEcoManualOff = false;
   acc.lastAutoEcoAt = 0;
   acc.telemetry = createEmptyTelemetry();
+  routineRuntimeByAccount[accountId] = createEmptyRoutineRuntime();
   if (autoSellRuntime[accountId]) {
     autoSellRuntime[accountId] = { inventory: null, myListings: [], myListingsSynced: false, lastSyncAt: 0, busyUntil: 0, error: null };
   }
@@ -1293,6 +2162,86 @@ ipcMain.on('game:event', (ev, payload) => {
 
   const prevNick = acc.telemetry.player.nick;
   atualizarTelemetriaConta(acc, payload?.type, payload?.payload);
+
+  // Rotinas, drops Outland, Passe de Batalha, IdleHub, Poções/Auto-Revive e VIP
+  const evType = payload?.type;
+  const evData = payload?.payload;
+  if (evType === 'routines-state' && evData && typeof evData === 'object') {
+    const rt = getRoutineRuntime(acc.id);
+    const prevHadData = rt.updatedAt > 0;
+    Object.assign(rt, {
+      zone: String(evData.zone || ''),
+      level: Number(evData.level) || rt.level,
+      nick: String(evData.nick || rt.nick || ''),
+      serverOffsetMs: Number(evData.serverOffsetMs) || 0,
+      vip: evData.vip || null,
+      passe: evData.passe || null,
+      automation: evData.automation || null,
+      items: evData.items || null,
+      itemCatalog: Array.isArray(evData.itemCatalog) ? evData.itemCatalog : rt.itemCatalog,
+      twitch: evData.twitch || null,
+      kick: !IS_MINI && acc.id === 'c1' ? (evData.kick || null) : null,
+      updatedAt: Date.now(),
+    });
+    if (rt.items) {
+      dropsStore = routines.sincronizarInventarioDrops(dropsStore, {
+        accountId: acc.id,
+        accountLabel: rt.nick || acc.label,
+        zone: rt.zone,
+        items: rt.items,
+        itemCatalog: rt.itemCatalog,
+      });
+    }
+    const view = buildLocalAccountRoutineView(acc.id);
+    if (view.vip?.expirandoEmBreve) verificarNotificacaoVip(acc.id, view.vip);
+    if (!prevHadData && acc.telemetry?.wsReady && !IS_SMOKE) {
+      // Ao conectar uma conta, consulta IdleHub e resgata passe se pendente
+      setTimeout(() => {
+        if (acc.view && !acc.view.webContents.isDestroyed()) {
+          acc.view.webContents.send('game:command', 'check-idlehub-vote', {});
+          if (routineSettings.autoClaimBattlePass && buildLocalAccountRoutineView(acc.id).battlePass?.podeResgatar) {
+            acionarPasseConta(acc.id).catch(() => {});
+          }
+        }
+      }, 2500);
+    }
+    broadcastRoutinesState();
+    if (!IS_MINI && acc.id === 'c1' && evData.kick) broadcastBonusState();
+  } else if (evType === 'item-drops' && Array.isArray(evData) && evData.length) {
+    const rt = getRoutineRuntime(acc.id);
+    dropsStore = routines.registrarDropsItens(dropsStore, evData, {
+      accountId: acc.id,
+      accountLabel: rt.nick || acc.telemetry?.player?.nick || acc.label,
+      zone: rt.zone,
+      inventoryItems: rt.items,
+    });
+    broadcastRoutinesState();
+  } else if (evType === 'battle-pass-result' && evData) {
+    const rt = getRoutineRuntime(acc.id);
+    const serverNow = Date.now() - (Number(rt.serverOffsetMs) || 0);
+    rt.lastPassClaimResult = {
+      ok: !!evData.ok,
+      hoje: routines.diaDoPasse(serverNow),
+      error: evData.error || null,
+      resgate: evData.resgate || null,
+      ts: Date.now(),
+    };
+    broadcastRoutinesState();
+  } else if (evType === 'idlehub-vote-state' && evData) {
+    const rt = getRoutineRuntime(acc.id);
+    if (evData.ok) {
+      rt.voteData = evData;
+      rt.voteError = null;
+    } else {
+      rt.voteError = String(evData.error || 'Falha ao consultar IdleHub');
+    }
+    broadcastRoutinesState();
+  } else if (evType === 'idlehub-vote-credited') {
+    const rt = getRoutineRuntime(acc.id);
+    rt.voteCreditedAt = Date.now();
+    rt.voteError = null;
+    broadcastRoutinesState();
+  }
   if (autosell.ehContaPermitidaAutoVenda(acc.id)) {
     const rt = autoSellRuntime[acc.id];
     const cfg = getAutoSellEntry(acc.id);
@@ -1396,8 +2345,173 @@ ipcMain.on('hub:set-game-bounds', (_ev, bounds) => {
 ipcMain.handle('hub:get-accounts-state', () => ({
   activeAccountId,
   ultraLightEnabled,
+  lowPowerMode,
   accounts: getAccountsSnapshot(),
 }));
+
+ipcMain.handle('hub:set-low-power', (_ev, enabled) => aplicarModoBaixoConsumo(!!enabled));
+
+ipcMain.handle('hub:routines-get-state', () => buildCombinedRoutinesSnapshot());
+
+ipcMain.handle('hub:routines-action', async (_ev, body = {}) => {
+  const action = String(body?.action || '');
+  if (action === 'claim-battle-pass') {
+    const target = body.accountId ? [String(body.accountId).toLowerCase()] : ACCOUNT_SLOTS.map((s) => s.id);
+    const results = {};
+    for (const id of target) {
+      results[id] = await acionarPasseConta(id);
+    }
+    broadcastRoutinesState();
+    return { ok: true, results, state: buildCombinedRoutinesSnapshot() };
+  }
+  if (action === 'check-idlehub-vote') {
+    const target = body.accountId ? [String(body.accountId).toLowerCase()] : ACCOUNT_SLOTS.map((s) => s.id);
+    const results = {};
+    for (const id of target) {
+      results[id] = await verificarVotoIdleHubConta(id);
+    }
+    return { ok: true, results, state: buildCombinedRoutinesSnapshot() };
+  }
+  if (action === 'open-idlehub-vote') {
+    const accId = String(body.accountId || activeAccountId).toLowerCase();
+    const snap = buildCombinedRoutinesSnapshot();
+    const accView = snap.accounts.find((a) => a.id === accId);
+    const url = accView?.idleHubVote?.url || '';
+    if (!url || !/^https?:\/\//i.test(url)) {
+      await verificarVotoIdleHubConta(accId);
+      return { ok: false, error: 'URL do IdleHub ainda não carregada para esta conta. Clique em Verificar primeiro.' };
+    }
+    await shell.openExternal(url);
+    return { ok: true, url };
+  }
+  if (action === 'set-automation') {
+    const accId = String(body.accountId || activeAccountId).toLowerCase();
+    const patch = body.patch && typeof body.patch === 'object' ? body.patch : {};
+    const acc = accounts.get(accId);
+    if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+      acc.view.webContents.send('game:command', 'set-automation', patch);
+      return { ok: true, dispatched: 'local' };
+    }
+    if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const r = await lanBridge.callLanApi(
+        remoteMiniConfig.endpoint,
+        remoteMiniConfig.token,
+        '/api/routines',
+        'POST',
+        { action: 'set-automation', accountId: accId, patch },
+      );
+      return { ok: !!r?.ok, dispatched: 'mini-pc', error: r?.error || null };
+    }
+    return { ok: false, error: 'Conta desconectada.' };
+  }
+  if (action === 'update-settings') {
+    const s = body.settings && typeof body.settings === 'object' ? body.settings : {};
+    if (s.vipWarnHours != null) routineSettings.vipWarnHours = Math.max(1, Math.min(720, Number(s.vipWarnHours) || 48));
+    if (s.minPotions != null) routineSettings.minPotions = Math.max(0, Math.min(99999, Number(s.minPotions) || 30));
+    if (s.minRevives != null) routineSettings.minRevives = Math.max(0, Math.min(99999, Number(s.minRevives) || 15));
+    if (typeof s.autoClaimBattlePass === 'boolean') routineSettings.autoClaimBattlePass = s.autoClaimBattlePass;
+    if (typeof s.autoRedeemTwitch === 'boolean') routineSettings.autoRedeemTwitch = !IS_MINI && s.autoRedeemTwitch;
+    if (typeof s.autoRedeemKickC1 === 'boolean') routineSettings.autoRedeemKickC1 = !IS_MINI && s.autoRedeemKickC1;
+    persistirEstadoContasConfig();
+    broadcastRoutinesState();
+    broadcastBonusState();
+    return { ok: true, state: buildCombinedRoutinesSnapshot() };
+  }
+  if (action === 'clear-drops') {
+    dropsStore = { recent: [], totalsByAccount: {} };
+    broadcastRoutinesState();
+    return { ok: true, state: buildCombinedRoutinesSnapshot() };
+  }
+  if (action === 'sync-remote') {
+    if (body.endpoint && body.token) {
+      remoteMiniConfig = { endpoint: String(body.endpoint), token: String(body.token) };
+    }
+    if (body.snapshot && typeof body.snapshot === 'object') {
+      remoteMiniRoutines = body.snapshot;
+      broadcastRoutinesState();
+    } else if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const r = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/routines', 'GET');
+      if (r?.ok) {
+        remoteMiniRoutines = r;
+        broadcastRoutinesState();
+      }
+    }
+    return { ok: true, state: buildCombinedRoutinesSnapshot() };
+  }
+  return { ok: false, error: 'Ação de rotina inválida' };
+});
+
+ipcMain.handle('hub:bonus-get-state', () => buildBonusSnapshot());
+
+ipcMain.handle('hub:bonus-action', async (_ev, body = {}) => {
+  const action = String(body?.action || '');
+  if (action === 'check-twitch') {
+    const state = await checarSaldosTwitchMain();
+    return { ok: true, state };
+  }
+  if (action === 'redeem-twitch') {
+    return resgatarTwitchMain(body.accountId ? String(body.accountId).toLowerCase() : null);
+  }
+  if (action === 'open-kick-c1') {
+    return abrirLiveKickC1(body.channelSlug || '');
+  }
+  if (action === 'close-kick-c1') {
+    return fecharLiveKickC1();
+  }
+  if (action === 'redeem-kick-c1') {
+    return resgatarKickC1Main(body.accountId || 'c1');
+  }
+  if (action === 'clear-ledger') {
+    redeemLedger = {};
+    persistirEstadoContasConfig();
+    broadcastBonusState();
+    return { ok: true, state: buildBonusSnapshot() };
+  }
+  return { ok: false, error: 'Ação de bônus inválida' };
+});
+
+ipcMain.handle('hub:overlay-get-snapshot', () => buildOverlaySnapshot());
+
+ipcMain.handle('hub:overlay-action', (_ev, body = {}) => {
+  const action = String(body?.action || 'toggle');
+  if (IS_MINI) return { ok: false, error: 'Relatório flutuante disponível apenas no PC principal.' };
+  if (action === 'show') return criarOuMostrarOverlay();
+  if (action === 'hide') {
+    if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
+    overlayPrefs.visible = false;
+    persistirEstadoContasConfig();
+    return { ok: true, visible: false };
+  }
+  if (action === 'toggle') {
+    if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) {
+      overlayWindow.hide();
+      overlayPrefs.visible = false;
+      persistirEstadoContasConfig();
+      return { ok: true, visible: false };
+    }
+    return criarOuMostrarOverlay();
+  }
+  if (action === 'collapse') {
+    overlayPrefs.collapsed = typeof body.collapsed === 'boolean' ? body.collapsed : !overlayPrefs.collapsed;
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      const b = overlayWindow.getBounds();
+      const nextH = overlayPrefs.collapsed ? 36 : Math.max(280, Number(overlayPrefs.height) || 410);
+      overlayWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: nextH });
+      enviarParaOverlay();
+    }
+    persistirEstadoContasConfig();
+    return { ok: true, collapsed: overlayPrefs.collapsed };
+  }
+  if (action === 'focus-main') {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return { ok: true };
+  }
+  return { ok: false, error: 'Ação do overlay inválida' };
+});
 
 ipcMain.handle('hub:switch-account', async (_ev, accountId) => {
   const acc = accounts.get(accountId);
@@ -1613,6 +2727,7 @@ function getMetricsSnapshot() {
     videoMode: cur.videoMode,
     muted: cur.muted,
     ultraLight: ultraLightEnabled,
+    lowPowerMode,
     huntExtActive: huntExtEnabled,
     rotomExtActive: rotomExtEnabled,
     radarExtActive: radarExtEnabled,
@@ -1632,6 +2747,8 @@ ipcMain.handle('hub:get-app-info', () => ({
   rotomExtEnabled,
   radarExtEnabled,
   ultraLightEnabled,
+  lowPowerMode,
+  overlayVisible: !!(overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()),
   lanEnabled,
   lanPort,
   lanToken,
@@ -1813,6 +2930,28 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
       sendInput: (body) => enviarInputConta(body),
       getAutoSell: (accountId) => getAllAutoSellSnapshot(accountId),
       handleAutoSell: (body) => handleAutoSellAction(body),
+      getRoutines: () => buildCombinedRoutinesSnapshot(),
+      handleRoutines: async (body = {}) => {
+        const action = String(body?.action || '');
+        const accId = String(body?.accountId || activeAccountId).toLowerCase();
+        if (action === 'claim-battle-pass') {
+          const r = await acionarPasseConta(accId);
+          return { ...r, state: buildCombinedRoutinesSnapshot() };
+        }
+        if (action === 'check-idlehub-vote') {
+          const r = await verificarVotoIdleHubConta(accId);
+          return { ...r, state: buildCombinedRoutinesSnapshot() };
+        }
+        if (action === 'set-automation') {
+          const acc = accounts.get(accId);
+          if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+            acc.view.webContents.send('game:command', 'set-automation', body.patch || {});
+            return { ok: true };
+          }
+          return { ok: false, error: 'Conta desconectada no Mini-PC.' };
+        }
+        return { ok: false, error: 'Ação LAN de rotina inválida.' };
+      },
     },
   });
 
@@ -1893,6 +3032,10 @@ ipcMain.handle('hub:load-config', () => {
 ipcMain.handle('hub:save-config', (_ev, dados) => {
   const safeData = dados && typeof dados === 'object' ? { ...dados } : {};
   safeData.autoSellByAccount = buildAutoSellSerializableMap();
+  safeData.routineSettings = routineSettings;
+  safeData.overlayPrefs = overlayPrefs;
+  safeData.redeemLedger = redeemLedger;
+  safeData.lowPowerMode = lowPowerMode;
   return gravarConfigSalva(safeData);
 });
 ipcMain.handle('hub:autosell-get-state', () => getAllAutoSellSnapshot());
@@ -1950,6 +3093,21 @@ app.whenReady().then(async () => {
   else if (IS_MINI) radarExtEnabled = false;
   if (typeof cfg?.ultraLightEnabled === 'boolean') ultraLightEnabled = cfg.ultraLightEnabled;
   else if (IS_MINI) ultraLightEnabled = true;
+  if (typeof cfg?.lowPowerMode === 'boolean' && !IS_MINI) lowPowerMode = cfg.lowPowerMode;
+  if (cfg?.routineSettings && typeof cfg.routineSettings === 'object') {
+    routineSettings = {
+      ...routineSettings,
+      ...cfg.routineSettings,
+      autoRedeemTwitch: !IS_MINI && cfg.routineSettings.autoRedeemTwitch !== false,
+      autoRedeemKickC1: !IS_MINI && !!cfg.routineSettings.autoRedeemKickC1,
+    };
+  }
+  if (cfg?.overlayPrefs && typeof cfg.overlayPrefs === 'object') {
+    overlayPrefs = { ...overlayPrefs, ...cfg.overlayPrefs };
+  }
+  if (cfg?.redeemLedger && typeof cfg.redeemLedger === 'object') {
+    redeemLedger = { ...cfg.redeemLedger };
+  }
 
   if (typeof cfg?.lanToken === 'string' && cfg.lanToken.length >= 8) lanToken = cfg.lanToken;
   else lanToken = lanBridge.generateToken();
@@ -2004,8 +3162,19 @@ app.whenReady().then(async () => {
 
   mainWindow.loadFile(path.join(__dirname, IS_MINI ? 'mini' : 'ui', 'index.html'));
   if (IS_MINI) mainWindow.webContents.setFrameRate(10);
+  else if (lowPowerMode) mainWindow.webContents.setFrameRate(6);
   if (!IS_SMOKE && !autoSellTickTimer) {
     autoSellTickTimer = setInterval(tickAutoSellMain, 5000);
+  }
+  if (!IS_SMOKE && !routinesSchedulerTimer) {
+    routinesSchedulerTimer = setInterval(() => { executarRotinasAutomaticas().catch(() => {}); }, 15 * 60_000);
+    setTimeout(() => { executarRotinasAutomaticas().catch(() => {}); }, 25_000);
+  }
+  if (!IS_SMOKE && !IS_MINI && !overlayBroadcastTimer) {
+    overlayBroadcastTimer = setInterval(() => { enviarParaOverlay(); }, 4000);
+    if (overlayPrefs.visible) {
+      setTimeout(() => { criarOuMostrarOverlay(); }, 1800);
+    }
   }
 
   if (IS_SMOKE) {
@@ -2109,13 +3278,31 @@ app.whenReady().then(async () => {
           const r = await lanBridge.callLanApi(`127.0.0.1:${lanServerInfo.port}`, lanToken, '/api/state', 'GET');
           const asGet = await lanBridge.callLanApi(`127.0.0.1:${lanServerInfo.port}`, lanToken, '/api/autosell', 'GET');
           const asBlockC1 = await lanBridge.callLanApi(`127.0.0.1:${lanServerInfo.port}`, lanToken, '/api/autosell', 'POST', { action: 'toggle-enabled', accountId: 'c1' });
+          const routGet = await lanBridge.callLanApi(`127.0.0.1:${lanServerInfo.port}`, lanToken, '/api/routines', 'GET');
+          const kickBlockedMini = !(await abrirLiveKickC1('')).ok;
           lanApiOk = !!r?.ok && Array.isArray(r.accounts) && r.accounts.length === 4
             && !!asGet?.ok && !!asGet?.accounts?.c2 && !!asGet?.accounts?.c3
-            && asBlockC1?.ok === false;
+            && asBlockC1?.ok === false
+            && !!routGet?.ok && Array.isArray(routGet.accounts) && routGet.accounts.length === 4
+            && kickBlockedMini;
+        }
+        let overlayOk = true;
+        let kickGuardOk = true;
+        let lowPowerOk = true;
+        if (!IS_MINI) {
+          const ov = criarOuMostrarOverlay();
+          overlayOk = !!ov?.ok && !!overlayWindow && !overlayWindow.isDestroyed();
+          if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.destroy();
+          overlayWindow = null;
+          const kickC2Res = await resgatarKickC1Main('c2');
+          kickGuardOk = kickC2Res?.ok === false && routines.podeUsarKickNaConta({ isMini: false, accountId: 'c1' }) && !routines.podeUsarKickNaConta({ isMini: true, accountId: 'c1' });
+          const lpOn = aplicarModoBaixoConsumo(true);
+          const lpOff = aplicarModoBaixoConsumo(false);
+          lowPowerOk = lpOn.lowPowerMode === true && lpOff.lowPowerMode === false;
         }
         c1.videoMode = 'normal';
         sincronizarVisibilidadeContas();
-        console.log(`[SMOKE] headlessTicks=${ticks} noElectronUA=${!/Electron/i.test(probe.ua)} snapOk=${!!snapRes.ok} lanApiOk=${lanApiOk}`);
+        console.log(`[SMOKE] headlessTicks=${ticks} noElectronUA=${!/Electron/i.test(probe.ua)} snapOk=${!!snapRes.ok} lanApiOk=${lanApiOk} overlayOk=${overlayOk} kickGuardOk=${kickGuardOk} lowPowerOk=${lowPowerOk}`);
 
         let radarPopupOk = true;
         const radarLoaded = !!extIdByKey.get('radar:' + c1.partition);
@@ -2150,7 +3337,10 @@ app.whenReady().then(async () => {
           && probe.webdriver === false
           && ticks >= 3
           && !!snapRes.ok
-          && lanApiOk;
+          && lanApiOk
+          && overlayOk
+          && kickGuardOk
+          && lowPowerOk;
         console.log(`[SMOKE] PASS=${ok}`);
         app.exit(ok ? 0 : 2);
       } catch (err) {
@@ -2184,6 +3374,14 @@ app.on('before-quit', (ev) => {
   if (autoSellTickTimer) {
     clearInterval(autoSellTickTimer);
     autoSellTickTimer = null;
+  }
+  if (routinesSchedulerTimer) {
+    clearInterval(routinesSchedulerTimer);
+    routinesSchedulerTimer = null;
+  }
+  if (overlayBroadcastTimer) {
+    clearInterval(overlayBroadcastTimer);
+    overlayBroadcastTimer = null;
   }
   if (lanServerHandle) {
     lanServerHandle.close();

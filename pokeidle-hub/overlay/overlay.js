@@ -1,0 +1,117 @@
+(() => {
+  'use strict';
+  const api = window.pokeidleOverlay;
+  const $ = (s) => document.querySelector(s);
+
+  let collapsed = false;
+  let lowPower = false;
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+
+  function fmtCompact(n) {
+    const v = Number(n || 0);
+    if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+    if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + 'k';
+    return String(Math.round(v));
+  }
+
+  function render(snap) {
+    if (!snap || typeof snap !== 'object') return;
+    lowPower = !!snap.lowPowerMode;
+    if (typeof snap.collapsed === 'boolean') {
+      collapsed = snap.collapsed;
+      $('#hud-shell').classList.toggle('collapsed', collapsed);
+      $('#btn-hud-min').textContent = collapsed ? '+' : '−';
+    }
+
+    $('#btn-hud-eco').classList.toggle('on', lowPower);
+    $('#btn-hud-eco').textContent = lowPower ? 'Jogo ON' : 'Jogo';
+
+    const m = snap.metrics || {};
+    $('#hud-hw').textContent = `RAM ${m.ramMb ?? '--'} MB · CPU ${m.cpuPct ?? '--'}%`;
+
+    const accs = Array.isArray(snap.accounts) ? snap.accounts : [];
+    const activeAccs = accs.filter((a) => a.connected);
+    $('#hud-acc-cnt').textContent = `${activeAccs.length}/${accs.length || 4}`;
+    $('#hud-farm-state').innerHTML = `Farm: <b>${activeAccs.length ? 'Ativo' : 'Parado'}</b>${lowPower ? ' · Leve' : ''}`;
+
+    const alerts = Array.isArray(snap.alerts) ? snap.alerts : [];
+    const hasErr = alerts.some((a) => a.status === 'falha');
+    const hasWarn = alerts.some((a) => a.status === 'atencao');
+    $('#hud-dot').className = 'hud-dot' + (hasErr ? ' err' : hasWarn ? ' warn' : '');
+    $('#hud-title-txt').textContent = collapsed
+      ? `HUD · ${activeAccs.length} contas · ${alerts.length ? `${alerts.length} alerta(s)` : 'OK'}`
+      : 'PokeIdle HUD';
+
+    const alertsSec = $('#hud-alerts-sec');
+    if (alerts.length) {
+      alertsSec.style.display = 'flex';
+      $('#hud-alerts-cnt').textContent = String(alerts.length);
+      $('#hud-alerts-list').innerHTML = alerts.slice(0, 4).map((a) => `
+        <div class="hud-alert ${esc(a.status)}">
+          <b>${esc(a.scope)}</b>
+          <span>${esc(a.text)}</span>
+        </div>
+      `).join('');
+    } else {
+      alertsSec.style.display = 'none';
+    }
+
+    const accHost = $('#hud-acc-list');
+    if (!accs.length) {
+      accHost.innerHTML = '<div class="hud-muted">Nenhuma conta conectada.</div>';
+    } else {
+      accHost.innerHTML = accs.map((a) => {
+        const hostTag = a.source === 'mini-pc' ? 'Mini' : (a.connected ? 'PC' : 'Off');
+        const vipTxt = a.vip?.ativo
+          ? (a.vip.permanente ? 'VIP ∞' : (a.vip.expirandoEmBreve ? `VIP ! ${esc(a.vipShort || '')}` : `VIP ${esc(a.vipShort || '')}`))
+          : (a.connected ? 'Sem VIP' : '—');
+        const vipCls = a.vip?.expirandoEmBreve ? 'st-atencao' : (a.vip?.ativo ? 'st-concluido' : 'st-pendente');
+        const rate = a.goldH != null ? `${a.goldH >= 0 ? '+' : ''}${fmtCompact(a.goldH)}/h` : '--';
+        return `
+          <div class="hud-row">
+            <span><b>${esc(a.id.toUpperCase())}</b> ${esc(a.nick || a.label)} <span class="hud-muted">(${hostTag})</span></span>
+            <span><span class="hud-muted">${esc(rate)}</span> <span class="st-pill ${vipCls}">${vipTxt}</span></span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const drops = Array.isArray(snap.recentDrops) ? snap.recentDrops : [];
+    $('#hud-drops-cnt').textContent = String(drops.length);
+    $('#hud-drops-list').innerHTML = drops.length
+      ? drops.slice(0, 5).map((d) => `
+          <div class="hud-row">
+            <span><b>${esc(String(d.accountId || '').toUpperCase())}</b> ${esc(d.nome)}</span>
+            <span class="st-pill st-concluido">+${d.qtd}${d.qtdInventario != null ? ` (${fmtCompact(d.qtdInventario)})` : ''}</span>
+          </div>
+        `).join('')
+      : '<div class="hud-muted">Sem drops recentes nesta sessão.</div>';
+
+    const pend = Array.isArray(snap.pendingItems) ? snap.pendingItems : [];
+    $('#hud-pend-cnt').textContent = `${pend.length} pend.`;
+    $('#hud-pend-list').innerHTML = pend.length
+      ? pend.slice(0, 5).map((p) => `
+          <div class="hud-row">
+            <span><b>${esc(p.scope)}</b> ${esc(p.label)}</span>
+            <span class="st-pill st-${esc(p.status || 'pendente')}">${esc(p.statusLabel || 'Pendente')}</span>
+          </div>
+        `).join('')
+      : '<div class="hud-muted">Passe, IdleHub e bônus em dia.</div>';
+  }
+
+  $('#btn-hud-min').onclick = async () => {
+    collapsed = !collapsed;
+    await api.toggleCollapse(collapsed);
+  };
+  $('#btn-hud-hide').onclick = () => api.hideOverlay();
+  $('#btn-hud-main').onclick = () => api.focusMain();
+  $('#btn-hud-eco').onclick = () => api.toggleLowPower(!lowPower);
+
+  api.onSnapshot(render);
+  api.getSnapshot().then(render).catch(() => {});
+})();

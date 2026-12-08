@@ -137,6 +137,23 @@ function createLanServer({ port = 4789, host = '0.0.0.0', token, handlers }) {
         return sendJson(res, r?.ok === false ? 400 : 200, { ok: r?.ok !== false, ...r });
       }
 
+      if (req.method === 'GET' && pathname === '/api/routines') {
+        if (!handlers.getRoutines) {
+          return sendJson(res, 404, { ok: false, error: 'Rotinas indisponíveis neste host' });
+        }
+        const data = await handlers.getRoutines();
+        return sendJson(res, 200, { ok: true, ...data });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/routines') {
+        if (!handlers.handleRoutines) {
+          return sendJson(res, 404, { ok: false, error: 'Rotinas indisponíveis neste host' });
+        }
+        const body = await readJsonBody(req);
+        const r = await handlers.handleRoutines(body);
+        return sendJson(res, r?.ok === false ? 400 : 200, { ok: r?.ok !== false, ...r });
+      }
+
       return sendJson(res, 404, { ok: false, error: 'Endpoint não encontrado' });
     } catch (e) {
       return sendJson(res, 500, { ok: false, error: e?.message || 'Erro interno' });

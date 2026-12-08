@@ -2,6 +2,7 @@
   'use strict';
 
   const ev = window.PokeIdleEvaluator;
+  const rtMod = window.PokeIdleRoutines;
   const hub = window.pokeidleHub;
 
   let pokedex = {};
@@ -37,6 +38,14 @@
 
   let currentVideoMode = 'normal';
   let currentMuted = false;
+  let lowPowerMode = false;
+  let overlayVisible = false;
+  let routinesState = { accounts: [], drops: { recent: [], totalsByAccount: {} }, alerts: [], settings: { vipWarnHours: 48, minPotions: 30, minRevives: 15, autoClaimBattlePass: true } };
+  let bonusState = { twitch: { accounts: {} }, kick: { allowed: true, liveChannels: [] }, ledger: [] };
+  let dropsScope = 'outland';
+  let dropsMode = 'grouped';
+  let metricsTimer = null;
+  let wasRadarAutoBeforeLowPower = false;
 
   function createEmptyAccountState() {
     return {
@@ -190,8 +199,10 @@
     accountsMeta = {
       activeAccountId,
       ultraLightEnabled: state.ultraLightEnabled ?? state.ultraLight ?? accountsMeta.ultraLightEnabled,
+      lowPowerMode: typeof state.lowPowerMode === 'boolean' ? state.lowPowerMode : lowPowerMode,
       accounts: Array.isArray(state.accounts) ? state.accounts : accountsMeta.accounts,
     };
+    applyLowPowerUi(accountsMeta.lowPowerMode);
 
     // Mantém config sincronizado com o backend sem sobrescrever ao salvar regras
     config.ultraLightEnabled = !!accountsMeta.ultraLightEnabled;
@@ -1591,6 +1602,391 @@
       dispatchAutoSellCommand({ action: 'sync', accountId: autoSellViewAccId });
       if (miniRemoteState?.ok) syncAutoSellWithMiniLan(false);
       renderAutoSellPanel();
+    } else if (tabId === 'rotina') {
+      renderRoutinesPanel();
+    } else if (tabId === 'bonus') {
+      renderBonusPanel();
+    } else if (tabId === 'farm') {
+      renderOutlandDropsPanel();
+    }
+  }
+
+  function statusPillHtml(st) {
+    const norm = rtMod?.normalizarStatus ? rtMod.normalizarStatus(st) : (st || 'pendente');
+    const lbl = rtMod?.STATUS_LABELS?.[norm] || norm;
+    return `<span class="st-pill ${escHtml(norm)}">${escHtml(lbl)}</span>`;
+  }
+
+  function applyLowPowerUi(enabled) {
+    const next = !!enabled;
+    const changed = next !== lowPowerMode;
+    lowPowerMode = next;
+    document.body.classList.toggle('low-power', lowPowerMode);
+    const btn = $('#btn-low-power');
+    if (btn) {
+      btn.classList.toggle('active', lowPowerMode);
+      btn.textContent = lowPowerMode ? 'Jogo ON' : 'Modo Jogo';
+    }
+    const exitBtn = $('#btn-exit-low-power');
+    if (exitBtn) exitBtn.style.display = lowPowerMode ? 'inline-flex' : 'none';
+
+    if (changed) {
+      // No modo jogo, pausa scan periódico do Radar para poupar CPU/rede e restaura ao voltar ao normal
+      const chkAuto = $('#chk-radar-auto');
+      if (lowPowerMode) {
+        if (chkAuto && chkAuto.checked) {
+          wasRadarAutoBeforeLowPower = true;
+          chkAuto.checked = false;
+          restartRadarTimer();
+        }
+      } else if (wasRadarAutoBeforeLowPower && chkAuto && !chkAuto.checked) {
+        wasRadarAutoBeforeLowPower = false;
+        chkAuto.checked = true;
+        restartRadarTimer();
+      }
+      restartMetricsAndMiniTimers();
+    }
+  }
+
+  function restartMetricsAndMiniTimers() {
+    const intervalMs = lowPowerMode ? 15000 : 5000;
+    if (metricsTimer) clearInterval(metricsTimer);
+    metricsTimer = setInterval(async () => {
+      const m = await hub.getMetrics();
+      const modeTag = lowPowerMode ? ' · Leve' : '';
+      $('#pill-metrics').textContent = `RAM: ${fmtNum(m.ramMb)} MB · CPU: ${m.cpuPct}%${modeTag}`;
+      if (!lowPowerMode || $('#tab-farm')?.classList.contains('active')) renderFarmPanel();
+      if (!lowPowerMode) updateDecayBanner();
+      if ($('#tab-autosell')?.classList.contains('active')) renderAutoSellPanel();
+    }, intervalMs);
+    if (miniPollTimer) {
+      clearInterval(miniPollTimer);
+      miniPollTimer = setInterval(() => { refreshMiniState(false); }, lowPowerMode ? 15000 : 5000);
+    }
+  }
+
+  function renderPriorityAlertsBar() {
+    const bar = $('#priority-alerts-bar');
+    if (!bar) return;
+    const alerts = (routinesState?.alerts || []).filter((a) => a.status === 'falha' || a.status === 'atencao');
+    if (!alerts.length) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.innerHTML = alerts.slice(0, 2).map((a) => `
+      <div class="prio-alert-item ${escHtml(a.status)}" data-jump="${/twitch|kick/i.test(a.scope) ? 'bonus' : 'rotina'}">
+        <span><b>${escHtml(a.scope)}</b> · ${escHtml(a.text)}</span>
+        ${statusPillHtml(a.status)}
+      </div>
+    `).join('');
+    bar.querySelectorAll('.prio-alert-item').forEach((el) => {
+      el.onclick = () => switchTab(el.dataset.jump || 'rotina');
+    });
+  }
+
+  function renderOutlandDropsPanel() {
+    const host = $('#outland-drops-list');
+    const cntEl = $('#outland-drops-count');
+    const hlBox = $('#hl-outland-drops');
+    const drops = routinesState?.drops || { recent: [], totalsByAccount: {} };
+
+    const flatGrouped = [];
+    for (const [accId, map] of Object.entries(drops.totalsByAccount || {})) {
+      for (const item of Object.values(map || {})) {
+        if (!item) continue;
+        if (dropsScope === 'outland' && !item.isOutland && accId !== 'c2' && accId !== 'c3') continue;
+        flatGrouped.push(item);
+      }
+    }
+    flatGrouped.sort((a, b) => (b.lastDropAt || 0) - (a.lastDropAt || 0) || (b.qtdSessao || 0) - (a.qtdSessao || 0) || (b.qtdInventario || 0) - (a.qtdInventario || 0));
+
+    const recentFiltered = (drops.recent || []).filter((d) => dropsScope !== 'outland' || d.isOutland || d.accountId === 'c2' || d.accountId === 'c3');
+    const displayCount = dropsMode === 'recent' ? recentFiltered.length : flatGrouped.length;
+    if (cntEl) cntEl.textContent = `${displayCount} item(ns)`;
+
+    if (hlBox) {
+      const outlandRecent = (drops.recent || []).filter((d) => d.isOutland || d.accountId === 'c2' || d.accountId === 'c3').slice(0, 4);
+      if (outlandRecent.length || flatGrouped.length) {
+        hlBox.style.display = 'flex';
+        const rows = outlandRecent.length
+          ? outlandRecent.map((d) => `<div class="row between"><span><b>${escHtml(String(d.accountId || '').toUpperCase())}</b> · ${escHtml(d.nome)}</span><span class="st-pill concluido">+${d.qtd} · Coletado</span></div>`).join('')
+          : flatGrouped.slice(0, 4).map((d) => `<div class="row between"><span><b>${escHtml(String(d.accountId || '').toUpperCase())}</b> · ${escHtml(d.nome)}</span><span class="muted">Qtd: ${fmtNum(d.qtdInventario ?? d.qtdSessao)}</span></div>`).join('');
+        hlBox.innerHTML = `<div class="row between"><b>Drops Outland (Modo Leve)</b><span class="muted">${flatGrouped.length} rastreados</span></div>${rows}`;
+      } else {
+        hlBox.style.display = 'none';
+      }
+    }
+
+    if (!host) return;
+    const estadoColetaBadge = (st) => {
+      if (st === 'coletado') return '<span class="st-pill concluido">Coletado</span>';
+      if (st === 'em_estoque') return '<span class="st-pill pendente">Em estoque</span>';
+      return '<span class="st-pill atencao">Pendente</span>';
+    };
+
+    if (dropsMode === 'recent') {
+      if (!recentFiltered.length) {
+        host.innerHTML = '<div class="muted">Nenhum drop registrado nesta sessão ainda para o filtro selecionado.</div>';
+        return;
+      }
+      host.innerHTML = recentFiltered.slice(0, 35).map((d) => {
+        const hora = d.ts ? new Date(d.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        return `
+          <div class="drop-row">
+            <div>
+              <div><span class="badge outland">${escHtml(String(d.accountId || '').toUpperCase())}</span> <b>${escHtml(d.nome)}</b></div>
+              <div class="autosell-meta">${d.zone ? `Zona: ${escHtml(d.zone)} · ` : ''}${hora}${d.qtdInventario != null ? ` · Mochila: ${fmtNum(d.qtdInventario)}` : ''}</div>
+            </div>
+            <div class="row">
+              <b>+${fmtNum(d.qtd)}</b>
+              ${estadoColetaBadge(d.estadoColeta)}
+            </div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    if (!flatGrouped.length) {
+      host.innerHTML = '<div class="muted">Nenhum item Outland sincronizado ainda. Conecte C2/C3 (aqui ou no Mini-PC via LAN) para ver itens dropados e estoque.</div>';
+      return;
+    }
+    host.innerHTML = flatGrouped.slice(0, 45).map((it) => {
+      const qtdTxt = it.qtdSessao > 0
+        ? `+${fmtNum(it.qtdSessao)} sessão${it.qtdInventario != null ? ` · ${fmtNum(it.qtdInventario)} total` : ''}`
+        : `${fmtNum(it.qtdInventario ?? 0)} na mochila`;
+      return `
+        <div class="drop-row">
+          <div>
+            <div><span class="badge outland">${escHtml(String(it.accountId || '').toUpperCase())}</span> <b>${escHtml(it.nome)}</b></div>
+            <div class="autosell-meta">${escHtml(it.accountLabel || '')}${it.zone ? ` · ${escHtml(it.zone)}` : ''}</div>
+          </div>
+          <div class="row">
+            <span class="muted">${qtdTxt}</span>
+            ${estadoColetaBadge(it.estadoColeta)}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderRoutinesPanel() {
+    const host = $('#routines-accounts-list');
+    const st = routinesState || {};
+    const cfg = st.settings || {};
+    if ($('#inp-vip-warn-hours') && document.activeElement !== $('#inp-vip-warn-hours')) {
+      $('#inp-vip-warn-hours').value = String(cfg.vipWarnHours ?? 48);
+    }
+    if ($('#inp-min-potions') && document.activeElement !== $('#inp-min-potions')) {
+      $('#inp-min-potions').value = String(cfg.minPotions ?? 30);
+    }
+    if ($('#inp-min-revives') && document.activeElement !== $('#inp-min-revives')) {
+      $('#inp-min-revives').value = String(cfg.minRevives ?? 15);
+    }
+    if ($('#chk-auto-claim-pass')) {
+      $('#chk-auto-claim-pass').checked = cfg.autoClaimBattlePass !== false;
+    }
+
+    if (!host) return;
+    const accs = Array.isArray(st.accounts) ? st.accounts : [];
+    if (!accs.length) {
+      host.innerHTML = '<div class="card muted">Aguardando dados das contas...</div>';
+      return;
+    }
+
+    host.innerHTML = accs.map((a) => {
+      const code = escHtml(String(a.id || '').toUpperCase());
+      const hostTag = a.source === 'mini-pc' ? 'Mini-PC' : (a.connected ? 'PC' : 'Offline');
+      const bp = a.battlePass || { status: 'pendente', detalhe: '--' };
+      const vt = a.idleHubVote || { status: 'pendente', detalhe: '--' };
+      const pt = a.potions || { status: 'pendente', detalhe: '--' };
+      const vp = a.vip || { status: 'pendente', detalhe: '--' };
+
+      const autoPotTag = pt.autoPotion === true ? 'Poção ON' : (pt.autoPotion === false ? 'Poção OFF' : 'Poção --');
+      const autoRevTag = pt.autoRevive === true ? 'Revive ON' : (pt.autoRevive === false ? 'Revive OFF' : 'Revive --');
+      const hpTag = pt.hpLimiar != null ? ` · HP ${pt.hpLimiar}%` : '';
+
+      const fixAutoBtns = a.connected && a.wsReady
+        ? [
+            pt.autoRevive === false ? `<button class="sm primary" data-fix-auto="${code.toLowerCase()}" data-field="autoRevive">Ligar Revive</button>` : '',
+            pt.autoPotion === false ? `<button class="sm" data-fix-auto="${code.toLowerCase()}" data-field="autoPotion">Ligar Poção</button>` : '',
+          ].filter(Boolean).join('')
+        : '';
+
+      return `
+        <div class="routine-acc-card">
+          <div class="row between">
+            <span><b>${code}</b> · ${escHtml(a.nick || a.label)} <span class="badge">${hostTag}</span></span>
+            <span class="muted">${a.connected ? `Nv ${fmtNum(a.level)}` : 'Desconectada'}</span>
+          </div>
+
+          <div class="routine-row">
+            <div class="routine-row-main">
+              <div><b>Passe de Batalha</b> ${statusPillHtml(bp.status)}</div>
+              <div class="autosell-meta">${escHtml(bp.detalhe || '')}</div>
+            </div>
+            <button class="sm ${bp.podeResgatar ? 'primary' : 'ghost'}" data-claim-pass="${escHtml(a.id)}" ${!a.connected ? 'disabled' : ''}>Resgatar</button>
+          </div>
+
+          <div class="routine-row">
+            <div class="routine-row-main">
+              <div><b>Voto IdleHub</b> ${statusPillHtml(vt.status)}</div>
+              <div class="autosell-meta">${escHtml(vt.detalhe || '')}${vt.votos ? ` · ${vt.votos} votos (${escHtml(vt.progressoPar)})` : ''}</div>
+            </div>
+            <div class="row">
+              <button class="sm ghost" data-check-vote="${escHtml(a.id)}" ${!a.connected ? 'disabled' : ''}>Checar</button>
+              <button class="sm ${vt.podeVotar ? 'cyan' : 'ghost'}" data-open-vote="${escHtml(a.id)}" ${!a.connected ? 'disabled' : ''}>Votar</button>
+            </div>
+          </div>
+
+          <div class="routine-row">
+            <div class="routine-row-main">
+              <div><b>Poções &amp; Auto-Revive</b> ${statusPillHtml(pt.status)}</div>
+              <div class="autosell-meta">
+                Poções: <b>${fmtNum(pt.potionsSelectedQty || 0)}</b> (${autoPotTag}) · Revives: <b>${fmtNum(pt.revivesSelectedQty || 0)}</b> (${autoRevTag})${hpTag}
+              </div>
+              ${pt.alertas?.length ? `<div class="autosell-meta" style="color:#fdba74;">${escHtml(pt.alertas.join(' · '))}</div>` : ''}
+            </div>
+            ${fixAutoBtns ? `<div class="row">${fixAutoBtns}</div>` : ''}
+          </div>
+
+          <div class="routine-row">
+            <div class="routine-row-main">
+              <div><b>VIP</b> ${statusPillHtml(vp.status)}</div>
+              <div class="autosell-meta">${escHtml(vp.detalhe || '')}</div>
+            </div>
+            ${vp.vipAte && !vp.permanente && vp.ativo ? `<span class="badge">${escHtml(a.vipShort || '')}</span>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    host.querySelectorAll('[data-claim-pass]').forEach((btn) => {
+      btn.onclick = () => hub.runRoutineAction({ action: 'claim-battle-pass', accountId: btn.dataset.claimPass });
+    });
+    host.querySelectorAll('[data-check-vote]').forEach((btn) => {
+      btn.onclick = () => hub.runRoutineAction({ action: 'check-idlehub-vote', accountId: btn.dataset.checkVote });
+    });
+    host.querySelectorAll('[data-open-vote]').forEach((btn) => {
+      btn.onclick = async () => {
+        const r = await hub.runRoutineAction({ action: 'open-idlehub-vote', accountId: btn.dataset.openVote });
+        if (!r?.ok && r?.error) {
+          addFarmEvent('info', r.error, btn.dataset.openVote);
+        }
+      };
+    });
+    host.querySelectorAll('[data-fix-auto]').forEach((btn) => {
+      btn.onclick = () => hub.runRoutineAction({
+        action: 'set-automation',
+        accountId: btn.dataset.fixAuto,
+        patch: { [btn.dataset.field]: true },
+      });
+    });
+  }
+
+  function renderBonusPanel() {
+    const st = bonusState || {};
+    const tw = st.twitch || { accounts: {} };
+    const kk = st.kick || {};
+
+    if ($('#chk-auto-redeem-twitch')) $('#chk-auto-redeem-twitch').checked = st.autoRedeemTwitch !== false;
+    if ($('#chk-auto-redeem-kick')) $('#chk-auto-redeem-kick').checked = !!st.autoRedeemKickC1;
+
+    const twPill = $('#twitch-global-pill');
+    if (twPill) {
+      if (tw.redeeming) {
+        twPill.className = 'st-pill pendente';
+        twPill.textContent = 'Resgatando...';
+      } else if (tw.checking) {
+        twPill.className = 'st-pill pendente';
+        twPill.textContent = 'Consultando...';
+      } else if (tw.error) {
+        twPill.className = 'st-pill falha';
+        twPill.textContent = 'Erro';
+      } else if (tw.lastCheckAt) {
+        twPill.className = 'st-pill concluido';
+        twPill.textContent = 'Sincronizado';
+      }
+    }
+
+    const twHost = $('#twitch-accounts-list');
+    if (twHost) {
+      const entries = ['c1', 'c2', 'c3', 'c4'].map((id) => tw.accounts?.[id]).filter(Boolean);
+      if (tw.error) {
+        twHost.innerHTML = `<div class="verdict-box" style="color:#fda4af;">${escHtml(tw.error)}</div>`;
+      } else if (!entries.length) {
+        twHost.innerHTML = '<div class="muted">Clique em "Consultar Saldos" para carregar as 4 contas da Twitch (tokens-contas.json).</div>';
+      } else {
+        twHost.innerHTML = entries.map((a) => {
+          const chTxt = a.eligibleChannels?.length
+            ? a.eligibleChannels.slice(0, 3).map((c) => `#${c.canal}: ${fmtNum(c.saldo)} pts${c.aoVivo ? ' (LIVE)' : ''}`).join(' · ')
+            : (a.error || 'Nenhum canal >= 300 pts no momento.');
+          return `
+            <div class="bonus-row">
+              <div>
+                <div><b>${escHtml(a.accountId.toUpperCase())}</b> ${a.login ? `@${escHtml(a.login)}` : ''} ${statusPillHtml(a.status)}</div>
+                <div class="autosell-meta">${escHtml(chTxt)}</div>
+              </div>
+              <button class="sm ${a.eligibleChannels?.length ? 'primary' : 'ghost'}" data-tw-redeem="${escHtml(a.accountId)}" ${tw.redeeming ? 'disabled' : ''}>Resgatar</button>
+            </div>
+          `;
+        }).join('');
+        twHost.querySelectorAll('[data-tw-redeem]').forEach((btn) => {
+          btn.onclick = () => hub.runBonusAction({ action: 'redeem-twitch', accountId: btn.dataset.twRedeem });
+        });
+      }
+    }
+
+    const kickBox = $('#kick-c1-box');
+    if (kickBox) {
+      const liveList = Array.isArray(kk.liveChannels) ? kk.liveChannels : [];
+      const liveTxt = liveList.length
+        ? liveList.map((c) => c.nome || c.slug).join(', ')
+        : 'Nenhum canal parceiro Kick detectado ao vivo no jogo agora.';
+      const bonusActive = Object.entries(kk.gameBonus || {})
+        .filter(([, ate]) => Number(ate) > Date.now())
+        .map(([k, ate]) => `${k} (${rtMod.formatarDuracaoCurta(Number(ate) - Date.now())})`);
+      kickBox.innerHTML = `
+        <div class="row between" style="margin-bottom:4px;">
+          <span><b>C1 · Kick</b> ${kk.gameLogin ? `(@${escHtml(kk.gameLogin)})` : '(vincule no jogo)'}</span>
+          ${statusPillHtml(kk.status || 'pendente')}
+        </div>
+        <div class="autosell-meta">Janela Live C1: <b>${kk.liveOpen ? `Aberta (${escHtml(kk.channelSlug || 'kick.com')})` : 'Fechada'}</b></div>
+        <div class="autosell-meta">Parceiros ao vivo: ${escHtml(liveTxt)}</div>
+        ${bonusActive.length ? `<div class="autosell-meta" style="color:#6ee7b7;">Bônus ativos no jogo: ${escHtml(bonusActive.join(' · '))}</div>` : ''}
+        ${kk.error ? `<div class="autosell-meta" style="color:#fdba74; margin-top:3px;">${escHtml(kk.error)}</div>` : ''}
+      `;
+    }
+
+    const ledHost = $('#bonus-ledger-list');
+    if (ledHost) {
+      const ledger = Array.isArray(st.ledger) ? st.ledger : [];
+      if (!ledger.length) {
+        ledHost.innerHTML = '<div class="muted">Nenhum resgate registrado ainda. Conta, plataforma, bônus, estado e erros aparecem separados aqui.</div>';
+      } else {
+        ledHost.innerHTML = ledger.slice(0, 30).map((r) => {
+          const hora = r.ts ? new Date(r.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+          const platLabel = String(r.platform || '').toUpperCase();
+          return `
+            <div class="bonus-row">
+              <div>
+                <div>
+                  <span class="badge">${escHtml(String(r.accountId || '').toUpperCase())}</span>
+                  <span class="badge ${r.platform === 'kick' ? 'pas' : 'mega'}">${escHtml(platLabel)}</span>
+                  <b>${escHtml(r.bonusName || r.bonusId)}</b>
+                </div>
+                <div class="autosell-meta">
+                  Canal: #${escHtml(r.channel || '--')}${r.cost ? ` · ${fmtNum(r.cost)} pts` : ''} · ${hora}
+                  ${r.error ? `<div style="color:#fda4af;">Erro: ${escHtml(r.error)}</div>` : ''}
+                </div>
+              </div>
+              ${statusPillHtml(r.status)}
+            </div>
+          `;
+        }).join('');
+      }
     }
   }
 
@@ -1651,6 +2047,7 @@
     syncAutoSellWithMiniLan(!miniAutoSellSyncedOnConnect).then(() => {
       miniAutoSellSyncedOnConnect = true;
     }).catch(() => {});
+    hub.runRoutineAction({ action: 'sync-remote', endpoint, token }).catch(() => {});
     return true;
   }
 
@@ -1815,6 +2212,14 @@
           config.radarMetaPresetsV1 = true;
           migrado = true;
         }
+        if (!config.radarListaPvpV2) {
+          const alvo = ev.PRESETS_PADRAO.find((p) => p.id === 'preset-lista-pvp-alvos');
+          if (alvo && !config.regras.some((r) => r.id === alvo.id)) {
+            config.regras = [JSON.parse(JSON.stringify(alvo)), ...config.regras];
+          }
+          config.radarListaPvpV2 = true;
+          migrado = true;
+        }
         if (migrado) saveConfig();
       }
     }
@@ -1872,6 +2277,34 @@
 
     const initialAccounts = await hub.getAccountsState();
     applyAccountsState(initialAccounts);
+
+    const appInfo = await hub.getAppInfo().catch(() => null);
+    if (appInfo) {
+      applyLowPowerUi(!!appInfo.lowPowerMode);
+      overlayVisible = !!appInfo.overlayVisible;
+      if ($('#btn-toggle-overlay')) $('#btn-toggle-overlay').classList.toggle('active', overlayVisible);
+    }
+
+    routinesState = await hub.getRoutinesState().catch(() => routinesState);
+    renderPriorityAlertsBar();
+    renderOutlandDropsPanel();
+    renderRoutinesPanel();
+    hub.onRoutinesState((snap) => {
+      if (!snap) return;
+      routinesState = snap;
+      if (typeof snap.lowPowerMode === 'boolean') applyLowPowerUi(snap.lowPowerMode);
+      renderPriorityAlertsBar();
+      renderOutlandDropsPanel();
+      if ($('#tab-rotina')?.classList.contains('active')) renderRoutinesPanel();
+    });
+
+    bonusState = await hub.getBonusState().catch(() => bonusState);
+    renderBonusPanel();
+    hub.onBonusState((snap) => {
+      if (!snap) return;
+      bonusState = snap;
+      renderBonusPanel();
+    });
 
     localAutoSellState = await hub.autoSellGetState();
     hub.onAutoSellState((snap) => {
@@ -1949,13 +2382,7 @@
       }
     });
 
-    setInterval(async () => {
-      const m = await hub.getMetrics();
-      $('#pill-metrics').textContent = `RAM: ${fmtNum(m.ramMb)} MB · CPU: ${m.cpuPct}%`;
-      renderFarmPanel();
-      updateDecayBanner();
-      if ($('#tab-autosell')?.classList.contains('active')) renderAutoSellPanel();
-    }, 5000);
+    restartMetricsAndMiniTimers();
   }
 
   // Topbar: 60 FPS Normal vs Sem Vídeo + CPU Leve + Multi-Contas
@@ -1970,6 +2397,101 @@
 
   $('#btn-mode-normal').onclick = () => setVideoMode('normal');
   $('#btn-mode-headless').onclick = () => setVideoMode('headless');
+  if ($('#btn-low-power')) {
+    $('#btn-low-power').onclick = async () => {
+      const r = await hub.setLowPowerMode(!lowPowerMode);
+      applyAccountsState(r);
+      syncGameBounds();
+    };
+  }
+  if ($('#btn-exit-low-power')) {
+    $('#btn-exit-low-power').onclick = async () => {
+      const r = await hub.setLowPowerMode(false);
+      applyAccountsState(r);
+      syncGameBounds();
+    };
+  }
+  if ($('#btn-toggle-overlay')) {
+    $('#btn-toggle-overlay').onclick = async () => {
+      const r = await hub.overlayAction({ action: 'toggle' });
+      overlayVisible = !!r?.visible;
+      $('#btn-toggle-overlay').classList.toggle('active', overlayVisible);
+    };
+  }
+
+  // Drops Outland (Modo Leve)
+  document.querySelectorAll('#drops-scope-chips .chip-filter').forEach((chip) => {
+    chip.onclick = () => {
+      dropsScope = chip.dataset.scope || 'outland';
+      document.querySelectorAll('#drops-scope-chips .chip-filter').forEach((c) => c.classList.toggle('active', c === chip));
+      renderOutlandDropsPanel();
+    };
+  });
+  document.querySelectorAll('#drops-mode-chips .chip-filter').forEach((chip) => {
+    chip.onclick = () => {
+      dropsMode = chip.dataset.mode || 'grouped';
+      document.querySelectorAll('#drops-mode-chips .chip-filter').forEach((c) => c.classList.toggle('active', c === chip));
+      renderOutlandDropsPanel();
+    };
+  });
+  if ($('#btn-clear-drops')) {
+    $('#btn-clear-drops').onclick = () => hub.runRoutineAction({ action: 'clear-drops' });
+  }
+
+  // Rotinas (Passe, IdleHub, Poções/Auto-Revive e VIP)
+  if ($('#btn-claim-pass-all')) {
+    $('#btn-claim-pass-all').onclick = () => hub.runRoutineAction({ action: 'claim-battle-pass' });
+  }
+  if ($('#btn-check-vote-all')) {
+    $('#btn-check-vote-all').onclick = () => hub.runRoutineAction({ action: 'check-idlehub-vote' });
+  }
+  const saveRoutineSettingsUi = () => {
+    hub.runRoutineAction({
+      action: 'update-settings',
+      settings: {
+        vipWarnHours: Number($('#inp-vip-warn-hours')?.value) || 48,
+        minPotions: Number($('#inp-min-potions')?.value) || 30,
+        minRevives: Number($('#inp-min-revives')?.value) || 15,
+        autoClaimBattlePass: !!$('#chk-auto-claim-pass')?.checked,
+      },
+    });
+  };
+  ['#inp-vip-warn-hours', '#inp-min-potions', '#inp-min-revives', '#chk-auto-claim-pass'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener('change', saveRoutineSettingsUi);
+  });
+
+  // Bônus (Twitch todas contas + Kick somente C1 no PC principal)
+  if ($('#btn-twitch-check')) {
+    $('#btn-twitch-check').onclick = () => hub.runBonusAction({ action: 'check-twitch' });
+  }
+  if ($('#btn-twitch-redeem-all')) {
+    $('#btn-twitch-redeem-all').onclick = () => hub.runBonusAction({ action: 'redeem-twitch' });
+  }
+  if ($('#chk-auto-redeem-twitch')) {
+    $('#chk-auto-redeem-twitch').onchange = () => hub.runRoutineAction({
+      action: 'update-settings',
+      settings: { autoRedeemTwitch: !!$('#chk-auto-redeem-twitch').checked },
+    });
+  }
+  if ($('#btn-kick-open')) {
+    $('#btn-kick-open').onclick = () => hub.runBonusAction({ action: 'open-kick-c1' });
+  }
+  if ($('#btn-kick-close')) {
+    $('#btn-kick-close').onclick = () => hub.runBonusAction({ action: 'close-kick-c1' });
+  }
+  if ($('#btn-kick-redeem')) {
+    $('#btn-kick-redeem').onclick = () => hub.runBonusAction({ action: 'redeem-kick-c1', accountId: 'c1' });
+  }
+  if ($('#chk-auto-redeem-kick')) {
+    $('#chk-auto-redeem-kick').onchange = () => hub.runRoutineAction({
+      action: 'update-settings',
+      settings: { autoRedeemKickC1: !!$('#chk-auto-redeem-kick').checked },
+    });
+  }
+  if ($('#btn-bonus-clear-ledger')) {
+    $('#btn-bonus-clear-ledger').onclick = () => hub.runBonusAction({ action: 'clear-ledger' });
+  }
   $('#btn-restore-video').onclick = async () => {
     const meta = getAccMeta(activeAccountId);
     if (meta && !meta.connected) {
