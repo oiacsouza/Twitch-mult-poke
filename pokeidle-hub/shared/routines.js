@@ -14,9 +14,28 @@
   const DIA_MS = 24 * 60 * 60_000;
   const VIP_PERMANENTE_MS = 4_000_000_000_000; // > ano 2096
 
-  // IDs conhecidos de poções/revives/itens no PokeIdle (fallback caso catálogo ainda não chegou)
+  // IDs conhecidos de poções/revives/itens no PokeIdle (verificados em app.js + POKEIDLE_ITEMS_DB)
   const DEFAULT_HEAL_IDS = [201, 202, 203, 204, 70070];
   const DEFAULT_REVIVE_IDS = [205, 206];
+  // Pedras comuns de evolução ("pedrões") — excluídas do filtro padrão de Loot Raro de Outland
+  const COMMON_STONE_IDS = new Set([2, 23, 28, 31, 40, 45, 49, 53, 66, 71, 76, 87, 106, 109, 133, 139, 142, 209]);
+  // Loots raros reais de Outland/Hunt (Chaves, Frag de Bike, Frag Shiny, Boss Token, Mega, TMs, Casas, Bikes, Boxes)
+  const OUTLAND_RARE_LOOT_IDS = new Set([
+    70000, // Bronze Boss Token
+    70001, // PvP Ficha
+    70011, // Key Fragment (Frag. de Chave)
+    70012, // Shiny Stone Fragment
+    70013, // Bicycle Fragment (Frag. de Bike)
+    70014,
+    70015, // Mega Stone Fragment
+    40530, // AoE TM Disk Piece
+    40575, // AoE TM Disk
+    59194, // TM Disk Piece (Z-Move)
+    70040, 70041, 70042, 70043, 70044, // Casas / Chaves
+    70060, 70061, // Boxes
+    70080, 70081, 70082, 70083, 70084, // Bicicletas
+  ]);
+
   const DEFAULT_ITEM_NAMES = {
     201: 'Potion',
     202: 'Super Potion',
@@ -24,10 +43,104 @@
     204: 'Max Potion',
     205: 'Revive',
     206: 'Max Revive',
-    70000: 'Boss Token',
+    40530: 'AoE TM Disk Piece',
+    40575: 'AoE TM Disk',
+    59194: 'TM Disk Piece (Z-Move)',
+    70000: 'Bronze Boss Token',
+    70001: 'Ficha PvP',
     70010: 'Escape Rope',
+    70011: 'Key Fragment (Chave)',
+    70012: 'Shiny Stone Fragment',
+    70013: 'Bicycle Fragment (Bike)',
+    70015: 'Mega Stone Fragment',
+    70040: 'Common House',
+    70041: 'Uncommon House',
+    70042: 'Rare House',
+    70043: 'Mythic House',
+    70044: 'Legendary House',
+    70060: 'Founder Box',
+    70061: 'Co-Founder Box',
     70070: 'Golden Potion',
+    70080: 'Common Bicycle',
+    70081: 'Uncommon Bicycle',
+    70082: 'Rare Bicycle',
+    70083: 'Mythic Bicycle',
+    70084: 'Legendary Bicycle',
   };
+
+  function ehPedraComumEvolucao(itemId, nome = '', category = '') {
+    const id = Number(itemId) || 0;
+    if (COMMON_STONE_IDS.has(id)) return true;
+    const n = String(nome || '').trim();
+    if (/shiny\s*stone|mega\s*stone|fragment|frag\b/i.test(n)) return false;
+    if (String(category || '').toLowerCase() === 'stone' && !(id >= 70020 && id <= 70039)) return true;
+    if (/^(ancient|cocoon|crystal|darkness|earth|enigma|feather|fire|heart|ice|leaf|metal|punch|rock|sun|thunder|venom|water)\s+stone$/i.test(n)) return true;
+    if (/^pedra\b/i.test(n) && !/shiny|mega|frag/i.test(n)) return true;
+    return false;
+  }
+
+  /**
+   * Identifica se um item é loot valioso de Outland (Chave, Frag de Bike, Frag Shiny/Mega, Boss Token, TM/AoE, Casa, Box)
+   * excluindo pedras comuns de evolução ("pedrões"), poções, revives e pokébolas comuns.
+   */
+  function ehItemLootOutland({ itemId = 0, nome = '', category = '' } = {}) {
+    const id = Number(itemId) || 0;
+    const cat = String(category || '').toLowerCase();
+    if (DEFAULT_HEAL_IDS.includes(id) || DEFAULT_REVIVE_IDS.includes(id)) return false;
+    if (cat === 'heal' || cat === 'revive' || cat === 'ball') return false;
+    if (ehPedraComumEvolucao(id, nome, cat)) return false;
+    if (OUTLAND_RARE_LOOT_IDS.has(id)) return true;
+    if (id >= 59200 && id <= 59260) return true; // TMs Elementais
+    if (id >= 70020 && id <= 70039) return true; // Shiny Stones
+    if (cat === 'rare_loot' || cat === 'tm' || cat === 'casa' || cat === 'bicicleta' || cat === 'box') return true;
+    return /chave|key|bicicl|bike|frag|piece|token|disk|mega|box|bau|baú|caixa|shiny\s*stone|ovo|egg/i.test(String(nome || ''));
+  }
+
+  /**
+   * Calcula progresso de XP e XP/h de um Pokémon específico da equipe (alinhado com progressoDeXp em app.js).
+   */
+  function calcularProgressoXpPokemon(pk, baseline = null, nowMs = Date.now()) {
+    if (!pk || typeof pk !== 'object') return null;
+    const xp = Number(pk.xp);
+    const xpNivel = Number(pk.xpNivel);
+    const xpProximo = Number(pk.xpProximo);
+    const hasBar = Number.isFinite(xp) && Number.isFinite(xpNivel) && Number.isFinite(xpProximo) && xpProximo > xpNivel;
+    const dentro = hasBar ? Math.max(0, xp - xpNivel) : 0;
+    const faixa = hasBar ? Math.max(1, xpProximo - xpNivel) : 1;
+    const pct = hasBar ? Math.min(100, Number(((dentro / faixa) * 100).toFixed(1))) : 0;
+
+    let xpGanho = 0;
+    let xpH = null;
+    let etaMs = null;
+    if (baseline && Number.isFinite(baseline.startXp) && Number.isFinite(xp)) {
+      xpGanho = Math.max(0, xp - baseline.startXp);
+      const elapsedMs = Math.max(0, nowMs - (Number(baseline.startAt) || nowMs));
+      if (elapsedMs >= 15000) {
+        xpH = xpGanho / (elapsedMs / 3600_000);
+        const falta = hasBar ? Math.max(0, xpProximo - xp) : 0;
+        if (xpH > 0 && falta > 0) etaMs = (falta / xpH) * 3600_000;
+      }
+    }
+    return {
+      id: String(pk.id ?? ''),
+      speciesId: Number(pk.speciesId) || 0,
+      nome: String(pk.nome || pk.name || `#${pk.speciesId || '?'}`),
+      level: Number(pk.level) || 1,
+      slot: pk.slot ?? null,
+      active: !!pk.active,
+      shiny: !!pk.shiny,
+      xpShareHeld: !!pk.xpShareHeld,
+      xp: Number.isFinite(xp) ? xp : 0,
+      xpNivel: Number.isFinite(xpNivel) ? xpNivel : 0,
+      xpProximo: Number.isFinite(xpProximo) ? xpProximo : 0,
+      dentro,
+      faixa,
+      pct,
+      xpGanho,
+      xpH,
+      etaMs,
+    };
+  }
 
   const OUTLAND_ACCOUNT_IDS = new Set(['c2', 'c3']);
   const STATUS_LABELS = {
@@ -511,6 +624,7 @@
       const qtd = Math.max(1, Number(raw.qtd || raw.qty || 1));
       const collected = raw.collected !== false;
       const estadoColeta = collected ? 'coletado' : 'pendente';
+      const isRareOutlandLoot = ehItemLootOutland({ itemId, nome, category: raw.category || '' });
       const key = itemId > 0 ? `id:${itemId}` : `n:${nome.toLowerCase()}`;
       const invQty = inventoryItems && itemId > 0 ? Number(inventoryItems[itemId] ?? inventoryItems[String(itemId)] ?? 0) : null;
 
@@ -524,6 +638,7 @@
         qtdInventario: invQty,
         estadoColeta,
         isOutland,
+        isRareOutlandLoot,
         zone,
         lastDropAt: 0,
       };
@@ -533,6 +648,7 @@
       if (invQty != null) prev.qtdInventario = invQty;
       prev.estadoColeta = estadoColeta;
       prev.isOutland = prev.isOutland || isOutland;
+      prev.isRareOutlandLoot = prev.isRareOutlandLoot || isRareOutlandLoot;
       if (zone) prev.zone = zone;
       prev.lastDropAt = now;
       accMap[key] = prev;
@@ -547,6 +663,7 @@
         qtdInventario: invQty,
         estadoColeta,
         isOutland,
+        isRareOutlandLoot,
         zone,
         ts: now,
       });
@@ -577,20 +694,20 @@
       }
     }
 
-    // Em contas Outland, espelha também itens não-consumíveis (pedras, fragmentos, drops, tokens) já presentes na mochila
+    // Em contas Outland, espelha SOMENTE loots raros reais (Chave, Frag de Bike, Frag Shiny/Mega, Boss Token, TMs, Casas, Bikes) — nunca pedrões comuns!
     if (isOutlandAcc) {
       const catById = new Map();
       for (const c of Array.isArray(itemCatalog) ? itemCatalog : Object.values(itemCatalog || {})) {
         if (c && c.id != null) catById.set(Number(c.id), c);
       }
-      const skipIds = new Set([...DEFAULT_HEAL_IDS, ...DEFAULT_REVIVE_IDS]);
       for (const [idStr, qtyRaw] of Object.entries(items)) {
         const itemId = Number(idStr);
         const qty = Number(qtyRaw) || 0;
-        if (!Number.isFinite(itemId) || qty <= 0 || skipIds.has(itemId)) continue;
+        if (!Number.isFinite(itemId) || qty <= 0) continue;
         const meta = catById.get(itemId);
         const cat = String(meta?.category || meta?.categoria || '').toLowerCase();
-        if (cat === 'heal' || cat === 'revive' || cat === 'ball') continue;
+        const nome = String(meta?.nome || meta?.name || DEFAULT_ITEM_NAMES[itemId] || `Item #${itemId}`);
+        if (!ehItemLootOutland({ itemId, nome, category: cat })) continue;
         const key = `id:${itemId}`;
         if (!accMap[key]) {
           accMap[key] = {
@@ -598,17 +715,19 @@
             accountId: accId,
             accountLabel: String(accountLabel || accId.toUpperCase()),
             itemId,
-            nome: String(meta?.nome || meta?.name || DEFAULT_ITEM_NAMES[itemId] || `Item #${itemId}`),
+            nome,
             qtdSessao: 0,
             qtdInventario: qty,
             estadoColeta: 'em_estoque',
             isOutland: true,
+            isRareOutlandLoot: true,
             zone,
             lastDropAt: 0,
             syncedAt: nowMs,
           };
         } else {
           accMap[key].qtdInventario = qty;
+          accMap[key].isRareOutlandLoot = true;
           accMap[key].syncedAt = nowMs;
         }
       }
@@ -729,9 +848,14 @@
     DIA_MS,
     DEFAULT_HEAL_IDS,
     DEFAULT_REVIVE_IDS,
+    COMMON_STONE_IDS,
+    OUTLAND_RARE_LOOT_IDS,
     DEFAULT_ITEM_NAMES,
     OUTLAND_ACCOUNT_IDS,
     STATUS_LABELS,
+    ehPedraComumEvolucao,
+    ehItemLootOutland,
+    calcularProgressoXpPokemon,
     normalizarStatus,
     diaDoPasse,
     inicioDoDiaDoPasse,

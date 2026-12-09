@@ -73,6 +73,19 @@
           <div class="stat-mini"><b id="hl-bosses">0</b><span>Bosses</span></div>
           <div class="stat-mini"><b id="hl-tokens">0</b><span>Tokens</span></div>
         </div>
+        <div class="hl-party-box" id="hl-party-xp-box">
+          <div class="row between" style="margin-bottom:4px;">
+            <b>XP por Pokémon (Equipe)</b>
+            <span class="muted" id="hl-party-xp-sub">Aguardando equipe...</span>
+          </div>
+          <div id="hl-party-xp-list" class="hl-party-list"></div>
+        </div>
+        <div class="hl-pvp-box" id="hl-pvp-monitor-box">
+          <div class="row between">
+            <b>PvP &amp; Ranking</b>
+            <span class="muted" id="hl-pvp-monitor-txt">Carregando...</span>
+          </div>
+        </div>
         <div class="muted" id="hl-last-deal">Radar de Mercado: aguardando alertas.</div>
         <div class="muted" id="hl-pvp-decay">Decaimento PvP: aguardando dados.</div>
         <div class="hl-drops-box" id="hl-outland-drops" style="display:none;"></div>
@@ -231,8 +244,8 @@
             </div>
             <div class="row between" style="margin-bottom:7px;">
               <div class="chip-row" id="drops-scope-chips">
-                <button type="button" class="chip-filter active" data-scope="outland">Outland (C2/C3)</button>
-                <button type="button" class="chip-filter" data-scope="all">Todas</button>
+                <button type="button" class="chip-filter active" data-scope="outland">Outland (Chave/Bike/Frags)</button>
+                <button type="button" class="chip-filter" data-scope="all">Todos</button>
               </div>
               <div class="chip-row" id="drops-mode-chips">
                 <button type="button" class="chip-filter active" data-mode="grouped">Resumo</button>
@@ -370,6 +383,19 @@
 
         <!-- ABA 3: ROTINAS DIÁRIAS, POÇÕES, VIP & PVP -->
         <div class="tab-pane" id="tab-rotina">
+          <div class="card radar-hero">
+            <div class="card-head">
+              <span class="card-title">Monitor PvP &amp; Ranking ao Vivo</span>
+              <div class="row">
+                <span class="st-pill concluido" id="pvp-mon-queue-pill">Monitorando</span>
+                <button id="btn-pvp-mon-reset" class="sm ghost" title="Zerar variação da sessão">Zerar</button>
+                <button id="btn-pvp-mon-refresh" class="sm primary">Atualizar</button>
+              </div>
+            </div>
+            <div id="pvp-mon-summary" class="muted">Carregando posição, PR e histórico de partidas...</div>
+            <div id="pvp-mon-matches" class="feed-list" style="margin-top:6px;"></div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <span class="card-title">Rotinas &amp; Verificações</span>
@@ -491,8 +517,9 @@
               </label>
             </div>
             <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
-              <button id="btn-kick-open" class="sm cyan" style="flex:1;">Iniciar 2 Lives (2º plano)</button>
-              <button id="btn-kick-redeem" class="sm primary" style="flex:1;">Resgatar Kick C1</button>
+              <button id="btn-kick-open" class="sm cyan" style="flex:1;">Iniciar 2 Lives</button>
+              <button id="btn-kick-check-points" class="sm" title="Consultar pontos atuais nas lives da Kick">Pontos</button>
+              <button id="btn-kick-redeem" class="sm primary" style="flex:1;">Resgatar Kick</button>
               <button id="btn-kick-close" class="sm danger" title="Parar as 2 lives da Kick">Parar</button>
             </div>
             <div class="row between" style="margin-bottom:6px;">

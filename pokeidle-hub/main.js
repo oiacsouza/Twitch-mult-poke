@@ -125,9 +125,31 @@ let overlayWindow = null;
 let overlayBroadcastTimer = null;
 let kickVisibleSlot = null; // null = 2º plano oculto; 0 ou 1 = visível dentro do Deck (#game-pane)
 const kickSlots = [
-  { index: 0, view: null, active: false, channelSlug: '', channelName: '', status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
-  { index: 1, view: null, active: false, channelSlug: '', channelName: '', status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
+  { index: 0, view: null, active: false, channelSlug: '', channelName: '', points: null, planned: [], status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
+  { index: 1, view: null, active: false, channelSlug: '', channelName: '', points: null, planned: [], status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
 ];
+
+// Monitor PvP & Ranking ao vivo (atualiza via WS do jogo + Tracker oficial)
+let pvpMonitorState = {
+  nick: 'sucodesaco',
+  posicao: null,
+  pontos: null,
+  tierNome: '',
+  vitorias: null,
+  derrotas: null,
+  winrate: null,
+  decaiEm: null,
+  emFila: false,
+  ultimasPartidas: [],
+  startPosicao: null,
+  startPontos: null,
+  startVitorias: null,
+  startDerrotas: null,
+  source: '',
+  updatedAt: 0,
+  error: null,
+};
+let pvpMonitorTimer = null;
 let kickC1State = {
   allowed: !IS_MINI,
   accountId: 'c1',
@@ -162,6 +184,8 @@ function createEmptyRoutineRuntime() {
     automation: null,
     items: null,
     itemCatalog: [],
+    partyPokemons: [],
+    pokeXpBaselines: {},
     twitch: null,
     kick: null,
     voteData: null,
@@ -1177,6 +1201,17 @@ function buildLocalAccountRoutineView(accId) {
     nowMs,
   });
 
+  const pokedex = getPokedexMap();
+  const partyProgress = (Array.isArray(rt.partyPokemons) ? rt.partyPokemons : []).map((pk) => {
+    const idStr = String(pk.id || '');
+    const esp = pokedex[pk.speciesId] || pokedex[String(pk.speciesId)] || null;
+    const resolvedName = pk.nome || esp?.name || `#${pk.speciesId || '?'}`;
+    if (idStr && pk.xp != null && !rt.pokeXpBaselines[idStr]) {
+      rt.pokeXpBaselines[idStr] = { startXp: Number(pk.xp) || 0, startAt: nowMs, startLevel: Number(pk.level) || 1 };
+    }
+    return routines.calcularProgressoXpPokemon({ ...pk, nome: resolvedName }, rt.pokeXpBaselines[idStr] || null, nowMs);
+  }).filter(Boolean);
+
   return {
     id: accId,
     label: acc?.label || accId.toUpperCase(),
@@ -1190,6 +1225,7 @@ function buildLocalAccountRoutineView(accId) {
     isOutland: routines.ehContaOuZonaOutland(accId, rt.zone),
     goldH: acc ? calcularTaxasConta(acc).farmSession.goldH : null,
     xpH: acc ? calcularTaxasConta(acc).farmSession.xpH : null,
+    partyProgress,
     battlePass,
     idleHubVote,
     potions,
@@ -1199,6 +1235,98 @@ function buildLocalAccountRoutineView(accId) {
     kickGame: !IS_MINI && accId === 'c1' ? (rt.kick || null) : null,
     updatedAt: rt.updatedAt || 0,
   };
+}
+
+function buildPvpMonitorSnapshot() {
+  const m = pvpMonitorState;
+  const deltaPos = m.posicao != null && m.startPosicao != null ? (m.startPosicao - m.posicao) : null;
+  const deltaPontos = m.pontos != null && m.startPontos != null ? (m.pontos - m.startPontos) : null;
+  const sessaoV = m.vitorias != null && m.startVitorias != null ? Math.max(0, m.vitorias - m.startVitorias) : null;
+  const sessaoD = m.derrotas != null && m.startDerrotas != null ? Math.max(0, m.derrotas - m.startDerrotas) : null;
+  return {
+    ...m,
+    deltaPos,
+    deltaPontos,
+    sessaoV,
+    sessaoD,
+  };
+}
+
+function atualizarPvpMonitorDados(patch = {}, source = '') {
+  const m = pvpMonitorState;
+  if (patch.nick) m.nick = String(patch.nick).trim();
+  if (patch.posicao != null && Number.isFinite(Number(patch.posicao))) {
+    m.posicao = Number(patch.posicao);
+    if (m.startPosicao == null) m.startPosicao = m.posicao;
+  }
+  if (patch.pontos != null && Number.isFinite(Number(patch.pontos))) {
+    m.pontos = Number(patch.pontos);
+    if (m.startPontos == null) m.startPontos = m.pontos;
+  }
+  if (patch.tierNome) m.tierNome = String(patch.tierNome);
+  if (patch.vitorias != null && Number.isFinite(Number(patch.vitorias))) {
+    m.vitorias = Number(patch.vitorias);
+    if (m.startVitorias == null) m.startVitorias = m.vitorias;
+  }
+  if (patch.derrotas != null && Number.isFinite(Number(patch.derrotas))) {
+    m.derrotas = Number(patch.derrotas);
+    if (m.startDerrotas == null) m.startDerrotas = m.derrotas;
+  }
+  if (patch.winrate != null && Number.isFinite(Number(patch.winrate))) {
+    m.winrate = Number(patch.winrate);
+  } else if (m.vitorias != null && m.derrotas != null && (m.vitorias + m.derrotas) > 0) {
+    m.winrate = m.vitorias / (m.vitorias + m.derrotas);
+  }
+  if (patch.decaiEm != null) m.decaiEm = Number(patch.decaiEm) || null;
+  if (typeof patch.emFila === 'boolean') m.emFila = patch.emFila;
+  if (Array.isArray(patch.ultimasPartidas) && patch.ultimasPartidas.length) {
+    m.ultimasPartidas = patch.ultimasPartidas.slice(0, 6);
+  }
+  if (source) m.source = source;
+  m.error = patch.error !== undefined ? patch.error : null;
+  m.updatedAt = Date.now();
+}
+
+async function consultarTrackerPvpMonitor(nickOverride = '') {
+  if (IS_MINI || IS_SMOKE) return buildPvpMonitorSnapshot();
+  const c1Nick = getRoutineRuntime('c1')?.nick || accounts.get('c1')?.telemetry?.player?.nick || '';
+  const nick = String(nickOverride || pvpMonitorState.nick || c1Nick || 'sucodesaco').trim().replace(/[^a-zA-Z0-9_.\- ]/g, '').slice(0, 24);
+  if (!nick) return buildPvpMonitorSnapshot();
+  try {
+    const r = await fetch(`https://pokeidle.io/tracker/api/jogador?nick=${encodeURIComponent(nick)}`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || d.erro) {
+      atualizarPvpMonitorDados({ nick, error: d?.erro || `HTTP ${r.status}` }, 'tracker');
+    } else {
+      const rank = d.rank || {};
+      const partidas = Array.isArray(d.ultimasPartidas) ? d.ultimasPartidas
+        : (Array.isArray(d.partidas) ? d.partidas : []);
+      atualizarPvpMonitorDados({
+        nick: d.jogador?.nick || nick,
+        posicao: rank.posicao ?? null,
+        pontos: rank.pontos ?? null,
+        tierNome: rank.tier?.nome || rank.tierNome || rank.tierId || '',
+        vitorias: rank.vitorias ?? null,
+        derrotas: rank.derrotas ?? null,
+        winrate: rank.winrate ?? null,
+        decaiEm: rank.decaiEm ?? null,
+        ultimasPartidas: partidas.slice(0, 6).map((p) => ({
+          venci: !!(p.venci ?? p.vitoria ?? p.ganhou),
+          oponente: String(p.oponente || p.adversario || p.nick || '?'),
+          delta: Number(p.delta ?? p.deltaPontos ?? 0),
+          em: p.criadoEm || p.em || null,
+        })),
+        error: null,
+      }, 'tracker');
+    }
+  } catch (e) {
+    atualizarPvpMonitorDados({ nick, error: e?.message || 'Falha ao consultar Tracker PvP' }, 'tracker');
+  }
+  broadcastRoutinesState();
+  return buildPvpMonitorSnapshot();
 }
 
 function buildCombinedRoutinesSnapshot() {
@@ -1252,6 +1380,7 @@ function buildCombinedRoutinesSnapshot() {
       recent: recentCombined,
       totalsByAccount: mergedTotals,
     },
+    pvpMonitor: buildPvpMonitorSnapshot(),
     alerts,
   };
 }
@@ -1295,6 +1424,8 @@ function buildBonusSnapshot() {
         visible: kickVisibleSlot === s.index,
         channelSlug: s.channelSlug,
         channelName: s.channelName,
+        points: s.points,
+        planned: s.planned || [],
         status: IS_MINI ? 'atencao' : s.status,
         error: IS_MINI ? 'Kick desativado no Mini-PC.' : s.error,
       })),
@@ -1356,8 +1487,9 @@ function buildOverlaySnapshot() {
       vip: a.vip,
       vipShort: a.vipShort,
     })),
-    recentDrops: (rout.drops?.recent || []).filter((d) => d.isOutland || d.itemId === 70000).slice(0, 6),
+    recentDrops: (rout.drops?.recent || []).filter((d) => d.isRareOutlandLoot || d.itemId === 70000).slice(0, 6),
     pendingItems: pendingItems.slice(0, 6),
+    pvpMonitor: rout.pvpMonitor || null,
     alerts: rout.alerts || [],
   };
 }
@@ -1777,9 +1909,42 @@ async function iniciarSlotKickEmbutido(slotIndex, slug, nome = '', showInsideDec
 
   sincronizarVisibilidadeContas();
   if (changedUrl) {
+    slot.points = null;
+    slot.planned = [];
     slot.view.webContents.loadURL(targetUrl).catch(() => {});
+    if (cleanSlug && !IS_SMOKE) {
+      setTimeout(() => { consultarPontosKickC1Main().catch(() => {}); }, 6000);
+    }
   }
   return { ok: true, index: idx, channelSlug: cleanSlug, url: targetUrl };
+}
+
+async function consultarPontosKickC1Main() {
+  if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId: 'c1' })) {
+    return { ok: false, error: 'Kick disponível apenas no PC principal (Conta 1).' };
+  }
+  const activeSlots = kickSlots.filter((s) => s.active && s.view && !s.view.webContents.isDestroyed() && s.channelSlug);
+  const ses = session.fromPartition('persist:kick-c1');
+  const bonusPrefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
+  for (const slot of activeSlots) {
+    const r = await twitchKick.tentarResgateKickC1({
+      webContents: slot.view.webContents,
+      sessionRef: ses,
+      isMini: IS_MINI,
+      accountId: 'c1',
+      channelSlug: slot.channelSlug,
+      ledger: redeemLedger,
+      allowedKickBonuses: bonusPrefs.kickBonuses,
+      dryRun: true,
+    });
+    slot.points = r.points;
+    slot.planned = r.planned || [];
+    slot.status = r.status || (r.ok ? 'concluido' : 'atencao');
+    slot.error = r.error || null;
+  }
+  kickC1State.lastCheckAt = Date.now();
+  broadcastBonusState();
+  return { ok: true, state: buildBonusSnapshot() };
 }
 
 function pararSlotKickEmbutido(slotIndex = null) {
@@ -1881,6 +2046,7 @@ async function resgatarKickC1Main(accountId = 'c1') {
   }
 
   const bonusPrefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
+  const ses = session.fromPartition('persist:kick-c1');
   const allResults = [];
   let anyOk = false;
   let lastStatus = 'pendente';
@@ -1889,12 +2055,15 @@ async function resgatarKickC1Main(accountId = 'c1') {
   for (const slot of activeSlots) {
     const res = await twitchKick.tentarResgateKickC1({
       webContents: slot.view.webContents,
+      sessionRef: ses,
       isMini: IS_MINI,
       accountId: 'c1',
       channelSlug: slot.channelSlug,
       ledger: redeemLedger,
       allowedKickBonuses: bonusPrefs.kickBonuses,
+      dryRun: false,
     });
+    if (res.points != null) slot.points = res.points;
     slot.status = res.status || (res.ok ? 'concluido' : 'falha');
     slot.error = res.error || null;
     if (res.ok) anyOk = true;
@@ -2042,7 +2211,7 @@ function sincronizarVisibilidadeContas() {
         slot.view.webContents.setBackgroundThrottling(false);
         slot.view.webContents.setFrameRate(showSlot ? (lowPowerMode ? 6 : 15) : 1);
         slot.view.webContents.setAudioMuted(!showSlot);
-        slot.view.setBounds(showSlot ? lastGameBounds : { x: 0, y: 0, width: 320, height: 180 });
+        slot.view.setBounds(showSlot ? lastGameBounds : { x: 0, y: 0, width: 1024, height: 640 });
       } catch {}
     }
   }
@@ -2306,6 +2475,7 @@ ipcMain.on('game:event', (ev, payload) => {
       automation: evData.automation || null,
       items: evData.items || null,
       itemCatalog: Array.isArray(evData.itemCatalog) ? evData.itemCatalog : rt.itemCatalog,
+      partyPokemons: Array.isArray(evData.partyPokemons) ? evData.partyPokemons : rt.partyPokemons,
       twitch: evData.twitch || null,
       kick: !IS_MINI && acc.id === 'c1' ? (evData.kick || null) : null,
       updatedAt: Date.now(),
@@ -2367,6 +2537,28 @@ ipcMain.on('game:event', (ev, payload) => {
     const rt = getRoutineRuntime(acc.id);
     rt.voteCreditedAt = Date.now();
     rt.voteError = null;
+    broadcastRoutinesState();
+  } else if (evType === 'pvp-packet' && acc.id === 'c1' && evData && typeof evData === 'object') {
+    const rk = evData.rank || {};
+    atualizarPvpMonitorDados({
+      nick: acc.telemetry?.player?.nick || pvpMonitorState.nick,
+      posicao: evData.posicao ?? rk.posicao ?? null,
+      pontos: rk.pontos ?? null,
+      tierNome: rk.tier?.nome || rk.tierNome || rk.tierId || '',
+      vitorias: rk.vitorias ?? null,
+      derrotas: rk.derrotas ?? null,
+      winrate: rk.winrate ?? null,
+      decaiEm: rk.decaiEm ?? null,
+      emFila: evData.fila ? !!evData.fila.na : undefined,
+      ultimasPartidas: Array.isArray(evData.historico)
+        ? evData.historico.slice(0, 6).map((p) => ({
+            venci: !!(p.venci ?? p.vitoria),
+            oponente: String(p.oponente || p.adversario || '?'),
+            delta: Number(p.delta ?? 0),
+            em: p.criadoEm || null,
+          }))
+        : undefined,
+    }, 'game');
     broadcastRoutinesState();
   }
   if (autosell.ehContaPermitidaAutoVenda(acc.id)) {
@@ -2549,6 +2741,22 @@ ipcMain.handle('hub:routines-action', async (_ev, body = {}) => {
     broadcastRoutinesState();
     return { ok: true, state: buildCombinedRoutinesSnapshot() };
   }
+  if (action === 'refresh-pvp-monitor') {
+    const c1 = accounts.get('c1');
+    if (c1?.connected && c1.view && !c1.view.webContents.isDestroyed()) {
+      c1.view.webContents.send('game:command', 'fetch-pvp-info', {});
+    }
+    const snap = await consultarTrackerPvpMonitor(body.nick || '');
+    return { ok: true, pvpMonitor: snap, state: buildCombinedRoutinesSnapshot() };
+  }
+  if (action === 'reset-pvp-session') {
+    pvpMonitorState.startPosicao = pvpMonitorState.posicao;
+    pvpMonitorState.startPontos = pvpMonitorState.pontos;
+    pvpMonitorState.startVitorias = pvpMonitorState.vitorias;
+    pvpMonitorState.startDerrotas = pvpMonitorState.derrotas;
+    broadcastRoutinesState();
+    return { ok: true, pvpMonitor: buildPvpMonitorSnapshot() };
+  }
   if (action === 'sync-remote') {
     if (body.endpoint && body.token) {
       remoteMiniConfig = { endpoint: String(body.endpoint), token: String(body.token) };
@@ -2594,6 +2802,9 @@ ipcMain.handle('hub:bonus-action', async (_ev, body = {}) => {
   }
   if (action === 'close-kick-c1') {
     return fecharLiveKickC1(body.slotIndex ?? null);
+  }
+  if (action === 'check-kick-points') {
+    return consultarPontosKickC1Main();
   }
   if (action === 'redeem-kick-c1') {
     return resgatarKickC1Main(body.accountId || 'c1');
@@ -3334,6 +3545,16 @@ app.whenReady().then(async () => {
       setTimeout(() => { criarOuMostrarOverlay(); }, 1800);
     }
   }
+  if (!IS_SMOKE && !IS_MINI && !pvpMonitorTimer) {
+    if (typeof cfg?.trackerNick === 'string' && cfg.trackerNick.trim()) {
+      pvpMonitorState.nick = cfg.trackerNick.trim();
+    }
+    setTimeout(() => { consultarTrackerPvpMonitor().catch(() => {}); }, 4000);
+    pvpMonitorTimer = setInterval(() => {
+      if (lowPowerMode && Date.now() - (pvpMonitorState.updatedAt || 0) < 270_000) return;
+      consultarTrackerPvpMonitor().catch(() => {});
+    }, 120_000);
+  }
 
   if (IS_SMOKE) {
     await conectarConta('c1', { makeActive: true, videoMode: 'normal', muted: false });
@@ -3549,6 +3770,10 @@ app.on('before-quit', (ev) => {
   if (overlayBroadcastTimer) {
     clearInterval(overlayBroadcastTimer);
     overlayBroadcastTimer = null;
+  }
+  if (pvpMonitorTimer) {
+    clearInterval(pvpMonitorTimer);
+    pvpMonitorTimer = null;
   }
   if (lanServerHandle) {
     lanServerHandle.close();

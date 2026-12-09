@@ -91,6 +91,50 @@ const KICK_BONUS_CATALOGO = [
   { id: 'loot', nome: 'Loot', pattern: /\bloot\b/i },
 ];
 
+/**
+ * Seleciona os melhores pacotes Kick (maior custo que cabe no saldo primeiro)
+ * respeitando apenas os tipos de bônus escolhidos pelo usuário e deduplicação.
+ */
+function selecionarAlvosKick({
+  rewards = [],
+  balance = 0,
+  canal = '',
+  ledger = {},
+  allowedKickBonuses = DEFAULT_BONUS_PREFS.kickBonuses,
+  nowMs = Date.now(),
+}) {
+  const allowed = Array.isArray(allowedKickBonuses) ? allowedKickBonuses : [];
+  if (!allowed.length) return [];
+  let saldoRest = Math.max(0, Number(balance) || 0);
+
+  const candidates = (Array.isArray(rewards) ? rewards : [])
+    .filter((r) => r && r.id && r.is_enabled !== false && !r.is_paused && !r.is_user_input_required && Number(r.cost) > 0)
+    .map((r) => ({
+      id: String(r.id),
+      title: String(r.title || ''),
+      cost: Number(r.cost) || 0,
+      matchedBonus: textoBateBonusKick(r.title || '', allowed),
+    }))
+    .filter((r) => !!r.matchedBonus);
+
+  // Para cada tipo de bônus selecionado, prioriza o maior pacote que cabe no saldo (ex: 3h/5h/10h antes de 1h)
+  const chosen = [];
+  for (const bonusId of allowed) {
+    const doTipo = candidates
+      .filter((c) => c.matchedBonus.id === bonusId && c.cost <= saldoRest)
+      .sort((a, b) => b.cost - a.cost);
+    for (const c of doTipo) {
+      if (routines.jaResgatadoRecentemente(ledger, { platform: 'kick', accountId: 'c1', channel: canal, bonusId: `${bonusId}:${c.id}` }, 45 * 60_000, nowMs)) {
+        continue;
+      }
+      chosen.push(c);
+      saldoRest -= c.cost;
+      break;
+    }
+  }
+  return chosen;
+}
+
 const DEFAULT_BONUS_PREFS = Object.freeze({
   twitchBonuses: ['secret_lure_1h', 'xp_3h', 'xp_1h', 'capture_3h', 'capture_1h'],
   secretLureOnlyC1: true,
@@ -412,23 +456,27 @@ function selecionarAlvosTwitch({
 }
 
 /**
- * Tenta resgatar bônus da Kick SOMENTE para C1 no PC principal usando uma WebContentsView integrada ao Deck.
- * Nunca tenta burlar Cloudflare ou CAPTCHA: reporta estado explícito se precisar de login/ação manual.
+ * Consulta saldo e resgata bônus da Kick SOMENTE para C1 no PC principal usando a API v2 autenticada
+ * dentro da própria sessão persist:kick-c1 (/api/v2/channels/:slug/points, /rewards e /rewards/:id/redeem).
+ * Nunca burla Cloudflare ou CAPTCHA e nunca expõe cookies/tokens fora da requisição.
  */
 async function tentarResgateKickC1({
   webContents,
   kickWindow,
+  sessionRef = null,
   isMini,
   accountId,
   channelSlug,
   ledger,
   allowedKickBonuses = DEFAULT_BONUS_PREFS.kickBonuses,
+  dryRun = false,
   nowMs = Date.now(),
 }) {
   if (!routines.podeUsarKickNaConta({ isMini, accountId })) {
     return {
       ok: false,
       status: 'atencao',
+      points: null,
       error: isMini
         ? 'Kick desativado no Mini-PC para evitar sobrecarga.'
         : 'Kick habilitado somente na Conta 1 (C1) no PC principal.',
@@ -436,10 +484,11 @@ async function tentarResgateKickC1({
     };
   }
   const allowedList = Array.isArray(allowedKickBonuses) ? allowedKickBonuses : [];
-  if (!allowedList.length) {
+  if (!dryRun && !allowedList.length) {
     return {
       ok: true,
       status: 'pendente',
+      points: null,
       error: 'Nenhum bônus da Kick marcado nas preferências de resgate.',
       results: [],
     };
@@ -449,7 +498,8 @@ async function tentarResgateKickC1({
     return {
       ok: false,
       status: 'pendente',
-      error: 'Nenhuma live da Kick (C1) ativa no Deck. Clique em "Iniciar 2 Lives Kick" primeiro.',
+      points: null,
+      error: 'Nenhuma live da Kick (C1) ativa no Deck. Clique em "Iniciar 2 Lives (2º plano)" primeiro.',
       results: [],
     };
   }
@@ -458,46 +508,83 @@ async function tentarResgateKickC1({
     return {
       ok: false,
       status: 'pendente',
+      points: null,
       error: 'Nenhum canal parceiro da Kick definido neste slot.',
       results: [],
     };
   }
 
+  // Lê cookies HttpOnly/XSRF apenas na memória do processo principal para autenticar a chamada na origem kick.com
+  let bearerToken = '';
+  let xsrfToken = '';
   try {
+    const ses = sessionRef || wc.session;
+    if (ses && ses.cookies) {
+      const cookies = await ses.cookies.get({ domain: 'kick.com' });
+      for (const c of cookies) {
+        if (c.name === 'session_token' && c.value) bearerToken = decodeURIComponent(c.value);
+        else if (c.name === 'XSRF-TOKEN' && c.value) xsrfToken = decodeURIComponent(c.value);
+      }
+    }
+  } catch {}
+
+  try {
+    // 1. Consulta estado da página, saldo de pontos e catálogo de recompensas na origem kick.com
     const probe = await wc.executeJavaScript(`(async () => {
       const url = location.href;
-      const bodyTxt = (document.body?.innerText || '').slice(0, 2000);
-      if (/just a moment|verify you are human|cloudflare|turnstile|captcha/i.test(bodyTxt)) {
+      const bodyTxt = (document.body?.innerText || '').slice(0, 1500);
+      if (/just a moment|verify you are human|cloudflare|turnstile|captcha/i.test(bodyTxt) && !location.pathname.includes(${JSON.stringify(canal)})) {
         return { blocked: 'captcha', url };
       }
-      const loginBtn = [...document.querySelectorAll('a, button')].find((el) => /^(log in|entrar|sign in)$/i.test((el.innerText || '').trim()));
-      const hasPointsBtn = [...document.querySelectorAll('button')].find((b) =>
-        /channel points|pontos do canal|rewards|recompensas/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || ''))
-      );
-      if (loginBtn && !hasPointsBtn) {
-        return { blocked: 'login', url };
+      const readCookie = (name) => {
+        const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+        return m ? decodeURIComponent(m[1]) : '';
+      };
+      const xsrf = ${JSON.stringify(xsrfToken)} || readCookie('XSRF-TOKEN');
+      const bearer = ${JSON.stringify(bearerToken)} || readCookie('session_token');
+      const headers = { 'Accept': 'application/json' };
+      if (xsrf) headers['X-XSRF-TOKEN'] = xsrf;
+      if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
+
+      const slug = encodeURIComponent(${JSON.stringify(canal)});
+      const [rRew, rPts] = await Promise.all([
+        fetch('/api/v2/channels/' + slug + '/rewards', { credentials: 'include', headers }),
+        fetch('/api/v2/channels/' + slug + '/points', { credentials: 'include', headers }),
+      ]);
+
+      if (rPts.status === 403 || rRew.status === 403) {
+        return { blocked: 'captcha', url, ptsStatus: rPts.status, rewStatus: rRew.status };
       }
-      if (!hasPointsBtn) {
-        return { ok: false, error: 'Botão de Pontos/Recompensas da Kick não encontrado nesta live.' };
+      if (rPts.status === 401) {
+        return { blocked: 'login', url, ptsStatus: 401 };
       }
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      hasPointsBtn.click();
-      await wait(900);
-      const rewardBtns = [...document.querySelectorAll('button, [role="button"]')].filter((el) =>
-        /xp|captur|loot|shiny|lure|pokeidle/i.test((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || ''))
-      );
-      const found = rewardBtns.map((el) => ({
-        text: (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
-        disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
-      }));
-      return { ok: true, found, url };
+      const dRew = await rRew.json().catch(() => null);
+      const dPts = await rPts.json().catch(() => null);
+      const rewards = Array.isArray(dRew?.data) ? dRew.data : (Array.isArray(dRew) ? dRew : []);
+      const pointsRaw = dPts?.data?.points ?? dPts?.data?.balance ?? dPts?.points ?? dPts?.balance ?? dPts?.data ?? 0;
+      const points = Number(pointsRaw);
+      return {
+        ok: rRew.ok && rPts.ok,
+        ptsStatus: rPts.status,
+        rewStatus: rRew.status,
+        points: Number.isFinite(points) ? points : 0,
+        rewards: rewards.map((x) => ({
+          id: x.id,
+          title: x.title,
+          cost: Number(x.cost) || 0,
+          is_enabled: x.is_enabled !== false,
+          is_paused: !!x.is_paused,
+          is_user_input_required: !!x.is_user_input_required,
+        })),
+      };
     })()`, true);
 
     if (probe?.blocked === 'captcha') {
       return {
         ok: false,
         status: 'atencao',
-        error: `Kick (#${canal}) exibiu verificação anti-bot/CAPTCHA. Clique em "Ver" na aba Bônus para concluir manualmente.`,
+        points: null,
+        error: `Kick (#${canal}) pediu verificação Cloudflare/CAPTCHA. Clique em "Ver" na live para liberar manualmente.`,
         results: [],
       };
     }
@@ -505,110 +592,138 @@ async function tentarResgateKickC1({
       return {
         ok: false,
         status: 'atencao',
-        error: `Faça login na sua conta Kick clicando em "Ver" na live #${canal} dentro do Deck.`,
+        points: null,
+        error: `Você não está logado na Kick (#${canal}). Clique em "Ver" na live dentro do Deck e faça login 1 vez.`,
         results: [],
       };
     }
     if (!probe?.ok) {
       return {
         ok: false,
-        status: 'pendente',
-        error: probe?.error || `Sem recompensas Kick prontas em #${canal}.`,
+        status: 'falha',
+        points: null,
+        error: `Kick API retornou status pontos=${probe?.ptsStatus || '?'} / recompensas=${probe?.rewStatus || '?'} em #${canal}.`,
         results: [],
       };
     }
 
-    const available = (probe.found || [])
-      .filter((r) => !r.disabled)
-      .map((r) => ({ ...r, matchedBonus: textoBateBonusKick(r.text, allowedList) }))
-      .filter((r) => !!r.matchedBonus);
+    const balance = Number(probe.points) || 0;
+    const rewards = Array.isArray(probe.rewards) ? probe.rewards : [];
+    const alvos = selecionarAlvosKick({
+      rewards,
+      balance,
+      canal,
+      ledger,
+      allowedKickBonuses: allowedList,
+      nowMs,
+    });
 
-    if (!available.length) {
+    if (dryRun) {
+      return {
+        ok: true,
+        status: alvos.length ? 'pendente' : 'concluido',
+        points: balance,
+        rewardsCount: rewards.length,
+        planned: alvos.map((a) => `${a.title} (${a.cost} pts)`),
+        error: null,
+        results: [],
+      };
+    }
+
+    if (!alvos.length) {
+      const minMatchingCost = rewards
+        .filter((r) => r.is_enabled && !r.is_paused && textoBateBonusKick(r.title, allowedList))
+        .reduce((m, r) => Math.min(m, Number(r.cost) || Infinity), Infinity);
+      const msg = Number.isFinite(minMatchingCost)
+        ? `Saldo atual em #${canal}: ${balance} pts (mínimo selecionado: ${minMatchingCost} pts).`
+        : `Nenhuma recompensa de PokeIdle compatível com os bônus marcados em #${canal} (saldo: ${balance} pts).`;
       return {
         ok: true,
         status: 'pendente',
+        points: balance,
         error: null,
         results: [{
           accountId: 'c1',
           platform: 'kick',
           channel: canal,
-          bonusId: 'kick_check',
-          bonusName: 'Pontos Kick',
+          bonusId: 'kick_balance',
+          bonusName: `Saldo #${canal}: ${balance} pts`,
+          cost: 0,
           status: 'pendente',
-          error: 'Nenhum dos bônus selecionados está disponível/com saldo suficiente agora.',
+          error: msg,
         }],
       };
     }
 
-    const target = available.find((r) => !routines.jaResgatadoRecentemente(
-      ledger,
-      { platform: 'kick', accountId: 'c1', channel: canal, bonusId: r.matchedBonus.id },
-      45 * 60_000,
-      nowMs,
-    ));
-    if (!target) {
-      return {
-        ok: true,
-        status: 'concluido',
-        error: null,
-        results: [{
+    // 2. Resgata cada alvo selecionado via POST /api/v2/channels/:slug/rewards/:id/redeem na origem kick.com
+    const results = [];
+    let currentBalance = balance;
+    for (const alvo of alvos) {
+      const redeemRes = await wc.executeJavaScript(`(async () => {
+        const readCookie = (name) => {
+          const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+          return m ? decodeURIComponent(m[1]) : '';
+        };
+        const xsrf = ${JSON.stringify(xsrfToken)} || readCookie('XSRF-TOKEN');
+        const bearer = ${JSON.stringify(bearerToken)} || readCookie('session_token');
+        const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
+        if (xsrf) headers['X-XSRF-TOKEN'] = xsrf;
+        if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
+
+        const url = '/api/v2/channels/' + encodeURIComponent(${JSON.stringify(canal)}) + '/rewards/' + encodeURIComponent(${JSON.stringify(alvo.id)}) + '/redeem';
+        const r = await fetch(url, {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({}),
+        });
+        const txt = await r.text().catch(() => '');
+        let json = null;
+        try { json = JSON.parse(txt); } catch {}
+        return { ok: r.ok, status: r.status, message: json?.message || json?.error || txt.slice(0, 140) };
+      })()`, true);
+
+      if (redeemRes?.ok) {
+        currentBalance = Math.max(0, currentBalance - alvo.cost);
+        results.push({
           accountId: 'c1',
           platform: 'kick',
           channel: canal,
-          bonusId: 'kick_dedup',
-          bonusName: 'Bônus Kick (já resgatado)',
+          bonusId: `${alvo.matchedBonus.id}:${alvo.id}`,
+          bonusName: alvo.title,
+          cost: alvo.cost,
           status: 'concluido',
           error: null,
-        }],
-      };
-    }
-
-    const clickRes = await wc.executeJavaScript(`(async () => {
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const wanted = ${JSON.stringify(target.text)};
-      const el = [...document.querySelectorAll('button, [role="button"]')].find((b) =>
-        ((b.innerText || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80)) === wanted && !b.disabled
-      );
-      if (!el) return { ok: false, error: 'Botão da recompensa não encontrado ao confirmar.' };
-      el.click();
-      await wait(700);
-      const confirm = [...document.querySelectorAll('button')].find((b) =>
-        b.offsetParent !== null && /^(redeem|resgatar|confirm|confirmar)$/i.test((b.innerText || '').trim())
-      );
-      if (confirm && !confirm.disabled) {
-        confirm.click();
-        await wait(900);
+        });
+      } else {
+        const st = redeemRes?.status === 401 || redeemRes?.status === 403 ? 'atencao' : 'falha';
+        results.push({
+          accountId: 'c1',
+          platform: 'kick',
+          channel: canal,
+          bonusId: `${alvo.matchedBonus.id}:${alvo.id}`,
+          bonusName: alvo.title,
+          cost: alvo.cost,
+          status: st,
+          error: `HTTP ${redeemRes?.status || '?'}: ${redeemRes?.message || 'Falha ao resgatar na Kick.'}`,
+        });
       }
-      return { ok: true };
-    })()`, true);
-
-    if (clickRes?.ok) {
-      return {
-        ok: true,
-        status: 'concluido',
-        error: null,
-        results: [{
-          accountId: 'c1',
-          platform: 'kick',
-          channel: canal,
-          bonusId: target.matchedBonus.id,
-          bonusName: target.text || target.matchedBonus.nome,
-          status: 'concluido',
-          error: null,
-        }],
-      };
     }
+
+    const anySuccess = results.some((r) => r.status === 'concluido');
     return {
-      ok: false,
-      status: 'falha',
-      error: clickRes?.error || 'Falha ao confirmar resgate na Kick.',
-      results: [],
+      ok: anySuccess,
+      status: anySuccess ? 'concluido' : (results[0]?.status || 'falha'),
+      points: currentBalance,
+      error: anySuccess ? null : (results[0]?.error || 'Falha ao resgatar bônus Kick.'),
+      results,
     };
   } catch (e) {
     return {
       ok: false,
       status: 'falha',
-      error: e?.message || 'Erro ao inspecionar live da Kick.',
+      points: null,
+      error: e?.message || 'Erro ao comunicar com a API da Kick na live.',
       results: [],
     };
   }
@@ -627,6 +742,7 @@ module.exports = {
   DEFAULT_BONUS_PREFS,
   normalizarBonusPrefs,
   textoBateBonusKick,
+  selecionarAlvosKick,
   selecionarCanaisKick2Lives,
   lerTokensContasSeguro,
   carregarCanaisParceirosTwitch,

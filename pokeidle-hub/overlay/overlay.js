@@ -61,6 +61,31 @@
       alertsSec.style.display = 'none';
     }
 
+    const pvp = snap.pvpMonitor || null;
+    const pvpBody = $('#hud-pvp-body');
+    const pvpBadge = $('#hud-pvp-badge');
+    if (pvpBody && pvpBadge) {
+      if (pvp && pvp.posicao != null) {
+        const dPos = pvp.deltaPos;
+        const dPosTxt = dPos ? ` (${dPos > 0 ? '+' : ''}${dPos})` : '';
+        const dPr = pvp.deltaPontos;
+        const dPrTxt = dPr ? ` (${dPr > 0 ? '+' : ''}${dPr})` : '';
+        const wrTxt = pvp.winrate != null ? `${(pvp.winrate * 100).toFixed(1)}%` : '--';
+        const sessTxt = pvp.sessaoV != null || pvp.sessaoD != null ? ` · Sessão ${pvp.sessaoV || 0}V/${pvp.sessaoD || 0}D` : '';
+        pvpBadge.textContent = pvp.emFila ? 'Na fila' : (pvp.tierNome || 'Ativo');
+        pvpBody.innerHTML = `
+          <div class="hud-row">
+            <span><b>#${pvp.posicao}${esc(dPosTxt)}</b> · ${Number(pvp.pontos || 0).toLocaleString('pt-BR')} PR${esc(dPrTxt)}</span>
+            <span class="st-pill ${dPos >= 0 ? 'st-concluido' : 'st-falha'}">WR ${wrTxt}</span>
+          </div>
+          <div class="hud-muted">${esc(pvp.nick || '')}${esc(sessTxt)}</div>
+        `;
+      } else {
+        pvpBadge.textContent = '--';
+        pvpBody.innerHTML = `<div class="hud-muted">${esc(pvp?.error || 'Aguardando dados do ranking...')}</div>`;
+      }
+    }
+
     const accHost = $('#hud-acc-list');
     if (!accs.length) {
       accHost.innerHTML = '<div class="hud-muted">Nenhuma conta conectada.</div>';

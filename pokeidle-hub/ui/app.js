@@ -244,6 +244,7 @@
     renderAccountBar();
     updatePlayerBar();
     renderFarmPanel();
+    renderHeadlessPartyXpAndPvp();
     updateDecayBanner();
     renderMiniPcPanel();
     renderAutoSellPanel();
@@ -1686,34 +1687,134 @@
     });
   }
 
+  function renderHeadlessPartyXpAndPvp() {
+    const accView = (routinesState?.accounts || []).find((a) => a.id === activeAccountId);
+    const listEl = $('#hl-party-xp-list');
+    const subEl = $('#hl-party-xp-sub');
+    if (listEl && subEl) {
+      const party = Array.isArray(accView?.partyProgress) ? accView.partyProgress : [];
+      if (!party.length) {
+        subEl.textContent = accView?.connected ? 'Sincronizando equipe...' : 'Conta desconectada';
+        listEl.innerHTML = '<div class="muted" style="grid-column:1/-1;">Conecte a conta para acompanhar a XP de cada Pokémon.</div>';
+      } else {
+        subEl.textContent = `${party.length} Pokémon na equipe (${activeAccountId.toUpperCase()})`;
+        listEl.innerHTML = party.map((pk) => {
+          const xpHTxt = pk.xpH != null ? `${fmtCompact(pk.xpH)}/h` : (pk.xpGanho > 0 ? `+${fmtCompact(pk.xpGanho)}` : '--');
+          const etaTxt = pk.etaMs != null ? ` · ETA ${fmtDuracao(pk.etaMs)}` : '';
+          return `
+            <div class="hl-poke-item${pk.active ? ' active' : ''}">
+              <div class="row between">
+                <span>${pk.shiny ? '✨ ' : ''}<b>${escHtml(pk.nome)}</b>${pk.active ? ' <span class="badge on">Ativo</span>' : ''}</span>
+                <span class="muted">Nv <b>${fmtNum(pk.level)}</b></span>
+              </div>
+              <div class="hl-poke-bar"><div class="hl-poke-fill" style="width:${pk.pct}%;"></div></div>
+              <div class="row between" style="font-size:10px; color:var(--muted);">
+                <span>${pk.pct.toFixed(1)}% (${fmtCompact(pk.dentro)}/${fmtCompact(pk.faixa)})</span>
+                <span>${xpHTxt}${etaTxt}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    const pvp = routinesState?.pvpMonitor || null;
+    const hlPvpTxt = $('#hl-pvp-monitor-txt');
+    if (hlPvpTxt) {
+      if (pvp && pvp.posicao != null) {
+        const dPos = pvp.deltaPos;
+        const dPosStr = dPos ? ` (${dPos > 0 ? '+' : ''}${dPos})` : '';
+        const dPr = pvp.deltaPontos;
+        const dPrStr = dPr ? ` (${dPr > 0 ? '+' : ''}${dPr})` : '';
+        const wrStr = pvp.winrate != null ? `${(pvp.winrate * 100).toFixed(1)}%` : '--';
+        hlPvpTxt.innerHTML = `<b>#${fmtNum(pvp.posicao)}${escHtml(dPosStr)}</b> · ${fmtNum(pvp.pontos)} PR${escHtml(dPrStr)} · WR ${wrStr}${pvp.emFila ? ' · <span class="st-pill concluido">Na fila</span>' : ''}`;
+      } else {
+        hlPvpTxt.textContent = pvp?.error || 'Aguardando ranking PvP...';
+      }
+    }
+
+    const monSum = $('#pvp-mon-summary');
+    const monMatches = $('#pvp-mon-matches');
+    const monPill = $('#pvp-mon-queue-pill');
+    if (monSum && monMatches && monPill) {
+      if (pvp && pvp.posicao != null) {
+        monPill.className = 'st-pill ' + (pvp.emFila ? 'concluido' : 'pendente');
+        monPill.textContent = pvp.emFila ? 'Na fila PvP' : (pvp.tierNome || 'Ao vivo');
+        const dPos = pvp.deltaPos;
+        const dPosHtml = dPos ? ` <span class="${dPos > 0 ? 'pos' : 'neg'}">(${dPos > 0 ? '+' : ''}${dPos} pos)</span>` : '';
+        const dPr = pvp.deltaPontos;
+        const dPrHtml = dPr ? ` <span class="${dPr > 0 ? 'pos' : 'neg'}">(${dPr > 0 ? '+' : ''}${dPr})</span>` : '';
+        const wrStr = pvp.winrate != null ? `${(pvp.winrate * 100).toFixed(1)}%` : '--';
+        const sessTxt = pvp.sessaoV != null || pvp.sessaoD != null ? `${pvp.sessaoV || 0}V / ${pvp.sessaoD || 0}D` : '--';
+        const updTxt = pvp.updatedAt ? new Date(pvp.updatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '--';
+        monSum.innerHTML = `
+          <div class="stat-box" style="margin-top:0;">
+            <div class="stat-mini"><b>#${fmtNum(pvp.posicao)}</b><span>Ranking${dPosHtml}</span></div>
+            <div class="stat-mini"><b>${fmtNum(pvp.pontos)}</b><span>PR${dPrHtml}</span></div>
+            <div class="stat-mini"><b>${wrStr}</b><span>Sessão: ${sessTxt}</span></div>
+          </div>
+          <div class="autosell-meta" style="margin-top:5px;">
+            ${escHtml(pvp.nick)} · ${fmtNum(pvp.vitorias)}V / ${fmtNum(pvp.derrotas)}D · Atualizado ${updTxt} (${escHtml(pvp.source || 'tracker')})
+          </div>
+        `;
+        const hist = Array.isArray(pvp.ultimasPartidas) ? pvp.ultimasPartidas : [];
+        monMatches.innerHTML = hist.length
+          ? hist.slice(0, 5).map((m) => `
+              <div class="match-row ${m.venci ? 'win' : 'loss'}">
+                <div class="row between">
+                  <span><b>${m.venci ? 'Vitória' : 'Derrota'}</b> vs ${escHtml(m.oponente)}</span>
+                  <span class="${m.delta >= 0 ? 'pos' : 'neg'}">${m.delta >= 0 ? '+' : ''}${m.delta} PR</span>
+                </div>
+              </div>
+            `).join('')
+          : '<div class="muted">Sem partidas recentes registradas ainda.</div>';
+      } else {
+        monPill.className = 'st-pill pendente';
+        monPill.textContent = 'Aguardando';
+        monSum.textContent = pvp?.error || 'Clique em Atualizar para consultar seu ranking PvP.';
+        monMatches.innerHTML = '';
+      }
+    }
+  }
+
   function renderOutlandDropsPanel() {
     const host = $('#outland-drops-list');
     const cntEl = $('#outland-drops-count');
     const hlBox = $('#hl-outland-drops');
     const drops = routinesState?.drops || { recent: [], totalsByAccount: {} };
 
+    const isRareMatch = (it) => {
+      if (!it) return false;
+      if (it.isRareOutlandLoot === true) return true;
+      if (rtMod?.ehItemLootOutland) {
+        return rtMod.ehItemLootOutland({ itemId: it.itemId, nome: it.nome });
+      }
+      return false;
+    };
+
     const flatGrouped = [];
     for (const [accId, map] of Object.entries(drops.totalsByAccount || {})) {
       for (const item of Object.values(map || {})) {
         if (!item) continue;
-        if (dropsScope === 'outland' && !item.isOutland && accId !== 'c2' && accId !== 'c3') continue;
+        if (dropsScope === 'outland' && !isRareMatch(item)) continue;
         flatGrouped.push(item);
       }
     }
     flatGrouped.sort((a, b) => (b.lastDropAt || 0) - (a.lastDropAt || 0) || (b.qtdSessao || 0) - (a.qtdSessao || 0) || (b.qtdInventario || 0) - (a.qtdInventario || 0));
 
-    const recentFiltered = (drops.recent || []).filter((d) => dropsScope !== 'outland' || d.isOutland || d.accountId === 'c2' || d.accountId === 'c3');
+    const recentFiltered = (drops.recent || []).filter((d) => dropsScope !== 'outland' || isRareMatch(d));
     const displayCount = dropsMode === 'recent' ? recentFiltered.length : flatGrouped.length;
     if (cntEl) cntEl.textContent = `${displayCount} item(ns)`;
 
     if (hlBox) {
-      const outlandRecent = (drops.recent || []).filter((d) => d.isOutland || d.accountId === 'c2' || d.accountId === 'c3').slice(0, 4);
-      if (outlandRecent.length || flatGrouped.length) {
+      const outlandRecent = (drops.recent || []).filter((d) => isRareMatch(d)).slice(0, 4);
+      const rareGrouped = flatGrouped.filter((d) => isRareMatch(d));
+      if (outlandRecent.length || rareGrouped.length) {
         hlBox.style.display = 'flex';
         const rows = outlandRecent.length
           ? outlandRecent.map((d) => `<div class="row between"><span><b>${escHtml(String(d.accountId || '').toUpperCase())}</b> · ${escHtml(d.nome)}</span><span class="st-pill concluido">+${d.qtd} · Coletado</span></div>`).join('')
-          : flatGrouped.slice(0, 4).map((d) => `<div class="row between"><span><b>${escHtml(String(d.accountId || '').toUpperCase())}</b> · ${escHtml(d.nome)}</span><span class="muted">Qtd: ${fmtNum(d.qtdInventario ?? d.qtdSessao)}</span></div>`).join('');
-        hlBox.innerHTML = `<div class="row between"><b>Drops Outland (Modo Leve)</b><span class="muted">${flatGrouped.length} rastreados</span></div>${rows}`;
+          : rareGrouped.slice(0, 4).map((d) => `<div class="row between"><span><b>${escHtml(String(d.accountId || '').toUpperCase())}</b> · ${escHtml(d.nome)}</span><span class="muted">Qtd: ${fmtNum(d.qtdInventario ?? d.qtdSessao)}</span></div>`).join('');
+        hlBox.innerHTML = `<div class="row between"><b>Drops Outland · Chave / Bike / Frags</b><span class="muted">${rareGrouped.length} itens</span></div>${rows}`;
       } else {
         hlBox.style.display = 'none';
       }
@@ -1996,10 +2097,11 @@
       slotsHost.innerHTML = slots.map((s) => {
         const labelCh = s.channelSlug ? `#${escHtml(s.channelSlug)}` : (s.active ? 'kick.com (Login)' : 'Parado');
         const modeTxt = !s.active ? 'Desligado' : (s.visible ? 'Visível no Deck' : '2º plano (mudo)');
+        const ptsTxt = s.points != null ? ` · <b>${fmtNum(s.points)} pts</b>` : '';
         return `
           <div class="bonus-row">
             <div>
-              <div><b>Live ${s.index + 1}</b> · ${labelCh} ${statusPillHtml(s.active ? s.status : 'pendente')}</div>
+              <div><b>Live ${s.index + 1}</b> · ${labelCh}${ptsTxt} ${statusPillHtml(s.active ? s.status : 'pendente')}</div>
               <div class="autosell-meta">${modeTxt}${s.error ? ` · ${escHtml(s.error)}` : ''}</div>
             </div>
             <div class="row">
@@ -2366,6 +2468,7 @@
     routinesState = await hub.getRoutinesState().catch(() => routinesState);
     renderPriorityAlertsBar();
     renderOutlandDropsPanel();
+    renderHeadlessPartyXpAndPvp();
     renderRoutinesPanel();
     hub.onRoutinesState((snap) => {
       if (!snap) return;
@@ -2373,6 +2476,7 @@
       if (typeof snap.lowPowerMode === 'boolean') applyLowPowerUi(snap.lowPowerMode);
       renderPriorityAlertsBar();
       renderOutlandDropsPanel();
+      renderHeadlessPartyXpAndPvp();
       if ($('#tab-rotina')?.classList.contains('active')) renderRoutinesPanel();
     });
 
@@ -2579,8 +2683,17 @@
       });
     }
   });
+  if ($('#btn-kick-check-points')) {
+    $('#btn-kick-check-points').onclick = () => hub.runBonusAction({ action: 'check-kick-points' });
+  }
   if ($('#btn-kick-redeem')) {
     $('#btn-kick-redeem').onclick = () => hub.runBonusAction({ action: 'redeem-kick-c1', accountId: 'c1' });
+  }
+  if ($('#btn-pvp-mon-refresh')) {
+    $('#btn-pvp-mon-refresh').onclick = () => hub.runRoutineAction({ action: 'refresh-pvp-monitor', nick: $('#inp-tracker-nick')?.value || '' });
+  }
+  if ($('#btn-pvp-mon-reset')) {
+    $('#btn-pvp-mon-reset').onclick = () => hub.runRoutineAction({ action: 'reset-pvp-session' });
   }
   if ($('#chk-auto-redeem-kick')) {
     $('#chk-auto-redeem-kick').onchange = () => hub.runRoutineAction({

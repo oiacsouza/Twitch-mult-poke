@@ -39,15 +39,23 @@ test('Outland drops registram conta, item, quantidade, estado de coleta e sincro
     accountId: 'c3',
     accountLabel: 'C3 Outland',
     zone: 'outland-6',
-    items: { 203: 500, 205: 80, 5013: 19 },
+    items: { 203: 500, 205: 80, 53: 90, 142: 40, 70011: 12, 70013: 7, 40530: 3 },
     itemCatalog: [
       { id: 203, nome: 'Hyper Potion', category: 'heal' },
       { id: 205, nome: 'Revive', category: 'revive' },
-      { id: 5013, nome: 'Outland Stone', category: 'drop' },
+      { id: 53, nome: 'Fire Stone', category: 'stone' },
+      { id: 142, nome: 'Water Stone', category: 'stone' },
+      { id: 70011, nome: 'Key Fragment', category: 'rare_loot' },
+      { id: 70013, nome: 'Bicycle Fragment', category: 'rare_loot' },
+      { id: 40530, nome: 'AoE TM Disk Piece', category: 'tm' },
     ],
   });
-  assert.ok(store.totalsByAccount.c3['id:5013'], 'Item não-consumível de Outland deve aparecer na mochila');
-  assert.strictEqual(store.totalsByAccount.c3['id:5013'].estadoColeta, 'em_estoque');
+  assert.ok(store.totalsByAccount.c3['id:70011'], 'Key Fragment deve aparecer na lista Outland');
+  assert.ok(store.totalsByAccount.c3['id:70013'], 'Bicycle Fragment deve aparecer na lista Outland');
+  assert.ok(store.totalsByAccount.c3['id:40530'], 'AoE TM Disk Piece deve aparecer na lista Outland');
+  assert.strictEqual(store.totalsByAccount.c3['id:70011'].estadoColeta, 'em_estoque');
+  assert.strictEqual(store.totalsByAccount.c3['id:53'], undefined, 'Fire Stone (pedrão comum) não deve poluir lista Outland');
+  assert.strictEqual(store.totalsByAccount.c3['id:142'], undefined, 'Water Stone (pedrão comum) não deve poluir lista Outland');
   assert.strictEqual(store.totalsByAccount.c3['id:203'], undefined, 'Poções não poluem lista de drops Outland');
 });
 
@@ -240,6 +248,34 @@ test('Kick seleciona até 2 canais distintos combinando manuais + oficiais ao vi
   });
   assert.strictEqual(canais.length, 2);
   assert.deepStrictEqual(canais.map((c) => c.slug), ['streamer1', 'streamer2']);
+});
+
+test('Kick seleciona melhor pacote compatível com saldo e respeita bônus escolhidos', () => {
+  const rewards = [
+    { id: 'r1', title: 'Bônus +15% XP PokeIdle', cost: 200, is_enabled: true, is_paused: false },
+    { id: 'r2', title: 'Bônus +15% XP PokeIdle (3h)', cost: 600, is_enabled: true, is_paused: false },
+    { id: 'r3', title: 'Bônus de +15% Capture Boost', cost: 500, is_enabled: true, is_paused: false },
+    { id: 'r4', title: 'Bônus de +15% Shiny Boost', cost: 1000, is_enabled: true, is_paused: false },
+  ];
+  const picks = twitchKick.selecionarAlvosKick({
+    rewards,
+    balance: 1200,
+    canal: 'rodil',
+    ledger: {},
+    allowedKickBonuses: ['xp', 'captura'],
+  });
+  assert.deepStrictEqual(picks.map((p) => p.id), ['r2', 'r3']);
+});
+
+test('XP por Pokémon calcula barra exata, XP/h e ETA para o próximo nível', () => {
+  const prog = routines.calcularProgressoXpPokemon(
+    { id: 'pk1', speciesId: 392, nome: 'Infernape', level: 3100, xp: 150000, xpNivel: 100000, xpProximo: 200000, active: true, shiny: true },
+    { startXp: 125000, startAt: 1000000 },
+    1000000 + 1800_000, // 30 min -> 25k XP em 0.5h = 50k/h -> faltam 50k = 1h ETA
+  );
+  assert.strictEqual(prog.pct, 50);
+  assert.strictEqual(Math.round(prog.xpH), 50000);
+  assert.strictEqual(Math.round(prog.etaMs), 3600_000);
 });
 
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

@@ -479,11 +479,35 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
     }
 
+    const activeIdStr = c.activeId != null ? String(c.activeId) : null;
+    const partyPokemons = [];
+    for (const pk of invState.pokemons.values()) {
+      if (!pk) continue;
+      const isActive = activeIdStr != null && String(pk.id) === activeIdStr;
+      if (isActive || pk.slot != null) {
+        partyPokemons.push({
+          id: String(pk.id),
+          speciesId: Number(pk.speciesId) || 0,
+          nome: String(pk.nome || pk.name || pk.nickname || pk.apelido || ''),
+          level: Number(pk.level) || 1,
+          xp: pk.xp != null ? Number(pk.xp) : null,
+          xpNivel: pk.xpNivel != null ? Number(pk.xpNivel) : null,
+          xpProximo: pk.xpProximo != null ? Number(pk.xpProximo) : null,
+          slot: pk.slot != null ? Number(pk.slot) : null,
+          active: isActive,
+          shiny: !!pk.shiny,
+          xpShareHeld: !!pk.xpShareHeld,
+        });
+      }
+    }
+    partyPokemons.sort((a, b) => (Number(b.active) - Number(a.active)) || ((a.slot ?? 99) - (b.slot ?? 99)));
+
     const payload = {
       zone,
       level: Number(c.level) || 0,
       nick: String(c.nick || ''),
       serverOffsetMs: invState.serverOffsetMs || 0,
+      partyPokemons: partyPokemons.slice(0, 6),
       vip: {
         ativo: !!loja.vip,
         vipAte: Number(loja.vipAte) || 0,
@@ -526,7 +550,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } : null,
     };
 
-    const sig = JSON.stringify([payload.zone, payload.level, payload.vip, payload.passe, payload.automation, payload.items, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
+    const sig = JSON.stringify([payload.zone, payload.level, payload.vip, payload.passe, payload.automation, payload.items, payload.partyPokemons, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
     if (!force && sig === lastRoutinesSig) return;
     lastRoutinesSig = sig;
     lastRoutinesEmitAt = now;
@@ -713,6 +737,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     const mudouRotina =
       m.t === 'welcome' ||
       !!cheio ||
+      (Array.isArray(pkMud) && pkMud.length > 0) ||
+      Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
       Object.prototype.hasOwnProperty.call(resto, 'items') ||
       Object.prototype.hasOwnProperty.call(resto, 'automation') ||
       Object.prototype.hasOwnProperty.call(resto, 'loja') ||
@@ -889,6 +915,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           posicao: m.posicao ?? null,
           posicaoFinal: m.posicaoFinal ?? null,
           corteFinal: m.corteFinal ?? null,
+          totalClassificados: m.totalClassificados ?? null,
+          fila: m.fila || null,
+          historico: Array.isArray(m.historico) ? m.historico.slice(0, 10) : null,
+          partida: m.partida || null,
         });
       } else if (m.t === 'batalha' && Array.isArray(m.ev)) {
         const uteis = filtrarEventosBatalha(m.ev);
@@ -1056,6 +1086,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } catch {}
     } else if (cmd === 'sync-routines-state') {
       emitirRoutinesState(true);
+    } else if (cmd === 'fetch-pvp-info') {
+      if (activeSocket && activeSocket.readyState === 1) {
+        activeSocket.send(JSON.stringify({ t: 'pvp.info', soCaixa: 1 }));
+      }
     } else if (cmd === 'claim-battle-pass') {
       if (!activeSocket || activeSocket.readyState !== 1) {
         postToPreload('battle-pass-result', { ok: false, error: 'WebSocket desconectado.', ts: Date.now() });
