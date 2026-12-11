@@ -386,6 +386,169 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   let lastRoutinesSig = '';
   let pendingPassClaim = null;
 
+  const campoState = {
+    slug: '',
+    centro: false,
+    alvo: null,
+    mobs: new Map(),
+    lastTowerEmitAt: 0,
+    lastTowerSig: '',
+  };
+
+  function aplicarCampoMensagem(m, isInit) {
+    if (!m || typeof m !== 'object') return;
+    if (isInit) {
+      campoState.slug = String(m.slug || '');
+      campoState.centro = !!m.centro;
+      campoState.mobs.clear();
+      campoState.alvo = null;
+    }
+    for (const b of Array.isArray(m.mobs) ? m.mobs : []) {
+      if (!b || b.s == null) continue;
+      let e = campoState.mobs.get(b.s);
+      if (!e) {
+        e = { slot: b.s };
+        campoState.mobs.set(b.s, e);
+      }
+      if (b.hp !== undefined) e.hp = Number(b.hp);
+      if (b.mhp !== undefined) e.maxHp = Number(b.mhp);
+      if (b.n !== undefined) e.nome = String(b.n);
+      if (b.nv !== undefined) e.level = Number(b.nv);
+      if (b.sh !== undefined) e.shiny = !!b.sh;
+      if (b.ch !== undefined) e.chefeTorre = !!b.ch;
+      if (b.x !== undefined) e.morto = !!b.x;
+      if (b.tr !== undefined) e.ehTreinador = !!b.tr;
+      if (b.bn !== undefined) e.ehBoneco = !!b.bn;
+      if (b.ti !== undefined) e.emTreino = true;
+    }
+    for (const slot of Array.isArray(m.fora) ? m.fora : []) {
+      campoState.mobs.delete(slot);
+    }
+    if (m.alvo !== undefined) campoState.alvo = m.alvo;
+
+    if (invState.campos?.torre || /^torre/i.test(campoState.slug)) {
+      emitirTowerState(isInit);
+    }
+  }
+
+  function emitirTowerState(force) {
+    if (!invState.initialized) return;
+    const now = Date.now();
+    if (!force && now - campoState.lastTowerEmitAt < 450) return;
+
+    const c = invState.campos || {};
+    const torre = c.torre && typeof c.torre === 'object' ? c.torre : null;
+    const inTower = !!torre && !c.noCentro;
+
+    const mobs = [];
+    if (inTower) {
+      for (const m of campoState.mobs.values()) {
+        if (!m || m.ehTreinador || m.ehBoneco || m.emTreino) continue;
+        if (m.morto || (m.hp != null && m.hp <= 0)) continue;
+        mobs.push({
+          slot: m.slot,
+          nome: m.nome || '',
+          level: Number(m.level) || 0,
+          hp: m.hp ?? null,
+          maxHp: m.maxHp ?? null,
+          chefeTorre: !!m.chefeTorre,
+          morto: !!m.morto,
+        });
+      }
+    }
+
+    const sig = JSON.stringify([
+      inTower,
+      !!c.noCentro,
+      torre?.andar ?? null,
+      torre?.alvo ?? null,
+      c.activeId ?? null,
+      campoState.alvo ?? null,
+      mobs.map((x) => String(x.slot) + ':' + x.nome + ':' + (x.chefeTorre ? 1 : 0) + ':' + (x.hp != null && x.maxHp ? Math.round((x.hp / x.maxHp) * 10) : -1)),
+    ]);
+    if (!force && sig === campoState.lastTowerSig) return;
+    campoState.lastTowerSig = sig;
+    campoState.lastTowerEmitAt = now;
+
+    const pokemons = [];
+    if (inTower) {
+      for (const pk of invState.pokemons.values()) {
+        if (!pk || pk.id == null) continue;
+        pokemons.push({
+          id: pk.id,
+          speciesId: Number(pk.speciesId) || 0,
+          nome: String(pk.nome || pk.name || ''),
+          level: Number(pk.level) || 1,
+          hp: pk.hp != null ? Number(pk.hp) : null,
+          maxHp: pk.maxHp != null ? Number(pk.maxHp) : null,
+          potencia: Number(pk.potencia) || 1,
+          quality: Number(pk.quality ?? pk.qualidade) || 1,
+          shiny: !!pk.shiny,
+          starter: !!pk.starter,
+          slot: pk.slot ?? null,
+          tmElemental: pk.tmElemental ?? pk.tm_elemental ?? null,
+          tmAoe: !!(pk.tmAoe ?? pk.tm_aoe),
+          ivs: pk.ivs || null,
+          iv: pk.iv ?? pk.ivTotal ?? null,
+          refino: pk.refino || null,
+        });
+      }
+    }
+
+    postToPreload('tower-state', {
+      inTower,
+      noCentro: !!c.noCentro,
+      torre: torre ? {
+        andar: Number(torre.andar) || 0,
+        alvo: Number(torre.alvo) || 0,
+        aoe: Array.isArray(torre.aoe) ? torre.aoe : [],
+      } : null,
+      trainerLevel: Number(c.level) || 0,
+      activeId: c.activeId ?? null,
+      postoIds: [...invState.postoIds],
+      alvoSlot: campoState.alvo,
+      mobs,
+      pokemons,
+    });
+  }
+
+  function executarTrocaTorreNoJogo(action) {
+    if (!activeSocket || activeSocket.readyState !== 1) {
+      postToPreload('tower-swap-sent', { ok: false, error: 'WebSocket desconectado.' });
+      return;
+    }
+    if (!action || !action.kind || action.targetId == null) return;
+    if (action.kind === 'activate') {
+      activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
+      postToPreload('tower-swap-sent', { ok: true, action });
+      return;
+    }
+    if (action.kind === 'depot-to-free-slot') {
+      activeSocket.send(JSON.stringify({ t: 'team.move', pokemonId: action.targetId, slot: Number(action.targetSlot) }));
+      setTimeout(() => {
+        if (activeSocket && activeSocket.readyState === 1) {
+          activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
+        }
+      }, 280);
+      postToPreload('tower-swap-sent', { ok: true, action });
+      return;
+    }
+    if (action.kind === 'depot-swap-slot' && action.removeId != null) {
+      activeSocket.send(JSON.stringify({ t: 'team.move', pokemonId: action.removeId, slot: null }));
+      setTimeout(() => {
+        if (activeSocket && activeSocket.readyState === 1) {
+          activeSocket.send(JSON.stringify({ t: 'team.move', pokemonId: action.targetId, slot: Number(action.targetSlot) }));
+          setTimeout(() => {
+            if (activeSocket && activeSocket.readyState === 1) {
+              activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
+            }
+          }, 280);
+        }
+      }, 280);
+      postToPreload('tower-swap-sent', { ok: true, action });
+    }
+  }
+
   function registrarCatalogoItens(m) {
     if (!m || typeof m !== 'object') return;
     if (Array.isArray(m.itensNossos)) {
@@ -747,6 +910,16 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       Object.prototype.hasOwnProperty.call(resto, 'twitch') ||
       Object.prototype.hasOwnProperty.call(resto, 'kick');
     emitirRoutinesState(mudouRotina);
+    if (
+      m.t === 'welcome' ||
+      !!cheio ||
+      Object.prototype.hasOwnProperty.call(resto, 'torre') ||
+      Object.prototype.hasOwnProperty.call(resto, 'noCentro') ||
+      Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
+      (invState.campos?.torre && (Array.isArray(pkMud) && pkMud.length > 0))
+    ) {
+      emitirTowerState(Object.prototype.hasOwnProperty.call(resto, 'torre') || Object.prototype.hasOwnProperty.call(resto, 'noCentro'));
+    }
   }
 
   function normalizarAdId(raw) {
@@ -920,6 +1093,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           historico: Array.isArray(m.historico) ? m.historico.slice(0, 10) : null,
           partida: m.partida || null,
         });
+      } else if (m.t === 'campo.init') {
+        aplicarCampoMensagem(m, true);
+      } else if (m.t === 'campo') {
+        aplicarCampoMensagem(m, false);
       } else if (m.t === 'batalha' && Array.isArray(m.ev)) {
         const uteis = filtrarEventosBatalha(m.ev);
         if (uteis.length) postToPreload('battle-events', uteis);
@@ -1090,6 +1267,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       if (activeSocket && activeSocket.readyState === 1) {
         activeSocket.send(JSON.stringify({ t: 'pvp.info', soCaixa: 1 }));
       }
+    } else if (cmd === 'tower-swap') {
+      try { executarTrocaTorreNoJogo(args); } catch {}
+    } else if (cmd === 'sync-tower-state') {
+      emitirTowerState(true);
     } else if (cmd === 'claim-battle-pass') {
       if (!activeSocket || activeSocket.readyState !== 1) {
         postToPreload('battle-pass-result', { ok: false, error: 'WebSocket desconectado.', ts: Date.now() });

@@ -61,6 +61,20 @@
       alertsSec.style.display = 'none';
     }
 
+    const twr = snap.tower || null;
+    const twrSec = $('#hud-tower-sec');
+    if (twrSec && twr && twr.inTower) {
+      twrSec.style.display = 'flex';
+      $('#hud-tower-floor').textContent = twr.torre ? `Andar ${twr.torre.andar}/${twr.torre.alvo}` : 'Ativa';
+      const e = twr.enemyInfo;
+      const b = twr.best;
+      $('#hud-tower-body').innerHTML = e
+        ? `<div class="hud-row"><span>${e.chefeTorre ? '👑 ' : ''}<b>${esc(e.nome)}</b> (${esc((e.tipos || []).join('/'))})</span><span class="st-pill st-concluido">${b ? `${esc(b.nome)} ${b.atkMult}×` : '--'}</span></div>`
+        : '<div class="hud-muted">Aguardando próximo inimigo...</div>';
+    } else if (twrSec) {
+      twrSec.style.display = 'none';
+    }
+
     const pvp = snap.pvpMonitor || null;
     const pvpBody = $('#hud-pvp-body');
     const pvpBadge = $('#hud-pvp-badge');

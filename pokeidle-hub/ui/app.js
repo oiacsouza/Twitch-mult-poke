@@ -42,6 +42,7 @@
   let overlayVisible = false;
   let routinesState = { accounts: [], drops: { recent: [], totalsByAccount: {} }, alerts: [], settings: { vipWarnHours: 48, minPotions: 30, minRevives: 15, autoClaimBattlePass: true } };
   let bonusState = { twitch: { accounts: {} }, kick: { allowed: true, liveChannels: [] }, ledger: [] };
+  let towerState = { inTower: false, config: { enabled: false, allowDepot: true, prioritizeDefense: true, minLevel: 0 }, enemyInfo: null, best: null, activeEval: null, topCandidates: [], log: [] };
   let dropsScope = 'outland';
   let dropsMode = 'grouped';
   let metricsTimer = null;
@@ -1608,7 +1609,76 @@
     } else if (tabId === 'bonus') {
       renderBonusPanel();
     } else if (tabId === 'farm') {
+      renderTowerPanel();
       renderOutlandDropsPanel();
+    }
+  }
+
+  function renderTowerPanel() {
+    const st = towerState || {};
+    const cfg = st.config || {};
+    const pill = $('#tower-status-pill');
+    const toggleBtn = $('#btn-tower-toggle');
+    const swapBtn = $('#btn-tower-swap-now');
+    const liveBox = $('#tower-live-box');
+    const logHost = $('#tower-log-list');
+
+    if (pill) {
+      if (st.inTower && st.torre) {
+        pill.className = 'st-pill ' + (st.enemyInfo?.chefeTorre ? 'atencao' : 'concluido');
+        pill.textContent = st.enemyInfo?.chefeTorre
+          ? `Chefe · Andar ${st.torre.andar}/${st.torre.alvo}`
+          : `Andar ${st.torre.andar}/${st.torre.alvo}`;
+      } else {
+        pill.className = 'st-pill pendente';
+        pill.textContent = cfg.enabled ? 'Aguardando Torre' : 'Fora da Torre';
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = cfg.enabled ? 'Auto-Troca ON' : 'Ativar Auto-Troca';
+      toggleBtn.classList.toggle('primary', !cfg.enabled);
+      toggleBtn.classList.toggle('active', !!cfg.enabled);
+    }
+    if (swapBtn) swapBtn.disabled = !st.inTower;
+    if ($('#chk-tower-depot')) $('#chk-tower-depot').checked = cfg.allowDepot !== false;
+    if ($('#chk-tower-def')) $('#chk-tower-def').checked = cfg.prioritizeDefense !== false;
+    if ($('#inp-tower-minlv') && document.activeElement !== $('#inp-tower-minlv')) {
+      $('#inp-tower-minlv').value = String(cfg.minLevel || 0);
+    }
+
+    if (liveBox) {
+      if (!st.inTower) {
+        liveBox.innerHTML = `<div class="muted">${cfg.enabled ? 'Auto-Troca armada: assim que você entrar em uma Torre, o melhor counter do Depot/Equipe assume automaticamente.' : 'Entre em uma Torre e clique em "Ativar Auto-Troca" para alternar automaticamente pelo melhor counter.'}</div>`;
+      } else if (!st.enemyInfo) {
+        liveBox.innerHTML = '<div class="muted">Dentro da Torre — aguardando próximo inimigo aparecer no andar...</div>';
+      } else {
+        const e = st.enemyInfo;
+        const tiposHtml = (e.tipos || []).map((tp) => `<span class="badge">${escHtml(tp)}</span>`).join(' ');
+        const hpPct = e.hp != null && e.maxHp > 0 ? `${Math.round((e.hp / e.maxHp) * 100)}% HP` : '';
+        const topHtml = (st.topCandidates || []).slice(0, 3).map((c, idx) => {
+          const isAct = st.activeEval && st.activeEval.id === c.id;
+          return `
+            <div class="row between" style="margin-top:4px; font-size:11px;">
+              <span>${idx === 0 ? '★ ' : ''}${c.shiny ? '✨' : ''}<b>${escHtml(c.nome)}</b> Nv ${fmtNum(c.level)} <span class="badge">${c.inTeam ? 'Equipe' : 'Depot'}</span>${isAct ? ' <span class="badge on">Ativo</span>' : ''}</span>
+              <span><span class="pos">${c.atkMult}× atq</span> · <span class="${c.defMult >= 2 ? 'neg' : 'muted'}">${c.defMult}× def</span></span>
+            </div>
+          `;
+        }).join('');
+        liveBox.innerHTML = `
+          <div class="row between" style="margin-bottom:4px;">
+            <span><b>${e.chefeTorre ? '👑 ' : ''}${escHtml(e.nome)}</b> Nv ${fmtNum(e.level)} ${tiposHtml}</span>
+            <span class="muted">${escHtml(hpPct)}</span>
+          </div>
+          ${topHtml || '<div class="muted">Nenhum Pokémon elegível encontrado.</div>'}
+        `;
+      }
+    }
+
+    if (logHost) {
+      const logs = Array.isArray(st.log) ? st.log : [];
+      logHost.innerHTML = logs.slice(0, 6).map((l) => `
+        <div class="event-row"><span>${escHtml(l.text)}</span><span class="muted">${escHtml(l.hora)}</span></div>
+      `).join('');
     }
   }
 
@@ -2488,6 +2558,14 @@
       renderBonusPanel();
     });
 
+    towerState = await hub.getTowerState().catch(() => towerState);
+    renderTowerPanel();
+    hub.onTowerState((snap) => {
+      if (!snap) return;
+      towerState = snap;
+      renderTowerPanel();
+    });
+
     localAutoSellState = await hub.autoSellGetState();
     hub.onAutoSellState((snap) => {
       if (snap && snap.accounts) {
@@ -2695,6 +2773,32 @@
   if ($('#btn-pvp-mon-reset')) {
     $('#btn-pvp-mon-reset').onclick = () => hub.runRoutineAction({ action: 'reset-pvp-session' });
   }
+
+  // Auto-Counter da Torre (Depot <-> Equipe)
+  const saveTowerConfigUi = (patch = {}) => hub.towerAction({
+    action: 'set-config',
+    accountId: activeAccountId,
+    config: {
+      enabled: !!towerState?.config?.enabled,
+      allowDepot: !!$('#chk-tower-depot')?.checked,
+      prioritizeDefense: !!$('#chk-tower-def')?.checked,
+      minLevel: Number($('#inp-tower-minlv')?.value) || 0,
+      ...patch,
+    },
+  });
+  if ($('#btn-tower-toggle')) {
+    $('#btn-tower-toggle').onclick = () => saveTowerConfigUi({ enabled: !towerState?.config?.enabled });
+  }
+  if ($('#btn-tower-swap-now')) {
+    $('#btn-tower-swap-now').onclick = () => hub.towerAction({ action: 'swap-now', accountId: activeAccountId });
+  }
+  if ($('#btn-tower-clear-log')) {
+    $('#btn-tower-clear-log').onclick = () => hub.towerAction({ action: 'clear-log', accountId: activeAccountId });
+  }
+  ['#chk-tower-depot', '#chk-tower-def', '#inp-tower-minlv'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener('change', () => saveTowerConfigUi({}));
+  });
   if ($('#chk-auto-redeem-kick')) {
     $('#chk-auto-redeem-kick').onchange = () => hub.runRoutineAction({
       action: 'update-settings',

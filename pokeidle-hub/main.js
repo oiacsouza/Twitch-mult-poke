@@ -6,6 +6,7 @@ const lanBridge = require('./shared/lan-bridge');
 const autosell = require('./shared/autosell');
 const routines = require('./shared/routines');
 const twitchKick = require('./shared/twitch-kick-service');
+const towerCounter = require('./shared/tower-counter');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -210,6 +211,116 @@ let routinesSchedulerTimer = null;
 let kickAutoRedeemTimer = null;
 let kickAutoRedeemBusy = false;
 let routineTickBusy = false;
+
+// ── Auto-Counter da Torre (Depot <-> Equipe) ─────────────────────────────────
+let towerConfig = towerCounter.normalizarConfigTorre(towerCounter.DEFAULT_TOWER_CONFIG);
+const towerRuntimeByAccount = {
+  c1: createEmptyTowerRuntime(),
+  c2: createEmptyTowerRuntime(),
+  c3: createEmptyTowerRuntime(),
+  c4: createEmptyTowerRuntime(),
+};
+
+function createEmptyTowerRuntime() {
+  return {
+    inTower: false,
+    noCentro: false,
+    torre: null,
+    trainerLevel: 0,
+    activeId: null,
+    postoIds: [],
+    alvoSlot: null,
+    mobs: [],
+    pokemons: [],
+    lastPlan: null,
+    lastSwapAt: 0,
+    busyUntil: 0,
+    log: [],
+    updatedAt: 0,
+  };
+}
+
+function getTowerRuntime(accId) {
+  if (!towerRuntimeByAccount[accId]) towerRuntimeByAccount[accId] = createEmptyTowerRuntime();
+  return towerRuntimeByAccount[accId];
+}
+
+function appendTowerLog(accId, text) {
+  const rt = getTowerRuntime(accId);
+  const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  rt.log.unshift({ hora, text: String(text || '') });
+  if (rt.log.length > 25) rt.log.pop();
+}
+
+function buildTowerSnapshot(accId = activeAccountId) {
+  const id = String(accId || activeAccountId || 'c1').toLowerCase();
+  const rt = getTowerRuntime(id);
+  const acc = accounts.get(id);
+  const plan = rt.lastPlan || { shouldSwap: false, reason: rt.inTower ? 'evaluating' : 'not_in_tower', enemyInfo: null, best: null, activeEval: null, topCandidates: [] };
+  return {
+    updatedAt: Date.now(),
+    accountId: id,
+    connected: !!acc?.connected,
+    config: { ...towerConfig },
+    inTower: !!rt.inTower,
+    noCentro: !!rt.noCentro,
+    torre: rt.torre,
+    mobsCount: Array.isArray(rt.mobs) ? rt.mobs.length : 0,
+    enemyInfo: plan.enemyInfo || null,
+    best: plan.best || null,
+    activeEval: plan.activeEval || null,
+    topCandidates: Array.isArray(plan.topCandidates) ? plan.topCandidates : [],
+    reason: plan.reason || 'not_in_tower',
+    canSwapNow: !!(plan.shouldSwap && plan.action),
+    log: rt.log || [],
+  };
+}
+
+function broadcastTowerState(accId = activeAccountId) {
+  enviarParaUI('hub:tower-state', buildTowerSnapshot(accId));
+  enviarParaOverlay();
+}
+
+function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
+  const rt = getTowerRuntime(accId);
+  const acc = accounts.get(accId);
+  if (!acc?.connected || !acc.view || acc.view.webContents.isDestroyed()) {
+    return { ok: false, error: 'Conta desconectada.' };
+  }
+  const enemy = towerCounter.selecionarInimigoPrioritario(rt.mobs, rt.alvoSlot);
+  const now = Date.now();
+  const plan = towerCounter.planejarTrocaTorre({
+    inTower: rt.inTower,
+    noCentro: rt.noCentro,
+    trainerLevel: rt.trainerLevel || acc.telemetry?.player?.level || 0,
+    activeId: rt.activeId,
+    pokemons: rt.pokemons,
+    postoIds: rt.postoIds,
+    enemy,
+    livingMobsCount: rt.mobs.length,
+    towerAoeIds: rt.torre?.aoe || [],
+    pokedexMap: getPokedexMap(),
+    config: forceManual ? { ...towerConfig, minGainPct: 5 } : towerConfig,
+    nowMs: now,
+    lastSwapAt: forceManual ? 0 : rt.lastSwapAt,
+  });
+  rt.lastPlan = plan;
+
+  const shouldExec = plan.shouldSwap && plan.action && (forceManual || (towerConfig.enabled && now >= (rt.busyUntil || 0)));
+  if (shouldExec) {
+    rt.lastSwapAt = now;
+    rt.busyUntil = now + 1800;
+    acc.view.webContents.send('game:command', 'tower-swap', plan.action);
+    const andarTxt = rt.torre?.andar ? `Andar ${rt.torre.andar}` : 'Torre';
+    const eName = plan.enemyInfo?.nome || 'Inimigo';
+    const eTypes = (plan.enemyInfo?.tipos || []).join('/');
+    const b = plan.best;
+    const orig = b.inTeam ? 'Equipe' : 'Depot';
+    appendTowerLog(accId, `${andarTxt} · ${eName} (${eTypes}) → ${b.nome} Nv${b.level} (${b.atkMult}× atq, ${b.defMult}× def · ${orig})`);
+  }
+  broadcastTowerState(accId);
+  return { ok: true, swapped: !!shouldExec, plan, state: buildTowerSnapshot(accId) };
+}
 
 let cachedPokedexMap = null;
 function getPokedexMap() {
@@ -1149,6 +1260,7 @@ function persistirEstadoContasConfig() {
     enabledAccounts,
     accountVideoModes,
     routineSettings,
+    towerConfig,
     overlayPrefs,
     redeemLedger,
   });
@@ -1492,6 +1604,7 @@ function buildOverlaySnapshot() {
     recentDrops: (rout.drops?.recent || []).filter((d) => d.isRareOutlandLoot || d.itemId === 70000).slice(0, 6),
     pendingItems: pendingItems.slice(0, 6),
     pvpMonitor: rout.pvpMonitor || null,
+    tower: buildTowerSnapshot(activeAccountId),
     alerts: rout.alerts || [],
   };
 }
@@ -2375,6 +2488,7 @@ function desconectarConta(accountId) {
   acc.lastAutoEcoAt = 0;
   acc.telemetry = createEmptyTelemetry();
   routineRuntimeByAccount[accountId] = createEmptyRoutineRuntime();
+  towerRuntimeByAccount[accountId] = createEmptyTowerRuntime();
   if (autoSellRuntime[accountId]) {
     autoSellRuntime[accountId] = { inventory: null, myListings: [], myListingsSynced: false, lastSyncAt: 0, busyUntil: 0, error: null };
   }
@@ -2591,6 +2705,23 @@ ipcMain.on('game:event', (ev, payload) => {
         : undefined,
     }, 'game');
     broadcastRoutinesState();
+  } else if (evType === 'tower-state' && evData && typeof evData === 'object') {
+    const rt = getTowerRuntime(acc.id);
+    rt.inTower = !!evData.inTower;
+    rt.noCentro = !!evData.noCentro;
+    rt.torre = evData.torre || null;
+    rt.trainerLevel = Number(evData.trainerLevel) || rt.trainerLevel;
+    rt.activeId = evData.activeId ?? null;
+    rt.postoIds = Array.isArray(evData.postoIds) ? evData.postoIds : [];
+    rt.alvoSlot = evData.alvoSlot ?? null;
+    rt.mobs = Array.isArray(evData.mobs) ? evData.mobs : [];
+    if (Array.isArray(evData.pokemons) && evData.pokemons.length) {
+      rt.pokemons = evData.pokemons;
+    } else if (!rt.inTower) {
+      rt.pokemons = [];
+    }
+    rt.updatedAt = Date.now();
+    avaliarEExecutarTrocaTorre(acc.id, false);
   }
   if (autosell.ehContaPermitidaAutoVenda(acc.id)) {
     const rt = autoSellRuntime[acc.id];
@@ -2872,6 +3003,33 @@ ipcMain.handle('hub:bonus-action', async (_ev, body = {}) => {
 });
 
 ipcMain.handle('hub:overlay-get-snapshot', () => buildOverlaySnapshot());
+
+ipcMain.handle('hub:tower-get-state', () => buildTowerSnapshot(activeAccountId));
+
+ipcMain.handle('hub:tower-action', (_ev, body = {}) => {
+  const action = String(body?.action || '');
+  const accId = String(body?.accountId || activeAccountId || 'c1').toLowerCase();
+  if (action === 'set-config') {
+    towerConfig = towerCounter.normalizarConfigTorre({ ...towerConfig, ...(body.config || {}) });
+    persistirEstadoContasConfig();
+    const acc = accounts.get(accId);
+    if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+      acc.view.webContents.send('game:command', 'sync-tower-state', {});
+    }
+    if (towerConfig.enabled) avaliarEExecutarTrocaTorre(accId, false);
+    else broadcastTowerState(accId);
+    return { ok: true, state: buildTowerSnapshot(accId) };
+  }
+  if (action === 'swap-now') {
+    return avaliarEExecutarTrocaTorre(accId, true);
+  }
+  if (action === 'clear-log') {
+    getTowerRuntime(accId).log = [];
+    broadcastTowerState(accId);
+    return { ok: true, state: buildTowerSnapshot(accId) };
+  }
+  return { ok: false, error: 'Ação da Torre inválida.' };
+});
 
 ipcMain.handle('hub:overlay-action', (_ev, body = {}) => {
   const action = String(body?.action || 'toggle');
@@ -3434,6 +3592,7 @@ ipcMain.handle('hub:save-config', (_ev, dados) => {
   const safeData = dados && typeof dados === 'object' ? { ...dados } : {};
   safeData.autoSellByAccount = buildAutoSellSerializableMap();
   safeData.routineSettings = routineSettings;
+  safeData.towerConfig = towerConfig;
   safeData.overlayPrefs = overlayPrefs;
   safeData.redeemLedger = redeemLedger;
   safeData.lowPowerMode = lowPowerMode;
@@ -3506,6 +3665,9 @@ app.whenReady().then(async () => {
         ? [String(cfg.routineSettings.kickManualChannels[0] || ''), String(cfg.routineSettings.kickManualChannels[1] || '')]
         : ['', ''],
     };
+  }
+  if (cfg?.towerConfig && typeof cfg.towerConfig === 'object') {
+    towerConfig = towerCounter.normalizarConfigTorre(cfg.towerConfig);
   }
   if (cfg?.overlayPrefs && typeof cfg.overlayPrefs === 'object') {
     overlayPrefs = { ...overlayPrefs, ...cfg.overlayPrefs };
