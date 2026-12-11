@@ -13,7 +13,6 @@
 
   const DEFAULT_TOWER_CONFIG = Object.freeze({
     enabled: false,
-    allowDepot: true,
     prioritizeDefense: true,
     minLevel: 0,
     minGainPct: 18,
@@ -40,7 +39,6 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     return {
       enabled: !!src.enabled,
-      allowDepot: src.allowDepot !== false,
       prioritizeDefense: src.prioritizeDefense !== false,
       minLevel: Math.max(0, Math.min(99999, Math.floor(Number(src.minLevel) || 0))),
       minGainPct: Math.max(5, Math.min(100, Math.floor(Number(src.minGainPct) || 18))),
@@ -203,7 +201,8 @@
   }
 
   /**
-   * Decide se deve trocar de Pokémon (na Equipe ou puxando do Depot) para enfrentar o inimigo atual da Torre.
+   * Decide se deve trocar o Pokémon ativo entre os 5 membros da Equipe atual (team.active)
+   * para enfrentar o inimigo/chefe atual da Torre. Nunca mexe no Depot durante a Torre.
    */
   function planejarTrocaTorre({
     inTower = false,
@@ -251,10 +250,11 @@
     const eligible = [];
     for (const pk of Array.isArray(pokemons) ? pokemons : []) {
       if (!pk || pk.id == null) continue;
+      // Regra da Torre: só pode alternar entre os 5 Pokémon que já estão na Equipe (slot != null)
+      if (pk.slot == null) continue;
       if (postoSet.has(String(pk.id))) continue;
       if (!podeUsarPokemon(trainerLevel, pk)) continue;
       if (pk.hp != null && Number(pk.hp) <= 0) continue;
-      if (!cfg.allowDepot && pk.slot == null) continue;
       if (cfg.minLevel > 0 && (Number(pk.level) || 1) < cfg.minLevel && String(pk.id) !== activeIdStr) continue;
 
       const evaluated = pontuarPokemonNaTorre(pk, enemyEsp, pokedexMap, {
@@ -265,7 +265,7 @@
       if (evaluated) eligible.push(evaluated);
     }
 
-    eligible.sort((a, b) => (b.score - a.score) || (Number(b.inTeam) - Number(a.inTeam)) || (b.level - a.level));
+    eligible.sort((a, b) => (b.score - a.score) || (b.level - a.level));
     const best = eligible[0] || null;
     const activeEval = activeRaw
       ? (eligible.find((e) => e.id === activeIdStr) || pontuarPokemonNaTorre(activeRaw, enemyEsp, pokedexMap, { prioritizeDefense: cfg.prioritizeDefense, towerAoeIds, livingMobsCount }))
@@ -276,67 +276,27 @@
     }
 
     if (activeIdStr && best.id === activeIdStr && activeAlive) {
-      return { shouldSwap: false, reason: 'already_optimal', enemyInfo, best, activeEval, topCandidates: eligible.slice(0, 4) };
+      return { shouldSwap: false, reason: 'already_optimal', enemyInfo, best, activeEval, topCandidates: eligible.slice(0, MAX_EQUIPE) };
     }
 
     // Respeita cooldown de troca do servidor (3s + folga) enquanto o ativo ainda está vivo
     if (activeAlive && nowMs - (Number(lastSwapAt) || 0) < ESPERA_TROCA_ATIVO_MS) {
-      return { shouldSwap: false, reason: 'cooldown', enemyInfo, best, activeEval, topCandidates: eligible.slice(0, 4) };
+      return { shouldSwap: false, reason: 'cooldown', enemyInfo, best, activeEval, topCandidates: eligible.slice(0, MAX_EQUIPE) };
     }
 
     // Histerese anti-oscilação: só troca se ativo caiu, está em desvantagem clara, ou o candidato é >= +minGainPct melhor
     const activeBadMatchup = activeEval && (activeEval.defMult >= 2 || activeEval.atkMult < 1);
     const minRatio = activeBadMatchup ? 1.08 : (1 + cfg.minGainPct / 100);
     if (activeAlive && activeEval && best.score < activeEval.score * minRatio) {
-      return { shouldSwap: false, reason: 'hysteresis_keep_active', enemyInfo, best, activeEval, topCandidates: eligible.slice(0, 4) };
+      return { shouldSwap: false, reason: 'hysteresis_keep_active', enemyInfo, best, activeEval, topCandidates: eligible.slice(0, MAX_EQUIPE) };
     }
 
-    // Planeja ação exata de troca (direto na equipe OU Depot ↔ Equipe sem nunca zerar a equipe)
-    const teamNow = pokemons.filter((p) => p && p.slot != null);
-    const usedSlots = new Set(teamNow.map((p) => Number(p.slot)));
-    let freeSlot = null;
-    for (let i = 0; i < MAX_EQUIPE; i++) {
-      if (!usedSlots.has(i)) { freeSlot = i; break; }
-    }
-
-    let action = null;
-    if (best.inTeam) {
-      action = {
-        kind: 'activate',
-        targetId: best.rawId,
-        targetName: best.nome,
-        targetSlot: best.slot,
-      };
-    } else if (freeSlot != null) {
-      action = {
-        kind: 'depot-to-free-slot',
-        targetId: best.rawId,
-        targetName: best.nome,
-        targetSlot: freeSlot,
-      };
-    } else {
-      // Equipe cheia (5/5): escolhe o membro NÃO-ativo com menor pontuação contra este inimigo para voltar ao depot
-      const removable = teamNow
-        .filter((p) => String(p.id) !== activeIdStr)
-        .map((p) => ({
-          pk: p,
-          ev: eligible.find((e) => e.id === String(p.id)) || { score: 0 },
-        }))
-        .sort((a, b) => (a.ev.score - b.ev.score) || (Number(a.pk.level || 0) - Number(b.pk.level || 0)));
-
-      const victim = removable[0]?.pk || null;
-      if (!victim) {
-        return { shouldSwap: false, reason: 'no_removable_team_slot', enemyInfo, best, activeEval, topCandidates: eligible.slice(0, 4) };
-      }
-      action = {
-        kind: 'depot-swap-slot',
-        removeId: victim.id,
-        removeName: String(victim.nome || victim.name || `#${victim.speciesId}`),
-        targetId: best.rawId,
-        targetName: best.nome,
-        targetSlot: Number(victim.slot),
-      };
-    }
+    const action = {
+      kind: 'activate',
+      targetId: best.rawId,
+      targetName: best.nome,
+      targetSlot: Number(best.slot),
+    };
 
     return {
       shouldSwap: true,
@@ -345,7 +305,7 @@
       best,
       activeEval,
       action,
-      topCandidates: eligible.slice(0, 4),
+      topCandidates: eligible.slice(0, MAX_EQUIPE),
     };
   }
 

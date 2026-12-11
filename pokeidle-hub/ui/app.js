@@ -42,7 +42,7 @@
   let overlayVisible = false;
   let routinesState = { accounts: [], drops: { recent: [], totalsByAccount: {} }, alerts: [], settings: { vipWarnHours: 48, minPotions: 30, minRevives: 15, autoClaimBattlePass: true } };
   let bonusState = { twitch: { accounts: {} }, kick: { allowed: true, liveChannels: [] }, ledger: [] };
-  let towerState = { inTower: false, config: { enabled: false, allowDepot: true, prioritizeDefense: true, minLevel: 0 }, enemyInfo: null, best: null, activeEval: null, topCandidates: [], log: [] };
+  let towerState = { inTower: false, config: { enabled: false, prioritizeDefense: true, minLevel: 0 }, enemyInfo: null, best: null, activeEval: null, topCandidates: [], log: [] };
   let dropsScope = 'outland';
   let dropsMode = 'grouped';
   let metricsTimer = null;
@@ -1640,7 +1640,6 @@
       toggleBtn.classList.toggle('active', !!cfg.enabled);
     }
     if (swapBtn) swapBtn.disabled = !st.inTower;
-    if ($('#chk-tower-depot')) $('#chk-tower-depot').checked = cfg.allowDepot !== false;
     if ($('#chk-tower-def')) $('#chk-tower-def').checked = cfg.prioritizeDefense !== false;
     if ($('#inp-tower-minlv') && document.activeElement !== $('#inp-tower-minlv')) {
       $('#inp-tower-minlv').value = String(cfg.minLevel || 0);
@@ -1648,18 +1647,19 @@
 
     if (liveBox) {
       if (!st.inTower) {
-        liveBox.innerHTML = `<div class="muted">${cfg.enabled ? 'Auto-Troca armada: assim que você entrar em uma Torre, o melhor counter do Depot/Equipe assume automaticamente.' : 'Entre em uma Torre e clique em "Ativar Auto-Troca" para alternar automaticamente pelo melhor counter.'}</div>`;
+        liveBox.innerHTML = `<div class="muted">${cfg.enabled ? 'Auto-Troca armada: assim que você entrar em uma Torre, o melhor counter da sua Equipe assume automaticamente.' : 'Entre em uma Torre e clique em "Ativar Auto-Troca" para alternar automaticamente entre os 5 Pokémon da sua Equipe.'}</div>`;
       } else if (!st.enemyInfo) {
         liveBox.innerHTML = '<div class="muted">Dentro da Torre — aguardando próximo inimigo aparecer no andar...</div>';
       } else {
         const e = st.enemyInfo;
         const tiposHtml = (e.tipos || []).map((tp) => `<span class="badge">${escHtml(tp)}</span>`).join(' ');
         const hpPct = e.hp != null && e.maxHp > 0 ? `${Math.round((e.hp / e.maxHp) * 100)}% HP` : '';
-        const topHtml = (st.topCandidates || []).slice(0, 3).map((c, idx) => {
+        const topHtml = (st.topCandidates || []).slice(0, 5).map((c, idx) => {
           const isAct = st.activeEval && st.activeEval.id === c.id;
+          const slotLabel = c.slot != null ? `Slot ${Number(c.slot) + 1}` : 'Equipe';
           return `
             <div class="row between" style="margin-top:4px; font-size:11px;">
-              <span>${idx === 0 ? '★ ' : ''}${c.shiny ? '✨' : ''}<b>${escHtml(c.nome)}</b> Nv ${fmtNum(c.level)} <span class="badge">${c.inTeam ? 'Equipe' : 'Depot'}</span>${isAct ? ' <span class="badge on">Ativo</span>' : ''}</span>
+              <span>${idx === 0 ? '★ ' : ''}${c.shiny ? '✨' : ''}<b>${escHtml(c.nome)}</b> Nv ${fmtNum(c.level)} <span class="badge">${slotLabel}</span>${isAct ? ' <span class="badge on">Ativo</span>' : ''}</span>
               <span><span class="pos">${c.atkMult}× atq</span> · <span class="${c.defMult >= 2 ? 'neg' : 'muted'}">${c.defMult}× def</span></span>
             </div>
           `;
@@ -1669,7 +1669,7 @@
             <span><b>${e.chefeTorre ? '👑 ' : ''}${escHtml(e.nome)}</b> Nv ${fmtNum(e.level)} ${tiposHtml}</span>
             <span class="muted">${escHtml(hpPct)}</span>
           </div>
-          ${topHtml || '<div class="muted">Nenhum Pokémon elegível encontrado.</div>'}
+          ${topHtml || '<div class="muted">Nenhum Pokémon vivo/elegível na Equipe.</div>'}
         `;
       }
     }
@@ -2774,13 +2774,12 @@
     $('#btn-pvp-mon-reset').onclick = () => hub.runRoutineAction({ action: 'reset-pvp-session' });
   }
 
-  // Auto-Counter da Torre (Depot <-> Equipe)
+  // Auto-Counter da Torre (Somente Equipe · team.active)
   const saveTowerConfigUi = (patch = {}) => hub.towerAction({
     action: 'set-config',
     accountId: activeAccountId,
     config: {
       enabled: !!towerState?.config?.enabled,
-      allowDepot: !!$('#chk-tower-depot')?.checked,
       prioritizeDefense: !!$('#chk-tower-def')?.checked,
       minLevel: Number($('#inp-tower-minlv')?.value) || 0,
       ...patch,
@@ -2795,7 +2794,7 @@
   if ($('#btn-tower-clear-log')) {
     $('#btn-tower-clear-log').onclick = () => hub.towerAction({ action: 'clear-log', accountId: activeAccountId });
   }
-  ['#chk-tower-depot', '#chk-tower-def', '#inp-tower-minlv'].forEach((sel) => {
+  ['#chk-tower-def', '#inp-tower-minlv'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('change', () => saveTowerConfigUi({}));
   });

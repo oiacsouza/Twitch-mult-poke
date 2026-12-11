@@ -236,32 +236,27 @@
         <div class="tab-pane" id="tab-farm">
           <div class="card radar-hero">
             <div class="card-head">
-              <span class="card-title">Torre · Auto-Counter (Depot ↔ Equipe)</span>
+              <span class="card-title">Torre · Auto-Counter (Equipe)</span>
               <span class="st-pill pendente" id="tower-status-pill">Fora da Torre</span>
             </div>
             <div class="muted" style="margin-bottom:7px;">
-              Ao entrar em uma Torre, detecta o inimigo/chefe atual e alterna automaticamente seu Pokémon (da Equipe ou do Depot) pelo melhor counter em fraqueza, defesa e poder real.
+              Ao entrar em uma Torre, detecta o inimigo/chefe atual e alterna automaticamente entre os 5 Pokémon da sua Equipe pelo melhor counter em fraqueza, defesa e poder real (sem mexer no Depot).
             </div>
             <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
               <button id="btn-tower-toggle" class="sm primary" style="flex:1;">Ativar Auto-Troca</button>
-              <button id="btn-tower-swap-now" class="sm cyan" title="Executar a melhor troca agora manualmente">Trocar Agora</button>
+              <button id="btn-tower-swap-now" class="sm cyan" title="Executar a melhor troca na equipe agora manualmente">Trocar Agora</button>
             </div>
-            <div class="row between" style="margin-bottom:6px;">
-              <label class="chk" title="Permite puxar counters do Depot para um slot da equipe automaticamente">
-                <input type="checkbox" id="chk-tower-depot" checked> Puxar do Depot
-              </label>
+            <div class="row between" style="margin-bottom:7px;">
               <label class="chk" title="Evita Pokémon que tomam 2× ou 4× do inimigo atual">
                 <input type="checkbox" id="chk-tower-def" checked> Priorizar defesa
               </label>
-            </div>
-            <div class="row between" style="margin-bottom:7px;">
               <label class="row">
-                <span class="muted">Nível mín. (0=auto)</span>
-                <input id="inp-tower-minlv" type="number" min="0" max="99999" value="0" style="width:74px;">
+                <span class="muted">Nível mín.</span>
+                <input id="inp-tower-minlv" type="number" min="0" max="99999" value="0" style="width:68px;" title="0 = automático">
               </label>
-              <button id="btn-tower-clear-log" class="sm ghost">Limpar log</button>
+              <button id="btn-tower-clear-log" class="sm ghost">Limpar</button>
             </div>
-            <div id="tower-live-box" class="verdict-box muted">Entre em uma Torre no jogo para ver o inimigo atual e o Top 3 counters do seu Depot.</div>
+            <div id="tower-live-box" class="verdict-box muted">Entre em uma Torre no jogo para ver o inimigo atual e o ranking dos Pokémon da sua Equipe.</div>
             <div id="tower-log-list" class="feed-list" style="margin-top:6px;"></div>
           </div>
 

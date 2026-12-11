@@ -14,44 +14,45 @@ function test(name, fn) {
   console.log(`  ✓ ${name}`);
 }
 
-console.log('Testando shared/tower-counter.js...');
+console.log('Testando shared/tower-counter.js (Somente Equipe)...');
 
 const sampleTeamAndDepot = [
-  // Equipe cheia (slots 0..4)
+  // Equipe (slots 0..4)
   { id: 'pk-inf', speciesId: 392, nome: 'Infernape', level: 3200, hp: 50000, potencia: 1, quality: 1.15, shiny: true, slot: 0 },
   { id: 'pk-whi', speciesId: 340, nome: 'Whiscash', level: 2700, hp: 50000, potencia: 1, quality: 1.03, shiny: true, slot: 1 },
-  { id: 'pk-cle', speciesId: 36, nome: 'Clefable', level: 2250, hp: 50000, potencia: 1, quality: 1.19, shiny: true, slot: 2 },
-  { id: 'pk-mag', speciesId: 462, nome: 'Magnezone', level: 1800, hp: 30000, potencia: 1, quality: 1.07, shiny: true, slot: 3 },
-  { id: 'pk-bla', speciesId: 9, nome: 'Blastoise', level: 2100, hp: 40000, potencia: 1, quality: 1.10, shiny: true, slot: 4 },
-  // Depot (slot: null)
-  { id: 'pk-ttar', speciesId: 248, nome: 'Tyranitar', level: 3010, hp: 50000, potencia: 1, quality: 1.09, shiny: true, slot: null },
-  { id: 'pk-abo', speciesId: 460, nome: 'Abomasnow', level: 2400, hp: 40000, potencia: 1, quality: 1.30, shiny: true, slot: null },
-  { id: 'pk-low', speciesId: 248, nome: 'Tyranitar Fraco', level: 80, hp: 1000, potencia: 1, quality: 1.0, shiny: false, slot: null },
-  { id: 'pk-overlv', speciesId: 3248, nome: 'Mega Tyranitar OverLv', level: 4500, hp: 90000, potencia: 1, quality: 1.2, shiny: true, slot: null },
+  { id: 'pk-ttar', speciesId: 248, nome: 'Tyranitar', level: 3010, hp: 50000, potencia: 1, quality: 1.09, shiny: true, slot: 2 },
+  { id: 'pk-cle', speciesId: 36, nome: 'Clefable', level: 2250, hp: 50000, potencia: 1, quality: 1.19, shiny: true, slot: 3 },
+  { id: 'pk-abo', speciesId: 460, nome: 'Abomasnow', level: 2400, hp: 40000, potencia: 1, quality: 1.30, shiny: true, slot: 4 },
+  // Depot (slot: null) — DEVEM SER ESTRITAMENTE IGNORADOS mesmo com 4x vantagem ou nível maior
+  { id: 'pk-depot-mega', speciesId: 3248, nome: 'Mega Tyranitar Depot', level: 3290, hp: 90000, potencia: 5, quality: 1.75, shiny: true, slot: null },
+  { id: 'pk-depot-grass', speciesId: 3, nome: 'Venusaur Depot', level: 3290, hp: 90000, potencia: 5, quality: 1.75, shiny: true, slot: null },
 ];
 
-test('Contra Articuno (ICE/FLYING) na Torre, puxa Tyranitar (4x Rock) do Depot trocando o pior não-ativo da equipe', () => {
+test('Ignora estritamente Pokémon do Depot (slot: null) e troca apenas entre os 5 da Equipe (kind=activate)', () => {
   const plan = tc.planejarTrocaTorre({
     inTower: true,
     noCentro: false,
     trainerLevel: 3300,
-    activeId: 'pk-whi', // Whiscash ativo
+    activeId: 'pk-whi',
     pokemons: sampleTeamAndDepot,
     enemy: { slot: 1, nome: 'Articuno', level: 1200, hp: 100000, maxHp: 100000, chefeTorre: true },
     pokedexMap: pokedex,
-    config: { enabled: true, allowDepot: true, prioritizeDefense: true },
+    config: { enabled: true, allowDepot: true, prioritizeDefense: true }, // mesmo se vier config legada
     nowMs: 100000,
     lastSwapAt: 0,
   });
 
   assert.strictEqual(plan.shouldSwap, true);
-  assert.strictEqual(plan.best.id, 'pk-ttar', 'Deve escolher Tyranitar Nv3010 (não o OverLv 4500 nem o Nv80)');
+  assert.strictEqual(plan.best.id, 'pk-ttar', 'Deve escolher Tyranitar da Equipe, nunca o Mega Tyranitar P5 do Depot');
+  assert.strictEqual(plan.best.inTeam, true);
   assert.strictEqual(plan.best.atkMult, 4);
-  assert.strictEqual(plan.action.kind, 'depot-swap-slot');
-  assert.notStrictEqual(String(plan.action.removeId), 'pk-whi', 'Nunca deve remover o Pokémon ativo atual');
+  assert.strictEqual(plan.action.kind, 'activate');
+  assert.strictEqual(plan.action.targetId, 'pk-ttar');
+  assert.strictEqual(plan.action.targetSlot, 2);
+  assert.ok(plan.topCandidates.every((c) => c.inTeam && c.slot != null), 'Nenhum candidato pode ser do Depot');
 });
 
-test('Contra Swampert (WATER/GROUND), foge de Infernape (toma 2x) e puxa Abomasnow (4x Grass) do Depot', () => {
+test('Contra Swampert (WATER/GROUND), foge de Infernape e ativa Abomasnow (4x Grass) da Equipe', () => {
   const plan = tc.planejarTrocaTorre({
     inTower: true,
     noCentro: false,
@@ -60,7 +61,7 @@ test('Contra Swampert (WATER/GROUND), foge de Infernape (toma 2x) e puxa Abomasn
     pokemons: sampleTeamAndDepot,
     enemy: { slot: 2, nome: 'Swampert', level: 1500, hp: 90000, maxHp: 90000 },
     pokedexMap: pokedex,
-    config: { enabled: true, allowDepot: true, prioritizeDefense: true },
+    config: { enabled: true, prioritizeDefense: true },
     nowMs: 100000,
     lastSwapAt: 0,
   });
@@ -68,23 +69,24 @@ test('Contra Swampert (WATER/GROUND), foge de Infernape (toma 2x) e puxa Abomasn
   assert.strictEqual(plan.shouldSwap, true);
   assert.strictEqual(plan.best.id, 'pk-abo');
   assert.strictEqual(plan.best.atkMult, 4);
+  assert.strictEqual(plan.action.kind, 'activate');
   assert.strictEqual(plan.reason, 'escape_weakness');
 });
 
-test('Nunca escolhe counter nível baixo (Nv 80) quando um Pokémon alto (Nv 3010) tem muito mais poder real', () => {
-  const onlyLowAndHigh = [
+test('Nunca escolhe counter nível baixo na Equipe (Nv 80) quando titular alto (Nv 2700) tem muito mais poder real', () => {
+  const teamLowAndHigh = [
     { id: 'pk-whi', speciesId: 340, nome: 'Whiscash', level: 2700, hp: 50000, potencia: 1, quality: 1.03, shiny: true, slot: 0 },
-    { id: 'pk-low', speciesId: 248, nome: 'Tyranitar Nv80', level: 80, hp: 1000, potencia: 1, quality: 1.0, shiny: false, slot: null },
+    { id: 'pk-low', speciesId: 248, nome: 'Tyranitar Nv80', level: 80, hp: 1000, potencia: 1, quality: 1.0, shiny: false, slot: 1 },
   ];
   const plan = tc.planejarTrocaTorre({
     inTower: true,
     noCentro: false,
     trainerLevel: 3300,
     activeId: 'pk-whi',
-    pokemons: onlyLowAndHigh,
+    pokemons: teamLowAndHigh,
     enemy: { slot: 1, nome: 'Articuno', level: 1200, hp: 100000, maxHp: 100000 },
     pokedexMap: pokedex,
-    config: { enabled: true, allowDepot: true, prioritizeDefense: true },
+    config: { enabled: true, prioritizeDefense: true },
   });
   assert.strictEqual(plan.best.id, 'pk-whi');
   assert.strictEqual(plan.shouldSwap, false);
@@ -99,7 +101,7 @@ test('Respeita cooldown de troca enquanto ativo está vivo, mas troca imediatame
     pokemons: sampleTeamAndDepot,
     enemy: { slot: 2, nome: 'Swampert', level: 1500, hp: 90000, maxHp: 90000 },
     pokedexMap: pokedex,
-    config: { enabled: true, allowDepot: true },
+    config: { enabled: true },
     nowMs: 100000,
     lastSwapAt: 98500, // 1.5s atrás (< 3.8s)
   });
@@ -115,11 +117,12 @@ test('Respeita cooldown de troca enquanto ativo está vivo, mas troca imediatame
     pokemons: faintedList,
     enemy: { slot: 2, nome: 'Swampert', level: 1500, hp: 90000, maxHp: 90000 },
     pokedexMap: pokedex,
-    config: { enabled: true, allowDepot: true },
+    config: { enabled: true },
     nowMs: 100000,
     lastSwapAt: 99500,
   });
   assert.strictEqual(immediate.shouldSwap, true);
+  assert.strictEqual(immediate.action.kind, 'activate');
   assert.strictEqual(immediate.reason, 'active_fainted');
 });
 
@@ -133,7 +136,7 @@ test('Prioriza Guardião/Chefe vivo da Torre e reconhece Andar 100 (Eternatus Et
   assert.ok(esp && esp.t1 === 'POISON' && esp.t2 === 'DRAGON');
 });
 
-test('Não troca fora da Torre ou com allowDepot=false quando melhor counter está no Depot', () => {
+test('Não troca fora da Torre nem quando há apenas Pokémon no Depot', () => {
   const fora = tc.planejarTrocaTorre({
     inTower: false,
     trainerLevel: 3300,
@@ -145,16 +148,17 @@ test('Não troca fora da Torre ou com allowDepot=false quando melhor counter est
   assert.strictEqual(fora.shouldSwap, false);
   assert.strictEqual(fora.reason, 'not_in_tower');
 
-  const noDepot = tc.planejarTrocaTorre({
+  const onlyDepot = sampleTeamAndDepot.filter((p) => p.slot == null);
+  const semEquipe = tc.planejarTrocaTorre({
     inTower: true,
     trainerLevel: 3300,
-    activeId: 'pk-inf',
-    pokemons: sampleTeamAndDepot,
+    activeId: null,
+    pokemons: onlyDepot,
     enemy: { slot: 2, nome: 'Swampert', level: 1500, hp: 90000, maxHp: 90000 },
     pokedexMap: pokedex,
-    config: { enabled: true, allowDepot: false },
   });
-  assert.ok(noDepot.best.inTeam, 'Com allowDepot=false só pode escolher membros já na equipe');
+  assert.strictEqual(semEquipe.shouldSwap, false);
+  assert.strictEqual(semEquipe.reason, 'no_eligible_pokemon');
 });
 
-console.log(`PASS (${passed} testes do Auto-Counter da Torre)`);
+console.log(`PASS (${passed} testes do Auto-Counter da Torre - Somente Equipe)`);

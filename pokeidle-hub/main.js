@@ -212,7 +212,7 @@ let kickAutoRedeemTimer = null;
 let kickAutoRedeemBusy = false;
 let routineTickBusy = false;
 
-// ── Auto-Counter da Torre (Depot <-> Equipe) ─────────────────────────────────
+// ── Auto-Counter da Torre (Somente Equipe · team.active) ─────────────────────
 let towerConfig = towerCounter.normalizarConfigTorre(towerCounter.DEFAULT_TOWER_CONFIG);
 const towerRuntimeByAccount = {
   c1: createEmptyTowerRuntime(),
@@ -315,8 +315,8 @@ function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
     const eName = plan.enemyInfo?.nome || 'Inimigo';
     const eTypes = (plan.enemyInfo?.tipos || []).join('/');
     const b = plan.best;
-    const orig = b.inTeam ? 'Equipe' : 'Depot';
-    appendTowerLog(accId, `${andarTxt} · ${eName} (${eTypes}) → ${b.nome} Nv${b.level} (${b.atkMult}× atq, ${b.defMult}× def · ${orig})`);
+    const slotTxt = b.slot != null ? `Slot ${Number(b.slot) + 1}` : 'Equipe';
+    appendTowerLog(accId, `${andarTxt} · ${eName} (${eTypes}) → ${b.nome} Nv${b.level} (${b.atkMult}× atq, ${b.defMult}× def · ${slotTxt})`);
   }
   broadcastTowerState(accId);
   return { ok: true, swapped: !!shouldExec, plan, state: buildTowerSnapshot(accId) };

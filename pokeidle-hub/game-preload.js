@@ -472,8 +472,11 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
 
     const pokemons = [];
     if (inTower) {
+      const activeIdStr = c.activeId != null ? String(c.activeId) : null;
       for (const pk of invState.pokemons.values()) {
         if (!pk || pk.id == null) continue;
+        // Apenas os 5 Pokémon já na Equipe (slot != null) — não lê nem mexe no Depot durante a Torre
+        if (pk.slot == null && (activeIdStr == null || String(pk.id) !== activeIdStr)) continue;
         pokemons.push({
           id: pk.id,
           speciesId: Number(pk.speciesId) || 0,
@@ -517,36 +520,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       postToPreload('tower-swap-sent', { ok: false, error: 'WebSocket desconectado.' });
       return;
     }
-    if (!action || !action.kind || action.targetId == null) return;
-    if (action.kind === 'activate') {
-      activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
-      postToPreload('tower-swap-sent', { ok: true, action });
-      return;
-    }
-    if (action.kind === 'depot-to-free-slot') {
-      activeSocket.send(JSON.stringify({ t: 'team.move', pokemonId: action.targetId, slot: Number(action.targetSlot) }));
-      setTimeout(() => {
-        if (activeSocket && activeSocket.readyState === 1) {
-          activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
-        }
-      }, 280);
-      postToPreload('tower-swap-sent', { ok: true, action });
-      return;
-    }
-    if (action.kind === 'depot-swap-slot' && action.removeId != null) {
-      activeSocket.send(JSON.stringify({ t: 'team.move', pokemonId: action.removeId, slot: null }));
-      setTimeout(() => {
-        if (activeSocket && activeSocket.readyState === 1) {
-          activeSocket.send(JSON.stringify({ t: 'team.move', pokemonId: action.targetId, slot: Number(action.targetSlot) }));
-          setTimeout(() => {
-            if (activeSocket && activeSocket.readyState === 1) {
-              activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
-            }
-          }, 280);
-        }
-      }, 280);
-      postToPreload('tower-swap-sent', { ok: true, action });
-    }
+    if (!action || action.kind !== 'activate' || action.targetId == null) return;
+    // Na Torre só alterna entre os Pokémon da Equipe (team.active), nunca mexe no Depot
+    activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
+    postToPreload('tower-swap-sent', { ok: true, action });
   }
 
   function registrarCatalogoItens(m) {
