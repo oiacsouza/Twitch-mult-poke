@@ -761,12 +761,26 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     const now = Date.now();
     if (!force && now - invState.lastEmitAt < 400) return;
     invState.lastEmitAt = now;
+    const casasRaw = invState.campos.casa?.lista ?? invState.campos.eu?.casa?.lista ?? invState.campos.casas?.lista;
+    const casas = Array.isArray(casasRaw)
+      ? casasRaw.filter((c) => c && c.id != null).map((c) => ({
+          id: Number(c.id),
+          rar: String(c.rar || 'comum'),
+          emUso: c.emUso !== false,
+          anunciada: !!c.anunciada,
+          postos: Array.isArray(c.postos) ? c.postos.map((x) => (x != null && x !== '' ? x : null)) : [],
+        }))
+      : [];
     const pokemons = [];
     for (const pk of invState.pokemons.values()) {
       pokemons.push({
         id: pk.id,
         speciesId: pk.speciesId,
+        nome: pk.nome || pk.name || null,
         level: pk.level,
+        xp: pk.xp != null ? Number(pk.xp) : null,
+        xpNivel: pk.xpNivel != null ? Number(pk.xpNivel) : null,
+        xpProximo: pk.xpProximo != null ? Number(pk.xpProximo) : null,
         potencia: pk.potencia,
         quality: pk.quality ?? pk.qualidade ?? null,
         nota: pk.nota ?? null,
@@ -789,6 +803,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       gold: Number(invState.campos.gold ?? 0),
       pvpIds: [...invState.pvpIds],
       postoIds: [...invState.postoIds],
+      casas,
       mercado: invState.mercado || {},
       serverOffsetMs: invState.serverOffsetMs || 0,
       meusSynced: !!invState.meusSynced,
@@ -821,6 +836,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       const prevItems = invState.campos.items;
       const prevAuto = invState.campos.automation;
       const prevLoja = invState.campos.loja;
+      const prevCasa = invState.campos.casa;
       Object.assign(invState.campos, resto);
       if (resto.items && typeof resto.items === 'object' && prevItems && typeof prevItems === 'object') {
         invState.campos.items = Object.assign({}, prevItems, resto.items);
@@ -830,6 +846,9 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
       if (resto.loja && typeof resto.loja === 'object' && prevLoja && typeof prevLoja === 'object') {
         invState.campos.loja = Object.assign({}, prevLoja, resto.loja);
+      }
+      if (resto.casa && typeof resto.casa === 'object' && prevCasa && typeof prevCasa === 'object') {
+        invState.campos.casa = Object.assign({}, prevCasa, resto.casa);
       }
       if (Array.isArray(lista)) {
         invState.pokemons = new Map(
@@ -852,7 +871,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     } else if (Array.isArray(invState.campos.pvp?.time)) {
       invState.pvpIds = extrairIdsLista(invState.campos.pvp.time);
     }
-    const casas = invState.campos.eu?.casa?.lista ?? invState.campos.casas?.lista;
+    const casas = invState.campos.casa?.lista ?? invState.campos.eu?.casa?.lista ?? invState.campos.casas?.lista;
     if (Array.isArray(casas)) {
       const nextPostos = new Set();
       for (const c of casas) {
@@ -869,6 +888,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       Array.isArray(lista) ||
       (Array.isArray(pkMud) && pkMud.length > 0) ||
       (Array.isArray(pkFora) && pkFora.length > 0) ||
+      Object.prototype.hasOwnProperty.call(resto, 'casa') ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
       Object.prototype.hasOwnProperty.call(resto, 'gold');
     if (mudancaForte || Date.now() - invState.lastEmitAt >= 1200) {
@@ -931,6 +951,102 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       return { ok: false, chave: 'protected', msg: 'Bloqueio estrito: Pokémon ativo/equipe/PvP/equipado protegido.' };
     }
     return { ok: true, pk };
+  }
+
+  function pokemonPermitidoParaCasaVenda(pkId, requireOutOfHouse) {
+    const pk = invState.pokemons.get(String(pkId));
+    if (!pk) return { ok: false, chave: 'missing', msg: 'Pokémon não encontrado no depósito local.' };
+    if (pk.shiny === true) return { ok: false, chave: 'shiny_blocked', msg: 'Bloqueio estrito: nunca mexemos em Shiny!' };
+    if (
+      pk.starter === true ||
+      pk.slot != null ||
+      (invState.campos.activeId != null && String(invState.campos.activeId) === String(pk.id)) ||
+      invState.pvpIds.has(String(pk.id)) ||
+      pk.skinVestida ||
+      pk.xpShareHeld ||
+      Number(pk.heldItemId) > 0
+    ) {
+      return { ok: false, chave: 'protected', msg: 'Bloqueio estrito: Pokémon da Equipe/Ativo/PvP/Inicial/Equipado protegido.' };
+    }
+    if (requireOutOfHouse && invState.postoIds.has(String(pk.id))) {
+      return { ok: false, chave: 'still_in_house', msg: 'Pokémon ainda está em uma Casa.' };
+    }
+    return { ok: true, pk };
+  }
+
+  function enviarComandoCasaVenda(cmd, rawArgs) {
+    const a = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+    const now = Date.now();
+    if (cmd === 'house-sync') {
+      emitirInventorySync(true);
+      if (activeSocket && activeSocket.readyState === 1 && now - invState.lastMeusSyncAt >= 2000) {
+        invState.lastMeusSyncAt = now;
+        activeSocket.send(JSON.stringify({ t: 'market.meus' }));
+      }
+      return;
+    }
+    if (!activeSocket || activeSocket.readyState !== 1) {
+      postToPreload('house-ws-error', { chave: 'ws_offline', msg: 'WebSocket desconectado.' });
+      return;
+    }
+    if (now - invState.lastAutoSellWsAt < 2200) {
+      postToPreload('house-ws-skip', { cmd, reason: 'cooldown' });
+      return;
+    }
+
+    if (cmd === 'house-unassign') {
+      const check = pokemonPermitidoParaCasaVenda(a.pokemonId, false);
+      if (!check.ok) {
+        postToPreload('house-ws-error', { chave: check.chave, msg: check.msg });
+        return;
+      }
+      const casaId = Number(a.casaId);
+      const slot = Number(a.slot);
+      if (!Number.isFinite(casaId) || casaId <= 0 || !Number.isFinite(slot) || slot < 0) return;
+      invState.lastAutoSellWsAt = now;
+      activeSocket.send(JSON.stringify({ t: 'xpshare.escolher', casaId, slot, pokemonId: null }));
+      postToPreload('house-ws-sent', { kind: 'unassign', casaId, slot, pokemonId: String(a.pokemonId) });
+    } else if (cmd === 'house-create') {
+      const check = pokemonPermitidoParaCasaVenda(a.pokemonId, true);
+      if (!check.ok) {
+        postToPreload('house-ws-error', { chave: check.chave, msg: check.msg });
+        return;
+      }
+      const minLv = Math.max(2, Math.floor(Number(a.minLevel) || 1000));
+      if ((Number(check.pk.level) || 1) < minLv) {
+        postToPreload('house-ws-error', { chave: 'level_low', msg: 'Pokémon ainda não atingiu o nível alvo.' });
+        return;
+      }
+      invState.lastAutoSellWsAt = now;
+      const preco = Math.max(2, Math.floor(Number(a.preco) || 0));
+      const dias = Math.max(1, Math.min(30, Math.floor(Number(a.dias) || 10)));
+      activeSocket.send(JSON.stringify({
+        t: 'market.criar',
+        tipo: 'pokemon',
+        pokemonId: check.pk.id,
+        casaId: null,
+        bicicletaId: null,
+        qtd: 1,
+        preco,
+        moeda: 'gold',
+        dias,
+      }));
+      postToPreload('house-ws-sent', { kind: 'create', pokemonId: String(a.pokemonId), preco, dias });
+    } else if (cmd === 'house-edit') {
+      const ad = lastMeusMap.get(String(a.id));
+      if (!ad || ad.tipo !== 'pokemon' || ad.moeda !== 'gold' || ad.ficha?.shiny) {
+        postToPreload('house-ws-error', {
+          chave: 'ad_safety_block',
+          msg: 'Bloqueio estrito: só editamos anúncios confirmados de Pokémon não-Shiny em Gold.',
+        });
+        return;
+      }
+      invState.lastAutoSellWsAt = now;
+      const id = normalizarAdId(a.id);
+      const preco = Math.max(2, Math.floor(Number(a.preco) || 0));
+      activeSocket.send(JSON.stringify({ t: 'market.editar', id, preco, moeda: 'gold' }));
+      postToPreload('house-ws-sent', { kind: 'edit', id: String(a.id), preco });
+    }
   }
 
   function enviarComandoAutoSell(cmd, rawArgs) {
@@ -1237,6 +1353,15 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     ) {
       try {
         enviarComandoAutoSell(cmd, ev.data?.args);
+      } catch {}
+    } else if (
+      cmd === 'house-sync' ||
+      cmd === 'house-unassign' ||
+      cmd === 'house-create' ||
+      cmd === 'house-edit'
+    ) {
+      try {
+        enviarComandoCasaVenda(cmd, ev.data?.args);
       } catch {}
     } else if (cmd === 'sync-routines-state') {
       emitirRoutinesState(true);

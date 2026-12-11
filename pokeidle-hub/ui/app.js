@@ -3,6 +3,7 @@
 
   const ev = window.PokeIdleEvaluator;
   const rtMod = window.PokeIdleRoutines;
+  const hsMod = window.PokeIdleHouseSeller;
   const hub = window.pokeidleHub;
 
   let pokedex = {};
@@ -43,6 +44,8 @@
   let routinesState = { accounts: [], drops: { recent: [], totalsByAccount: {} }, alerts: [], settings: { vipWarnHours: 48, minPotions: 30, minRevives: 15, autoClaimBattlePass: true } };
   let bonusState = { twitch: { accounts: {} }, kick: { allowed: true, liveChannels: [] }, ledger: [] };
   let towerState = { inTower: false, config: { enabled: false, prioritizeDefense: true, minLevel: 0 }, enemyInfo: null, best: null, activeEval: null, topCandidates: [], log: [] };
+  let houseSellerState = null;
+  let houseCalcAutoFilledOnce = false;
   let dropsScope = 'outland';
   let dropsMode = 'grouped';
   let metricsTimer = null;
@@ -1682,6 +1685,232 @@
     }
   }
 
+  function fmtEtaDataHora(ts) {
+    if (!ts || !Number.isFinite(Number(ts))) return '--';
+    const d = new Date(Number(ts));
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${dd}/${mm} às ${hh}:${mi}`;
+  }
+
+  function fmtCountdownMs(ms) {
+    if (ms == null || !Number.isFinite(Number(ms))) return '--';
+    if (ms <= 0) return 'agora';
+    const totalMin = Math.ceil(ms / 60_000);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+  }
+
+  function renderHouseCalculator() {
+    if (!hsMod) return;
+    const lvNow = Math.max(1, Number($('#hc-lv-now')?.value) || 1);
+    const lvTarget = Math.max(2, Number($('#hc-lv-target')?.value) || 1000);
+    const huntXpRaw = $('#hc-hunt-xph')?.value || '';
+    const huntXpPerHour = hsMod.parsearValorGold(huntXpRaw, 0);
+    const houseRarity = $('#hc-house-rar')?.value || 'comum';
+    const startPrice = hsMod.parsearValorGold($('#inp-house-start-price')?.value || '300M', 300_000_000);
+
+    const calc = hsMod.calcularTempoParaNivel({
+      currentLevel: lvNow,
+      targetLevel: lvTarget,
+      huntXpPerHour,
+      houseRarity,
+      startPrice,
+      nowMs: Date.now(),
+    });
+
+    if ($('#house-calc-summary')) {
+      $('#house-calc-summary').textContent = calc.ready
+        ? 'Já atingiu!'
+        : (calc.hoursRemaining != null ? `${calc.hoursRemainingFormatted} (${calc.houseXpSharePct}%)` : 'Informe XP/h');
+    }
+    if ($('#hc-xp-need')) {
+      $('#hc-xp-need').textContent = `Faltam ${hsMod.formatarGoldCurto(calc.xpRemaining)} XP`;
+    }
+    const resEl = $('#house-calc-result');
+    if (!resEl) return;
+    if (!calc.ready && !(calc.houseXpPerHour > 0)) {
+      resEl.innerHTML = '<div class="muted">Informe o XP/h da sua hunt (ex: <code>1.687B</code> da aba Sessão) ou clique em "Puxar da Casa ao vivo".</div>';
+      return;
+    }
+    const prevTxt = calc.ready ? 'Pronto agora' : `${calc.hoursRemainingFormatted} · previsão ${fmtEtaDataHora(calc.etaTimestamp)}`;
+    const goldHEq = calc.goldPerHourEquivalent ? `${hsMod.formatarGoldCurto(calc.goldPerHourEquivalent)} Gold/h` : '--';
+    resEl.innerHTML = `
+      <div class="row between" style="margin-bottom:4px;">
+        <span><b>${calc.ready ? '✅ Nível atingido!' : `⏱️ ${escHtml(calc.hoursRemainingFormatted)}`}</b></span>
+        <span class="badge on">${calc.progressPct.toFixed(1)}%</span>
+      </div>
+      <div class="xp-bar-wrap" style="margin-bottom:5px;"><div class="xp-bar-fill" style="width:${Math.min(100, calc.progressPct).toFixed(1)}%"></div></div>
+      <div class="muted" style="font-size:11px; line-height:1.45;">
+        <div>Previsão Nv ${fmtNum(calc.targetLevel)}: <b style="color:var(--txt);">${escHtml(prevTxt)}</b></div>
+        <div>XP na Casa (${calc.houseRarityLabel} ${calc.houseXpSharePct}%): <b style="color:var(--cyan);">${hsMod.formatarGoldCurto(calc.houseXpPerHour)}/h</b> · Do Nv 1→${fmtNum(calc.targetLevel)}: <b>${escHtml(calc.hoursFromLv1Formatted)}</b></div>
+        <div>Venda ${hsMod.formatarGoldCurto(calc.grossGold)} → <b style="color:var(--green);">${hsMod.formatarGoldCurto(calc.netGold)} líquido</b> (−15% taxa · ~${escHtml(goldHEq)})</div>
+      </div>
+    `;
+  }
+
+  function renderHouseSellerPanel() {
+    if (!hsMod) return;
+    const st = houseSellerState || {};
+    const cfg = st.config || hsMod.DEFAULT_HOUSE_SELLER_CONFIG;
+    const pill = $('#house-status-pill');
+    const toggleBtn = $('#btn-house-toggle');
+
+    if (pill) {
+      if (st.lastError) {
+        pill.className = 'st-pill falha';
+        pill.textContent = 'Atenção';
+      } else if (st.nextAction) {
+        pill.className = 'st-pill atencao';
+        pill.textContent = st.nextAction.kind === 'edit' ? 'Queda pendente' : 'Pronto p/ Vender';
+      } else if (cfg.enabled) {
+        pill.className = 'st-pill concluido';
+        pill.textContent = 'Auto ON';
+      } else {
+        pill.className = 'st-pill pendente';
+        pill.textContent = 'Pausado';
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = cfg.enabled ? 'Auto-Venda Casa ON' : 'Ativar Auto-Venda Casa';
+      toggleBtn.classList.toggle('primary', !cfg.enabled);
+      toggleBtn.classList.toggle('active', !!cfg.enabled);
+    }
+
+    if ($('#sel-house-acc') && document.activeElement !== $('#sel-house-acc')) {
+      $('#sel-house-acc').value = cfg.accountId || 'c1';
+    }
+    const selHouse = $('#sel-house-id');
+    if (selHouse && document.activeElement !== selHouse) {
+      const list = Array.isArray(st.houses) ? st.houses : [];
+      const curId = Number(cfg.houseId) || 1703;
+      const opts = list.map((h) => ({
+        id: Number(h.id),
+        label: `${h.numero} · ${h.rarLabel} (${h.xpSharePct}%) · ${h.occupantText}`,
+      }));
+      if (!opts.some((o) => o.id === curId)) {
+        opts.unshift({ id: curId, label: `${hsMod.numeroDaCasa(curId)} (selecionada)` });
+      }
+      const sig = opts.map((o) => `${o.id}:${o.label}`).join('|');
+      if (selHouse.dataset.sig !== sig) {
+        selHouse.dataset.sig = sig;
+        selHouse.innerHTML = opts.map((o) => `<option value="${o.id}">${escHtml(o.label)}</option>`).join('');
+      }
+      selHouse.value = String(curId);
+    }
+
+    const syncInput = (sel, val) => {
+      const el = $(sel);
+      if (el && document.activeElement !== el) el.value = String(val);
+    };
+    syncInput('#inp-house-target-lv', cfg.targetLevel || 1000);
+    syncInput('#inp-house-start-price', hsMod.formatarGoldCurto(cfg.startPrice || 300_000_000));
+    syncInput('#inp-house-drop-step', hsMod.formatarGoldCurto(cfg.dropStep || 20_000_000));
+    syncInput('#inp-house-floor-price', hsMod.formatarGoldCurto(cfg.floorPrice || 100_000_000));
+    syncInput('#inp-house-drop-hours', cfg.dropIntervalHours || 12);
+    syncInput('#inp-house-days', cfg.listingDays || 10);
+
+    // Preenche calculadora automaticamente 1x quando chegar dado real da Casa + Hunt
+    if (!houseCalcAutoFilledOnce && st.occupants?.length) {
+      const firstOcc = st.occupants[0];
+      if (firstOcc.level > 0) $('#hc-lv-now').value = String(firstOcc.level);
+      $('#hc-lv-target').value = String(cfg.targetLevel || 1000);
+      if (st.selectedHouse?.rar) $('#hc-house-rar').value = st.selectedHouse.rar;
+      if (st.liveHuntXpPerHour > 0) $('#hc-hunt-xph').value = hsMod.formatarGoldCurto(st.liveHuntXpPerHour);
+      houseCalcAutoFilledOnce = true;
+    }
+
+    const liveBox = $('#house-live-box');
+    if (liveBox) {
+      if (!st.connected) {
+        liveBox.innerHTML = `<div class="muted">Conta <b>${escHtml(String(cfg.accountId || 'c1').toUpperCase())}</b> desconectada. Conecte para monitorar a Casa <b>${hsMod.numeroDaCasa(cfg.houseId)}</b>.</div>`;
+      } else if (!st.selectedHouse) {
+        liveBox.innerHTML = `<div class="muted">Casa <b>${hsMod.numeroDaCasa(cfg.houseId)}</b> ainda não sincronizada — clique em <b>Sincronizar</b> ou escolha uma casa acima.</div>`;
+      } else {
+        const h = st.selectedHouse;
+        const occs = Array.isArray(st.occupants) ? st.occupants : [];
+        const occHtml = occs.length
+          ? occs.map((o) => {
+              const e = o.eta || {};
+              const prot = o.protection || { ok: false, label: 'Protegido' };
+              const protBadge = prot.ok
+                ? `<span class="badge on">${o.reachedTarget ? 'Pronto p/ Vender' : 'Liberado p/ Venda'}</span>`
+                : `<span class="badge" style="background:rgba(244,63,94,0.2);color:#fda4af;">🛡️ ${escHtml(prot.label)}</span>`;
+              const rateTxt = e.houseXpPerHour > 0
+                ? `${hsMod.formatarGoldCurto(e.houseXpPerHour)}/h (${e.rateSource === 'direct' ? 'real' : 'hunt'})`
+                : 'calculando XP/h...';
+              const etaTxt = o.reachedTarget
+                ? 'Atingiu o alvo!'
+                : (e.hoursRemaining != null ? `${e.hoursRemainingFormatted} (${fmtEtaDataHora(e.etaTimestamp)})` : 'aguardando ritmo de XP/h');
+              return `
+                <div style="margin-top:5px;">
+                  <div class="row between" style="font-size:11.5px;">
+                    <span>${o.shiny ? '✨ ' : ''}<b>${escHtml(o.nome)}</b> Nv ${fmtNum(o.level)} / ${fmtNum(cfg.targetLevel)}</span>
+                    ${protBadge}
+                  </div>
+                  <div class="xp-bar-wrap" style="margin:4px 0;"><div class="xp-bar-fill" style="width:${Math.min(100, e.progressPct || 0).toFixed(1)}%"></div></div>
+                  <div class="row between muted" style="font-size:10.5px;">
+                    <span>${(e.progressPct || 0).toFixed(1)}% · ${escHtml(rateTxt)}</span>
+                    <span>ETA: <b style="color:var(--txt);">${escHtml(etaTxt)}</b></span>
+                  </div>
+                </div>
+              `;
+            }).join('')
+          : '<div class="muted" style="margin-top:4px;">Casa vazia — coloque um Pokémon não-Shiny (fora da Equipe/PvP) para upar até o Nv ' + fmtNum(cfg.targetLevel) + '.</div>';
+
+        const warnHtml = st.blockedReason
+          ? `<div style="margin-top:5px; color:#fbbf24; font-size:11px;">⚠️ ${escHtml(st.blockedReason)}</div>`
+          : (st.lastError ? `<div style="margin-top:5px; color:#fda4af; font-size:11px;">⚠️ ${escHtml(st.lastError)}</div>` : '');
+
+        liveBox.innerHTML = `
+          <div class="row between">
+            <span>🏠 <b>Casa ${escHtml(h.rarLabel)} ${escHtml(h.numero)}</b> <span class="badge">${h.xpSharePct}% XP</span></span>
+            <span class="muted">Slots mercado: ${st.freeSlots ?? '--'}/${st.maxSlots ?? '--'}</span>
+          </div>
+          ${occHtml}
+          ${warnHtml}
+        `;
+      }
+    }
+
+    const ads = Array.isArray(st.trackedList) ? st.trackedList : [];
+    const queue = Array.isArray(st.readyQueue) ? st.readyQueue : [];
+    if ($('#house-ads-count')) $('#house-ads-count').textContent = String(ads.length + queue.length);
+    const adsHost = $('#house-ads-list');
+    if (adsHost) {
+      if (!ads.length && !queue.length) {
+        adsHost.innerHTML = '<div class="muted">Nenhum Pokémon da Casa anunciado ainda.</div>';
+      } else {
+        const qHtml = queue.map((q) => `
+          <div class="event-row">
+            <span>📦 <b>${escHtml(q.nome)}</b> Nv ${fmtNum(q.level)} · na fila p/ anunciar</span>
+            <span class="badge">${hsMod.formatarGoldCurto(q.nextPrice || cfg.startPrice)}</span>
+          </div>
+        `).join('');
+        const aHtml = ads.map((a) => `
+          <div class="event-row">
+            <span>🪙 <b>${escHtml(a.nome)}</b> Nv ${fmtNum(a.level)} · <b>${hsMod.formatarGoldCurto(a.price)}</b></span>
+            <span class="muted">${a.atFloor ? 'No piso' : `−${hsMod.formatarGoldCurto(cfg.dropStep)} em ${fmtCountdownMs(a.msToNextDrop)}`}</span>
+          </div>
+        `).join('');
+        adsHost.innerHTML = qHtml + aHtml;
+      }
+    }
+
+    const logHost = $('#house-log-list');
+    if (logHost) {
+      const logs = Array.isArray(st.log) ? st.log : [];
+      logHost.innerHTML = logs.length
+        ? logs.slice(0, 8).map((l) => `<div class="event-row"><span>${escHtml(l.text)}</span><span class="muted">${escHtml(l.hora)}</span></div>`).join('')
+        : '<div class="muted">Sem ações registradas ainda.</div>';
+    }
+
+    renderHouseCalculator();
+  }
+
   function statusPillHtml(st) {
     const norm = rtMod?.normalizarStatus ? rtMod.normalizarStatus(st) : (st || 'pendente');
     const lbl = rtMod?.STATUS_LABELS?.[norm] || norm;
@@ -2566,6 +2795,14 @@
       renderTowerPanel();
     });
 
+    houseSellerState = await hub.getHouseSellerState().catch(() => houseSellerState);
+    renderHouseSellerPanel();
+    hub.onHouseSellerState((snap) => {
+      if (!snap) return;
+      houseSellerState = snap;
+      renderHouseSellerPanel();
+    });
+
     localAutoSellState = await hub.autoSellGetState();
     hub.onAutoSellState((snap) => {
       if (snap && snap.accounts) {
@@ -2798,6 +3035,61 @@
     const el = $(sel);
     if (el) el.addEventListener('change', () => saveTowerConfigUi({}));
   });
+
+  // Casa XP → Auto-Venda Lv 1000 (Gold)
+  const saveHouseSellerConfigUi = (patch = {}) => {
+    if (!hsMod) return;
+    const cur = houseSellerState?.config || hsMod.DEFAULT_HOUSE_SELLER_CONFIG;
+    return hub.houseSellerAction({
+      action: 'set-config',
+      config: {
+        enabled: !!cur.enabled,
+        accountId: $('#sel-house-acc')?.value || cur.accountId || 'c1',
+        houseId: Number($('#sel-house-id')?.value) || cur.houseId || 1703,
+        targetLevel: Number($('#inp-house-target-lv')?.value) || 1000,
+        startPrice: hsMod.parsearValorGold($('#inp-house-start-price')?.value || '300M', 300_000_000),
+        dropStep: hsMod.parsearValorGold($('#inp-house-drop-step')?.value || '20M', 20_000_000),
+        floorPrice: hsMod.parsearValorGold($('#inp-house-floor-price')?.value || '100M', 100_000_000),
+        dropIntervalHours: Number($('#inp-house-drop-hours')?.value) || 12,
+        listingDays: Number($('#inp-house-days')?.value) || 10,
+        ...patch,
+      },
+    });
+  };
+  if ($('#btn-house-toggle')) {
+    $('#btn-house-toggle').onclick = () => saveHouseSellerConfigUi({ enabled: !houseSellerState?.config?.enabled });
+  }
+  if ($('#btn-house-sync')) {
+    $('#btn-house-sync').onclick = () => hub.houseSellerAction({ action: 'sync' });
+  }
+  if ($('#btn-house-step')) {
+    $('#btn-house-step').onclick = () => hub.houseSellerAction({ action: 'step-now' });
+  }
+  if ($('#btn-house-clear-log')) {
+    $('#btn-house-clear-log').onclick = () => hub.houseSellerAction({ action: 'clear-log' });
+  }
+  ['#sel-house-acc', '#sel-house-id', '#inp-house-target-lv', '#inp-house-start-price', '#inp-house-drop-step', '#inp-house-floor-price', '#inp-house-drop-hours', '#inp-house-days'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener('change', () => saveHouseSellerConfigUi({}));
+  });
+  ['#hc-lv-now', '#hc-lv-target', '#hc-hunt-xph', '#hc-house-rar', '#inp-house-start-price'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.addEventListener('input', () => renderHouseCalculator());
+    if (el) el.addEventListener('change', () => renderHouseCalculator());
+  });
+  if ($('#btn-hc-use-live')) {
+    $('#btn-hc-use-live').onclick = () => {
+      if (!hsMod || !houseSellerState) return;
+      const occ = houseSellerState.occupants?.[0];
+      if (occ?.level) $('#hc-lv-now').value = String(occ.level);
+      $('#hc-lv-target').value = String(houseSellerState.config?.targetLevel || 1000);
+      if (houseSellerState.selectedHouse?.rar) $('#hc-house-rar').value = houseSellerState.selectedHouse.rar;
+      if (houseSellerState.liveHuntXpPerHour > 0) {
+        $('#hc-hunt-xph').value = hsMod.formatarGoldCurto(houseSellerState.liveHuntXpPerHour);
+      }
+      renderHouseCalculator();
+    };
+  }
   if ($('#chk-auto-redeem-kick')) {
     $('#chk-auto-redeem-kick').onchange = () => hub.runRoutineAction({
       action: 'update-settings',

@@ -7,6 +7,7 @@ const autosell = require('./shared/autosell');
 const routines = require('./shared/routines');
 const twitchKick = require('./shared/twitch-kick-service');
 const towerCounter = require('./shared/tower-counter');
+const houseSeller = require('./shared/house-seller');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -332,6 +333,291 @@ function getPokedexMap() {
     }
   }
   return cachedPokedexMap;
+}
+
+// ── Casa XP → Auto-Venda Lv 1000 (Gold) ──────────────────────────────────────
+let houseSellerConfig = houseSeller.normalizarConfigCasaVenda(houseSeller.DEFAULT_HOUSE_SELLER_CONFIG);
+let houseSellerState = houseSeller.createEmptyHouseSellerState();
+let houseSellerTickTimer = null;
+let lastHouseMarketSyncAt = 0;
+
+function createEmptyHouseRuntime() {
+  return {
+    houses: [],
+    pokemons: [],
+    myListings: [],
+    myListingsSynced: false,
+    mercadoMeta: {},
+    gold: 0,
+    activeId: null,
+    pvpIds: [],
+    postoIds: [],
+    serverOffsetMs: 0,
+    occXpSamples: {}, // pokemonId -> { startXp, startAt, lastXp, lastAt, ratePerHour }
+    lastError: null,
+    updatedAt: 0,
+  };
+}
+
+const houseRuntimeByAccount = {
+  c1: createEmptyHouseRuntime(),
+  c2: createEmptyHouseRuntime(),
+  c3: createEmptyHouseRuntime(),
+  c4: createEmptyHouseRuntime(),
+};
+
+function getHouseRuntime(accId) {
+  const id = String(accId || houseSellerConfig.accountId || 'c1').toLowerCase();
+  if (!houseRuntimeByAccount[id]) houseRuntimeByAccount[id] = createEmptyHouseRuntime();
+  return houseRuntimeByAccount[id];
+}
+
+function appendHouseLog(text) {
+  const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  if (!Array.isArray(houseSellerState.log)) houseSellerState.log = [];
+  houseSellerState.log.unshift({ hora, text: String(text || '') });
+  if (houseSellerState.log.length > 30) houseSellerState.log.pop();
+}
+
+function computeLiveHuntXpPerHour(acc) {
+  const fsess = acc?.telemetry?.farmSession;
+  const pl = acc?.telemetry?.player;
+  if (!fsess?.anchored || !pl) return 0;
+  const elapsedMs = Date.now() - (Number(fsess.startAt) || 0);
+  if (elapsedMs < 20_000) return 0;
+  const deltaXp = (Number(pl.xp) || 0) - (Number(fsess.startXp) || 0);
+  if (deltaXp <= 0) return 0;
+  return Math.round(deltaXp / (elapsedMs / 3_600_000));
+}
+
+function updateHouseOccupantXpSamples(rt, houses, pokemons) {
+  const now = Date.now();
+  const pkMap = new Map((Array.isArray(pokemons) ? pokemons : []).map((p) => [String(p.id), p]));
+  const activeOccIds = new Set();
+  for (const h of Array.isArray(houses) ? houses : []) {
+    for (const rawId of Array.isArray(h?.postos) ? h.postos : []) {
+      if (rawId == null) continue;
+      const pid = String(rawId);
+      activeOccIds.add(pid);
+      const pk = pkMap.get(pid);
+      if (!pk || pk.xp == null || !Number.isFinite(Number(pk.xp))) continue;
+      const xpNow = Number(pk.xp);
+      const prev = rt.occXpSamples[pid];
+      if (!prev || xpNow < prev.startXp) {
+        rt.occXpSamples[pid] = { startXp: xpNow, startAt: now, lastXp: xpNow, lastAt: now, ratePerHour: 0 };
+      } else if (xpNow > prev.lastXp) {
+        const dtMs = now - prev.startAt;
+        prev.lastXp = xpNow;
+        prev.lastAt = now;
+        if (dtMs >= 30_000) {
+          prev.ratePerHour = Math.round((xpNow - prev.startXp) / (dtMs / 3_600_000));
+        }
+      }
+    }
+  }
+  for (const k of Object.keys(rt.occXpSamples)) {
+    if (!activeOccIds.has(k)) delete rt.occXpSamples[k];
+  }
+}
+
+function sendHouseSyncToGame(accId) {
+  const id = String(accId || houseSellerConfig.accountId || 'c1').toLowerCase();
+  const acc = accounts.get(id);
+  if (!acc?.connected || !acc.view || acc.view.webContents.isDestroyed()) return false;
+  acc.view.webContents.send('game:command', 'house-sync', {});
+  lastHouseMarketSyncAt = Date.now();
+  return true;
+}
+
+function buildHouseSellerSnapshot() {
+  const accId = houseSellerConfig.accountId || 'c1';
+  const acc = accounts.get(accId);
+  const rt = getHouseRuntime(accId);
+  const serverNow = Date.now() - (Number(rt.serverOffsetMs) || 0);
+  const plan = houseSeller.planejarCasaAutoVenda({
+    config: houseSellerConfig,
+    state: houseSellerState,
+    houses: rt.houses,
+    pokemons: rt.pokemons,
+    myListings: rt.myListings,
+    myListingsSynced: rt.myListingsSynced,
+    mercadoMeta: rt.mercadoMeta,
+    gold: rt.gold,
+    activeId: rt.activeId,
+    pvpIds: rt.pvpIds,
+    postoIds: rt.postoIds,
+    serverNow,
+    pokedexMap: getPokedexMap(),
+  });
+  const liveHuntXpPerHour = computeLiveHuntXpPerHour(acc);
+  const rarity = plan.selectedHouse?.rar || 'comum';
+  const occupantsWithEta = plan.occupants.map((occ) => {
+    const sample = rt.occXpSamples[String(occ.pokemonId)];
+    const directRate = sample?.ratePerHour > 0 ? sample.ratePerHour : 0;
+    const calc = houseSeller.calcularTempoParaNivel({
+      currentLevel: occ.level,
+      currentXp: occ.xp,
+      targetLevel: houseSellerConfig.targetLevel,
+      huntXpPerHour: liveHuntXpPerHour,
+      houseRarity: rarity,
+      directPokemonXpPerHour: directRate,
+      startPrice: houseSellerConfig.startPrice,
+      nowMs: Date.now(),
+    });
+    return { ...occ, eta: calc };
+  });
+
+  const pkMap = new Map(rt.pokemons.map((p) => [String(p.id), p]));
+  const housesSummary = rt.houses
+    .filter((h) => !h.anunciada)
+    .map((h) => {
+      const occNames = (Array.isArray(h.postos) ? h.postos : [])
+        .filter((id) => id != null)
+        .map((id) => {
+          const pk = pkMap.get(String(id));
+          return pk ? `${houseSeller.resolverNomePokemon(pk, getPokedexMap())} Nv${pk.level}${pk.shiny ? ' ✨' : ''}` : `#${id}`;
+        });
+      return {
+        id: h.id,
+        numero: houseSeller.numeroDaCasa(h.id),
+        rar: h.rar,
+        rarLabel: houseSeller.metaRaridadeCasa(h.rar).rotulo,
+        xpSharePct: Math.round(houseSeller.metaRaridadeCasa(h.rar).xpShare * 100),
+        emUso: h.emUso !== false,
+        occupantText: occNames.join(', ') || 'Vazia',
+      };
+    });
+
+  return {
+    updatedAt: Date.now(),
+    accountId: accId,
+    connected: !!acc?.connected,
+    wsReady: !!acc?.telemetry?.wsReady,
+    myListingsSynced: !!rt.myListingsSynced,
+    gold: Number(rt.gold) || 0,
+    liveHuntXpPerHour,
+    config: { ...houseSellerConfig },
+    houses: housesSummary,
+    selectedHouse: plan.selectedHouse,
+    occupants: occupantsWithEta,
+    readyQueue: Object.values(plan.readyQueue || {}),
+    trackedList: plan.trackedList || [],
+    nextAction: plan.action || null,
+    blockedReason: plan.actionBlockedReason || null,
+    freeSlots: plan.freeSlots,
+    maxSlots: plan.maxSlots,
+    lastError: rt.lastError || null,
+    log: Array.isArray(houseSellerState.log) ? houseSellerState.log.slice(0, 20) : [],
+  };
+}
+
+function broadcastHouseSellerState() {
+  enviarParaUI('hub:house-state', buildHouseSellerSnapshot());
+}
+
+function avaliarEExecutarCasaVenda(accId, forceStep = false) {
+  const targetAccId = houseSellerConfig.accountId || 'c1';
+  if (String(accId || targetAccId).toLowerCase() !== targetAccId) {
+    return { ok: true, skipped: true };
+  }
+  const acc = accounts.get(targetAccId);
+  const rt = getHouseRuntime(targetAccId);
+  const serverNow = Date.now() - (Number(rt.serverOffsetMs) || 0);
+
+  const plan = houseSeller.planejarCasaAutoVenda({
+    config: houseSellerConfig,
+    state: houseSellerState,
+    houses: rt.houses,
+    pokemons: rt.pokemons,
+    myListings: rt.myListings,
+    myListingsSynced: rt.myListingsSynced,
+    mercadoMeta: rt.mercadoMeta,
+    gold: rt.gold,
+    activeId: rt.activeId,
+    pvpIds: rt.pvpIds,
+    postoIds: rt.postoIds,
+    serverNow,
+    pokedexMap: getPokedexMap(),
+  });
+
+  // Persiste reconciliações de fila/anúncios
+  const prevSig = JSON.stringify([houseSellerState.readyQueue, houseSellerState.trackedListings]);
+  houseSellerState.readyQueue = plan.readyQueue;
+  houseSellerState.trackedListings = plan.trackedListings;
+  houseSellerState.pending = plan.pending;
+  const nextSig = JSON.stringify([houseSellerState.readyQueue, houseSellerState.trackedListings]);
+  if (prevSig !== nextSig) persistirEstadoContasConfig();
+
+  const canSend = !!acc?.connected && !!acc?.telemetry?.wsReady && acc.view && !acc.view.webContents.isDestroyed();
+  const shouldExec = canSend && plan.action && (forceStep || houseSellerConfig.enabled);
+  let executed = null;
+
+  if (shouldExec) {
+    const a = plan.action;
+    if (a.kind === 'unassign') {
+      houseSellerState.pending[`unassign:${a.pokemonId}`] = { kind: 'unassign', at: serverNow };
+      houseSellerState.readyQueue[String(a.pokemonId)] = {
+        pokemonId: a.pokemonId,
+        nome: a.nome,
+        speciesId: a.speciesId,
+        level: a.level,
+        houseId: a.casaId,
+        signature: a.signature,
+        queuedAt: serverNow,
+        nextPrice: houseSellerConfig.startPrice,
+        lastDropAt: serverNow,
+        cyclesDone: 0,
+      };
+      acc.view.webContents.send('game:command', 'house-unassign', {
+        casaId: a.casaId,
+        slot: a.slot,
+        pokemonId: a.pokemonId,
+      });
+      appendHouseLog(`Casa ${houseSeller.numeroDaCasa(a.casaId)}: retirou ${a.nome} Nv${a.level} (pronto p/ anunciar por ${houseSeller.formatarGoldCurto(houseSellerConfig.startPrice)})`);
+      executed = a;
+    } else if (a.kind === 'create') {
+      houseSellerState.pending[`create:${a.pokemonId}`] = { kind: 'create', at: serverNow };
+      acc.view.webContents.send('game:command', 'house-create', {
+        pokemonId: a.pokemonId,
+        preco: a.preco,
+        dias: a.dias,
+        minLevel: houseSellerConfig.targetLevel,
+      });
+      appendHouseLog(`Anunciado ${a.nome} Nv${a.level} por ${houseSeller.formatarGoldCurto(a.preco)} Gold (${a.dias}d)`);
+      executed = a;
+      setTimeout(() => sendHouseSyncToGame(targetAccId), 2200);
+    } else if (a.kind === 'edit') {
+      houseSellerState.pending[`edit:${a.adId}`] = { kind: 'edit', at: serverNow };
+      if (houseSellerState.trackedListings[String(a.adId)]) {
+        houseSellerState.trackedListings[String(a.adId)].price = a.preco;
+        houseSellerState.trackedListings[String(a.adId)].lastDropAt = a.newAnchorAt;
+        houseSellerState.trackedListings[String(a.adId)].cyclesDone = (Number(houseSellerState.trackedListings[String(a.adId)].cyclesDone) || 0) + (a.cyclesDue || 1);
+      }
+      acc.view.webContents.send('game:command', 'house-edit', {
+        id: a.adId,
+        preco: a.preco,
+      });
+      appendHouseLog(`Queda 12h: ${a.nome} Nv${a.level} ${houseSeller.formatarGoldCurto(a.oldPrice)} → ${houseSeller.formatarGoldCurto(a.preco)} Gold`);
+      executed = a;
+      setTimeout(() => sendHouseSyncToGame(targetAccId), 2200);
+    }
+    if (executed) persistirEstadoContasConfig();
+  }
+
+  broadcastHouseSellerState();
+  return { ok: true, executed, state: buildHouseSellerSnapshot() };
+}
+
+function tickHouseSellerMain() {
+  if (IS_SMOKE) return;
+  const accId = houseSellerConfig.accountId || 'c1';
+  const acc = accounts.get(accId);
+  if (!acc?.connected || !acc?.telemetry?.wsReady) return;
+  const rt = getHouseRuntime(accId);
+  if (!rt.myListingsSynced || (houseSellerConfig.enabled && Date.now() - lastHouseMarketSyncAt > 5 * 60_000)) {
+    sendHouseSyncToGame(accId);
+  }
+  avaliarEExecutarCasaVenda(accId, false);
 }
 
 function createEmptyAutoSellEntry() {
@@ -1261,6 +1547,12 @@ function persistirEstadoContasConfig() {
     accountVideoModes,
     routineSettings,
     towerConfig,
+    houseSellerConfig,
+    houseSellerState: {
+      readyQueue: houseSellerState.readyQueue || {},
+      trackedListings: houseSellerState.trackedListings || {},
+      log: Array.isArray(houseSellerState.log) ? houseSellerState.log.slice(0, 25) : [],
+    },
     overlayPrefs,
     redeemLedger,
   });
@@ -2723,6 +3015,52 @@ ipcMain.on('game:event', (ev, payload) => {
     rt.updatedAt = Date.now();
     avaliarEExecutarTrocaTorre(acc.id, false);
   }
+
+  // Casa XP → Auto-Venda Lv 1000 (Gold) — acompanha casas, inventário e anúncios da conta configurada
+  {
+    const hrt = getHouseRuntime(acc.id);
+    if (evType === 'ws-status') {
+      if (evData?.readyState === 1) {
+        hrt.myListingsSynced = false;
+        if (acc.id === houseSellerConfig.accountId) {
+          setTimeout(() => sendHouseSyncToGame(acc.id), 1800);
+        }
+      } else {
+        hrt.myListingsSynced = false;
+      }
+      if (acc.id === houseSellerConfig.accountId) broadcastHouseSellerState();
+    } else if (evType === 'inventory-sync' && evData && typeof evData === 'object') {
+      if (Array.isArray(evData.casas)) hrt.houses = evData.casas;
+      if (Array.isArray(evData.pokemons)) hrt.pokemons = evData.pokemons;
+      hrt.gold = Number(evData.gold ?? hrt.gold ?? 0);
+      hrt.activeId = evData.activeId ?? null;
+      hrt.pvpIds = Array.isArray(evData.pvpIds) ? evData.pvpIds : [];
+      hrt.postoIds = Array.isArray(evData.postoIds) ? evData.postoIds : [];
+      if (evData.mercado && typeof evData.mercado === 'object') hrt.mercadoMeta = evData.mercado;
+      if (Number.isFinite(evData.serverOffsetMs)) hrt.serverOffsetMs = evData.serverOffsetMs;
+      hrt.updatedAt = Date.now();
+      updateHouseOccupantXpSamples(hrt, hrt.houses, hrt.pokemons);
+      if (acc.id === houseSellerConfig.accountId) {
+        avaliarEExecutarCasaVenda(acc.id, false);
+      }
+    } else if (evType === 'market-meus' && evData && typeof evData === 'object') {
+      hrt.myListings = Array.isArray(evData.linhas) ? evData.linhas : [];
+      hrt.myListingsSynced = true;
+      if (Number.isFinite(Number(evData.agora)) && Number(evData.agora) > 1e12) {
+        hrt.serverOffsetMs = Date.now() - Number(evData.agora);
+      }
+      hrt.lastError = null;
+      if (acc.id === houseSellerConfig.accountId) {
+        avaliarEExecutarCasaVenda(acc.id, false);
+      }
+    } else if (evType === 'market-created' && acc.id === houseSellerConfig.accountId) {
+      setTimeout(() => sendHouseSyncToGame(acc.id), 1200);
+    } else if (evType === 'house-ws-error' && acc.id === houseSellerConfig.accountId) {
+      hrt.lastError = String(evData?.msg || evData?.chave || 'Erro na Auto-Venda da Casa');
+      appendHouseLog(`Bloqueio/erro: ${hrt.lastError}`);
+      broadcastHouseSellerState();
+    }
+  }
   if (autosell.ehContaPermitidaAutoVenda(acc.id)) {
     const rt = autoSellRuntime[acc.id];
     const cfg = getAutoSellEntry(acc.id);
@@ -3029,6 +3367,35 @@ ipcMain.handle('hub:tower-action', (_ev, body = {}) => {
     return { ok: true, state: buildTowerSnapshot(accId) };
   }
   return { ok: false, error: 'Ação da Torre inválida.' };
+});
+
+ipcMain.handle('hub:house-get-state', () => buildHouseSellerSnapshot());
+
+ipcMain.handle('hub:house-action', (_ev, body = {}) => {
+  const action = String(body?.action || '');
+  if (action === 'set-config') {
+    houseSellerConfig = houseSeller.normalizarConfigCasaVenda({ ...houseSellerConfig, ...(body.config || {}) });
+    persistirEstadoContasConfig();
+    sendHouseSyncToGame(houseSellerConfig.accountId);
+    if (houseSellerConfig.enabled) avaliarEExecutarCasaVenda(houseSellerConfig.accountId, false);
+    else broadcastHouseSellerState();
+    return { ok: true, state: buildHouseSellerSnapshot() };
+  }
+  if (action === 'sync') {
+    sendHouseSyncToGame(houseSellerConfig.accountId);
+    broadcastHouseSellerState();
+    return { ok: true, state: buildHouseSellerSnapshot() };
+  }
+  if (action === 'step-now') {
+    return avaliarEExecutarCasaVenda(houseSellerConfig.accountId, true);
+  }
+  if (action === 'clear-log') {
+    houseSellerState.log = [];
+    persistirEstadoContasConfig();
+    broadcastHouseSellerState();
+    return { ok: true, state: buildHouseSellerSnapshot() };
+  }
+  return { ok: false, error: 'Ação da Casa inválida.' };
 });
 
 ipcMain.handle('hub:overlay-action', (_ev, body = {}) => {
@@ -3593,6 +3960,12 @@ ipcMain.handle('hub:save-config', (_ev, dados) => {
   safeData.autoSellByAccount = buildAutoSellSerializableMap();
   safeData.routineSettings = routineSettings;
   safeData.towerConfig = towerConfig;
+  safeData.houseSellerConfig = houseSellerConfig;
+  safeData.houseSellerState = {
+    readyQueue: houseSellerState.readyQueue || {},
+    trackedListings: houseSellerState.trackedListings || {},
+    log: Array.isArray(houseSellerState.log) ? houseSellerState.log.slice(0, 25) : [],
+  };
   safeData.overlayPrefs = overlayPrefs;
   safeData.redeemLedger = redeemLedger;
   safeData.lowPowerMode = lowPowerMode;
@@ -3669,6 +4042,17 @@ app.whenReady().then(async () => {
   if (cfg?.towerConfig && typeof cfg.towerConfig === 'object') {
     towerConfig = towerCounter.normalizarConfigTorre(cfg.towerConfig);
   }
+  if (cfg?.houseSellerConfig && typeof cfg.houseSellerConfig === 'object') {
+    houseSellerConfig = houseSeller.normalizarConfigCasaVenda(cfg.houseSellerConfig);
+  }
+  if (cfg?.houseSellerState && typeof cfg.houseSellerState === 'object') {
+    houseSellerState = {
+      ...houseSeller.createEmptyHouseSellerState(),
+      readyQueue: cfg.houseSellerState.readyQueue && typeof cfg.houseSellerState.readyQueue === 'object' ? { ...cfg.houseSellerState.readyQueue } : {},
+      trackedListings: cfg.houseSellerState.trackedListings && typeof cfg.houseSellerState.trackedListings === 'object' ? { ...cfg.houseSellerState.trackedListings } : {},
+      log: Array.isArray(cfg.houseSellerState.log) ? cfg.houseSellerState.log.slice(0, 30) : [],
+    };
+  }
   if (cfg?.overlayPrefs && typeof cfg.overlayPrefs === 'object') {
     overlayPrefs = { ...overlayPrefs, ...cfg.overlayPrefs };
   }
@@ -3732,6 +4116,9 @@ app.whenReady().then(async () => {
   else if (lowPowerMode) mainWindow.webContents.setFrameRate(6);
   if (!IS_SMOKE && !autoSellTickTimer) {
     autoSellTickTimer = setInterval(tickAutoSellMain, 5000);
+  }
+  if (!IS_SMOKE && !houseSellerTickTimer) {
+    houseSellerTickTimer = setInterval(tickHouseSellerMain, 12_000);
   }
   if (!IS_SMOKE && !routinesSchedulerTimer) {
     routinesSchedulerTimer = setInterval(() => { executarRotinasAutomaticas().catch(() => {}); }, 15 * 60_000);
@@ -3964,6 +4351,10 @@ app.on('before-quit', (ev) => {
   if (autoSellTickTimer) {
     clearInterval(autoSellTickTimer);
     autoSellTickTimer = null;
+  }
+  if (houseSellerTickTimer) {
+    clearInterval(houseSellerTickTimer);
+    houseSellerTickTimer = null;
   }
   if (routinesSchedulerTimer) {
     clearInterval(routinesSchedulerTimer);

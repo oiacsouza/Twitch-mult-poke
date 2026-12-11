@@ -631,8 +631,125 @@
           </div>
         </div>
 
-        <!-- ABA 6: AUTO-VENDA OUTLAND -->
+        <!-- ABA 6: AUTO-VENDA (CASA XP LV 1000 + OUTLAND) -->
         <div class="tab-pane" id="tab-autosell">
+          <div class="card radar-hero">
+            <div class="card-head">
+              <span class="card-title">Casa XP → Auto-Venda Lv 1000 (Gold)</span>
+              <span class="st-pill pendente" id="house-status-pill">Pausado</span>
+            </div>
+            <div class="muted" style="margin-bottom:6px;">
+              Monitora uma casa exclusiva, calcula o tempo até o Nv 1000, retira o Pokémon ao bater o nível, anuncia em Gold (300M) e reduz o preço a cada 12h.
+              <b style="color:var(--green);">🛡️ Filtro fixo: nunca mexe em Shiny, Equipe, Ativo, PvP, Inicial ou Equipados.</b>
+            </div>
+            <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
+              <button id="btn-house-toggle" class="sm primary" style="flex:1;">Ativar Auto-Venda Casa</button>
+              <button id="btn-house-sync" class="sm">Sincronizar</button>
+              <button id="btn-house-step" class="sm cyan" title="Executa 1 passo agora se elegível">1x Agora</button>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 76px 1fr; margin-bottom:7px;">
+              <label class="field">
+                <span>Conta</span>
+                <select id="sel-house-acc">
+                  <option value="c1" selected>C1</option>
+                  <option value="c2">C2</option>
+                  <option value="c3">C3</option>
+                  <option value="c4">C4</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Casa exclusiva</span>
+                <select id="sel-house-id">
+                  <option value="1703">#001703 (Comum · 25%)</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr; margin-bottom:7px;">
+              <label class="field">
+                <span>Nível alvo</span>
+                <input id="inp-house-target-lv" type="number" min="2" max="99999" value="1000">
+              </label>
+              <label class="field">
+                <span>Preço inicial</span>
+                <input id="inp-house-start-price" type="text" value="300M">
+              </label>
+              <label class="field">
+                <span>Queda / ciclo</span>
+                <input id="inp-house-drop-step" type="text" value="20M">
+              </label>
+              <label class="field">
+                <span>Piso mínimo</span>
+                <input id="inp-house-floor-price" type="text" value="100M">
+              </label>
+              <label class="field">
+                <span>Intervalo (h)</span>
+                <input id="inp-house-drop-hours" type="number" min="1" max="168" value="12">
+              </label>
+              <label class="field">
+                <span>Dias (1–30)</span>
+                <input id="inp-house-days" type="number" min="1" max="30" value="10">
+              </label>
+            </div>
+
+            <div id="house-live-box" class="verdict-box muted" style="margin-bottom:7px;">
+              Conecte a conta C1 e clique em "Sincronizar" para acompanhar a Casa #001703 ao vivo.
+            </div>
+
+            <details class="card-fold" id="fold-house-calc" open style="margin-bottom:7px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Calculadora de Tempo até Nv 1000</span>
+                <span class="muted" id="house-calc-summary">--</span>
+              </summary>
+              <div class="fold-body">
+                <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+                  <label class="field">
+                    <span>Nível atual</span>
+                    <input id="hc-lv-now" type="number" min="1" max="99999" value="339">
+                  </label>
+                  <label class="field">
+                    <span>Nível alvo</span>
+                    <input id="hc-lv-target" type="number" min="2" max="99999" value="1000">
+                  </label>
+                  <label class="field">
+                    <span>XP/h da Hunt (ex: 1.68B)</span>
+                    <input id="hc-hunt-xph" type="text" value="1.687B" placeholder="Ex: 1686689080 ou 1.68B">
+                  </label>
+                  <label class="field">
+                    <span>Casa (XP Share)</span>
+                    <select id="hc-house-rar">
+                      <option value="comum" selected>Comum (25%)</option>
+                      <option value="incomum">Incomum (40%)</option>
+                      <option value="rara">Rara (75%)</option>
+                      <option value="mitica">Mítica (100%)</option>
+                      <option value="lendaria">Lendária (100% · 2 slots)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="row between" style="margin-top:6px;">
+                  <button id="btn-hc-use-live" class="sm ghost" type="button">Puxar da Casa ao vivo</button>
+                  <span class="muted" id="hc-xp-need">--</span>
+                </div>
+                <div id="house-calc-result" class="verdict-box" style="margin-top:6px;"></div>
+              </div>
+            </details>
+
+            <div class="row between" style="margin-bottom:4px;">
+              <span class="muted" style="font-weight:600;">Anúncios da Casa (Queda 12h)</span>
+              <span class="badge" id="house-ads-count">0</span>
+            </div>
+            <div id="house-ads-list" class="feed-list" style="margin-bottom:6px;">
+              <div class="muted">Nenhum Pokémon da Casa anunciado ainda.</div>
+            </div>
+
+            <div class="row between" style="margin-bottom:4px;">
+              <span class="muted" style="font-weight:600;">Histórico da Casa</span>
+              <button id="btn-house-clear-log" class="sm ghost">Limpar</button>
+            </div>
+            <div id="house-log-list" class="feed-list">
+              <div class="muted">Sem ações registradas ainda.</div>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <span class="card-title">Auto-Venda Outland</span>
@@ -741,6 +858,7 @@
   <script src="../shared/evaluator.js"></script>
   <script src="../shared/autosell.js"></script>
   <script src="../shared/routines.js"></script>
+  <script src="../shared/house-seller.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

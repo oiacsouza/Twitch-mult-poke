@@ -64,7 +64,7 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
     return () => ipcRenderer.removeListener('hub:bonus-state', fn);
   },
   runBonusAction: (payload) => ipcRenderer.invoke('hub:bonus-action', payload),
-  // Auto-Counter da Torre (Depot <-> Equipe)
+  // Auto-Counter da Torre (Somente Equipe)
   getTowerState: () => ipcRenderer.invoke('hub:tower-get-state'),
   onTowerState: (cb) => {
     const fn = (_ev, payload) => cb(payload);
@@ -72,6 +72,14 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
     return () => ipcRenderer.removeListener('hub:tower-state', fn);
   },
   towerAction: (payload) => ipcRenderer.invoke('hub:tower-action', payload),
+  // Casa XP → Auto-Venda Lv 1000 (Gold)
+  getHouseSellerState: () => ipcRenderer.invoke('hub:house-get-state'),
+  onHouseSellerState: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:house-state', fn);
+    return () => ipcRenderer.removeListener('hub:house-state', fn);
+  },
+  houseSellerAction: (payload) => ipcRenderer.invoke('hub:house-action', payload),
   // Relatório Flutuante (Overlay HUD)
   overlayAction: (payload) => ipcRenderer.invoke('hub:overlay-action', payload),
   loadPokedex: () => ipcRenderer.invoke('hub:load-pokedex'),
