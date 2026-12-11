@@ -207,6 +207,8 @@ const routineRuntimeByAccount = {
 
 let dropsStore = { recent: [], totalsByAccount: {} };
 let routinesSchedulerTimer = null;
+let kickAutoRedeemTimer = null;
+let kickAutoRedeemBusy = false;
 let routineTickBusy = false;
 
 let cachedPokedexMap = null;
@@ -1913,7 +1915,10 @@ async function iniciarSlotKickEmbutido(slotIndex, slug, nome = '', showInsideDec
     slot.planned = [];
     slot.view.webContents.loadURL(targetUrl).catch(() => {});
     if (cleanSlug && !IS_SMOKE) {
-      setTimeout(() => { consultarPontosKickC1Main().catch(() => {}); }, 6000);
+      setTimeout(() => {
+        if (routineSettings.autoRedeemKickC1) tickAutoResgateKickC1().catch(() => {});
+        else consultarPontosKickC1Main().catch(() => {});
+      }, 7000);
     }
   }
   return { ok: true, index: idx, channelSlug: cleanSlug, url: targetUrl };
@@ -2030,7 +2035,7 @@ function fecharLiveKickC1(slotIndex = null) {
   return pararSlotKickEmbutido(slotIndex);
 }
 
-async function resgatarKickC1Main(accountId = 'c1') {
+async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
   if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId })) {
     const err = IS_MINI
       ? 'Kick bloqueado no Mini-PC (mantenha Kick apenas no PC principal · C1).'
@@ -2039,9 +2044,11 @@ async function resgatarKickC1Main(accountId = 'c1') {
   }
   const activeSlots = kickSlots.filter((s) => s.active && s.view && !s.view.webContents.isDestroyed());
   if (!activeSlots.length) {
-    kickC1State.status = 'pendente';
-    kickC1State.error = 'Nenhuma live Kick (C1) rodando no Deck. Clique em "Iniciar 2 Lives (2º plano)".';
-    broadcastBonusState();
+    if (!opts.silentIfBelowCost) {
+      kickC1State.status = 'pendente';
+      kickC1State.error = 'Nenhuma live Kick (C1) rodando no Deck. Clique em "Iniciar 2 Lives".';
+      broadcastBonusState();
+    }
     return { ok: false, status: 'pendente', error: kickC1State.error, state: buildBonusSnapshot() };
   }
 
@@ -2049,10 +2056,12 @@ async function resgatarKickC1Main(accountId = 'c1') {
   const ses = session.fromPartition('persist:kick-c1');
   const allResults = [];
   let anyOk = false;
+  let anyRedeemed = false;
   let lastStatus = 'pendente';
   let lastErr = null;
 
   for (const slot of activeSlots) {
+    if (!slot.channelSlug) continue;
     const res = await twitchKick.tentarResgateKickC1({
       webContents: slot.view.webContents,
       sessionRef: ses,
@@ -2062,6 +2071,7 @@ async function resgatarKickC1Main(accountId = 'c1') {
       ledger: redeemLedger,
       allowedKickBonuses: bonusPrefs.kickBonuses,
       dryRun: false,
+      silentIfBelowCost: !!opts.silentIfBelowCost,
     });
     if (res.points != null) slot.points = res.points;
     slot.status = res.status || (res.ok ? 'concluido' : 'falha');
@@ -2073,12 +2083,14 @@ async function resgatarKickC1Main(accountId = 'c1') {
     if (Array.isArray(res.results) && res.results.length) {
       for (const r of res.results) {
         allResults.push(r);
+        if (r.status === 'concluido') anyRedeemed = true;
         redeemLedger = routines.registrarResgateLedger(redeemLedger, {
           accountId: 'c1',
           platform: 'kick',
           channel: r.channel || slot.channelSlug || `live-${slot.index + 1}`,
           bonusId: r.bonusId || 'kick_bonus',
           bonusName: r.bonusName || 'Bônus Kick',
+          cost: r.cost || 0,
           status: r.status,
           error: r.error,
         });
@@ -2096,12 +2108,35 @@ async function resgatarKickC1Main(accountId = 'c1') {
     }
   }
 
+  // Se resgatou com sucesso, limpa falhas antigas da Kick no ledger para remover o banner vermelho do topo
+  if (anyRedeemed) {
+    for (const [k, v] of Object.entries(redeemLedger)) {
+      if (v && v.platform === 'kick' && v.status === 'falha') {
+        delete redeemLedger[k];
+      }
+    }
+  }
+
   kickC1State.lastRedeemAt = Date.now();
-  kickC1State.status = anyOk ? 'concluido' : lastStatus;
-  kickC1State.error = anyOk ? null : lastErr;
-  persistirEstadoContasConfig();
+  kickC1State.status = anyRedeemed ? 'concluido' : (lastErr ? lastStatus : 'pendente');
+  kickC1State.error = anyRedeemed ? null : lastErr;
+  if (allResults.length || lastErr) persistirEstadoContasConfig();
   broadcastBonusState();
-  return { ok: anyOk, status: kickC1State.status, error: kickC1State.error, results: allResults, state: buildBonusSnapshot() };
+  broadcastRoutinesState();
+  return { ok: anyOk, redeemed: anyRedeemed, status: kickC1State.status, error: kickC1State.error, results: allResults, state: buildBonusSnapshot() };
+}
+
+async function tickAutoResgateKickC1() {
+  if (IS_MINI || IS_SMOKE || kickAutoRedeemBusy || !routineSettings.autoRedeemKickC1) return;
+  const temKickAtiva = kickSlots.some((s) => s.active && s.channelSlug && s.view && !s.view.webContents.isDestroyed());
+  if (!temKickAtiva) return;
+  kickAutoRedeemBusy = true;
+  try {
+    await resgatarKickC1Main('c1', { silentIfBelowCost: true });
+  } catch {}
+  finally {
+    kickAutoRedeemBusy = false;
+  }
 }
 
 function verificarNotificacaoVip(accId, vipEval) {
@@ -2143,13 +2178,9 @@ async function executarRotinasAutomaticas() {
         await resgatarTwitchMain(null).catch(() => {});
       }
     }
-    // 3. Resgate automático de bônus Kick SOMENTE na C1 no PC principal (se houver live Kick embutida ativa)
-    const temKickAtiva = kickSlots.some((s) => s.active && s.view && !s.view.webContents.isDestroyed());
-    if (!IS_MINI && routineSettings.autoRedeemKickC1 && temKickAtiva) {
-      const now = Date.now();
-      if (now - (kickC1State.lastRedeemAt || 0) >= 20 * 60_000) {
-        await resgatarKickC1Main('c1').catch(() => {});
-      }
+    // 3. Kick C1 é monitorado pelo timer dedicado de 60s (tickAutoResgateKickC1) para resgatar assim que bater 200 pts
+    if (!IS_MINI && routineSettings.autoRedeemKickC1) {
+      await tickAutoResgateKickC1().catch(() => {});
     }
   } finally {
     routineTickBusy = false;
@@ -2730,7 +2761,12 @@ ipcMain.handle('hub:routines-action', async (_ev, body = {}) => {
     if (s.minRevives != null) routineSettings.minRevives = Math.max(0, Math.min(99999, Number(s.minRevives) || 15));
     if (typeof s.autoClaimBattlePass === 'boolean') routineSettings.autoClaimBattlePass = s.autoClaimBattlePass;
     if (typeof s.autoRedeemTwitch === 'boolean') routineSettings.autoRedeemTwitch = !IS_MINI && s.autoRedeemTwitch;
-    if (typeof s.autoRedeemKickC1 === 'boolean') routineSettings.autoRedeemKickC1 = !IS_MINI && s.autoRedeemKickC1;
+    if (typeof s.autoRedeemKickC1 === 'boolean') {
+      routineSettings.autoRedeemKickC1 = !IS_MINI && s.autoRedeemKickC1;
+      if (routineSettings.autoRedeemKickC1 && !IS_SMOKE) {
+        setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 1000);
+      }
+    }
     persistirEstadoContasConfig();
     broadcastRoutinesState();
     broadcastBonusState();
@@ -3545,6 +3581,10 @@ app.whenReady().then(async () => {
       setTimeout(() => { criarOuMostrarOverlay(); }, 1800);
     }
   }
+  if (!IS_SMOKE && !IS_MINI && !kickAutoRedeemTimer) {
+    // Verifica pontos das lives Kick (C1) a cada 60s e resgata automaticamente assim que bater o mínimo (ex: 200 pts)
+    kickAutoRedeemTimer = setInterval(() => { tickAutoResgateKickC1().catch(() => {}); }, 60_000);
+  }
   if (!IS_SMOKE && !IS_MINI && !pvpMonitorTimer) {
     if (typeof cfg?.trackerNick === 'string' && cfg.trackerNick.trim()) {
       pvpMonitorState.nick = cfg.trackerNick.trim();
@@ -3770,6 +3810,10 @@ app.on('before-quit', (ev) => {
   if (overlayBroadcastTimer) {
     clearInterval(overlayBroadcastTimer);
     overlayBroadcastTimer = null;
+  }
+  if (kickAutoRedeemTimer) {
+    clearInterval(kickAutoRedeemTimer);
+    kickAutoRedeemTimer = null;
   }
   if (pvpMonitorTimer) {
     clearInterval(pvpMonitorTimer);

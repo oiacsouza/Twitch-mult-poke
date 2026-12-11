@@ -2,8 +2,27 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { BrowserWindow, session } = require('electron');
 const routines = require('./routines');
+
+const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const KICK_DEDUP_COOLDOWN_MS = 90_000; // 90s contra clique duplo; permite resgatar novamente assim que juntar 200 pts
+
+function gerarUlid(nowMs = Date.now()) {
+  let time = Math.max(0, Math.floor(Number(nowMs) || Date.now()));
+  let timePart = '';
+  for (let i = 0; i < 10; i++) {
+    timePart = ULID_ALPHABET.charAt(time % 32) + timePart;
+    time = Math.floor(time / 32);
+  }
+  const randBytes = crypto.randomBytes(16);
+  let randPart = '';
+  for (let i = 0; i < 16; i++) {
+    randPart += ULID_ALPHABET.charAt(randBytes[i] & 31);
+  }
+  return timePart + randPart;
+}
 
 const TWITCH_GQL_URL = 'https://gql.twitch.tv/gql';
 const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
@@ -124,7 +143,7 @@ function selecionarAlvosKick({
       .filter((c) => c.matchedBonus.id === bonusId && c.cost <= saldoRest)
       .sort((a, b) => b.cost - a.cost);
     for (const c of doTipo) {
-      if (routines.jaResgatadoRecentemente(ledger, { platform: 'kick', accountId: 'c1', channel: canal, bonusId: `${bonusId}:${c.id}` }, 45 * 60_000, nowMs)) {
+      if (routines.jaResgatadoRecentemente(ledger, { platform: 'kick', accountId: 'c1', channel: canal, bonusId: `${bonusId}:${c.id}` }, KICK_DEDUP_COOLDOWN_MS, nowMs)) {
         continue;
       }
       chosen.push(c);
@@ -470,6 +489,7 @@ async function tentarResgateKickC1({
   ledger,
   allowedKickBonuses = DEFAULT_BONUS_PREFS.kickBonuses,
   dryRun = false,
+  silentIfBelowCost = false,
   nowMs = Date.now(),
 }) {
   if (!routines.podeUsarKickNaConta({ isMini, accountId })) {
@@ -635,14 +655,14 @@ async function tentarResgateKickC1({
         .filter((r) => r.is_enabled && !r.is_paused && textoBateBonusKick(r.title, allowedList))
         .reduce((m, r) => Math.min(m, Number(r.cost) || Infinity), Infinity);
       const msg = Number.isFinite(minMatchingCost)
-        ? `Saldo atual em #${canal}: ${balance} pts (mínimo selecionado: ${minMatchingCost} pts).`
+        ? `Saldo atual em #${canal}: ${balance} pts (aguardando ${minMatchingCost} pts).`
         : `Nenhuma recompensa de PokeIdle compatível com os bônus marcados em #${canal} (saldo: ${balance} pts).`;
       return {
         ok: true,
         status: 'pendente',
         points: balance,
         error: null,
-        results: [{
+        results: silentIfBelowCost ? [] : [{
           accountId: 'c1',
           platform: 'kick',
           channel: canal,
@@ -655,10 +675,12 @@ async function tentarResgateKickC1({
       };
     }
 
-    // 2. Resgata cada alvo selecionado via POST /api/v2/channels/:slug/rewards/:id/redeem na origem kick.com
+    // 2. Resgata cada alvo selecionado via POST /api/v2/channels/:slug/rewards/:id/redeem
+    // Payload oficial exigido pela Kick SPA: { transaction_id: <ULID 26 chars>, message: "" }
     const results = [];
     let currentBalance = balance;
     for (const alvo of alvos) {
+      const txId = gerarUlid();
       const redeemRes = await wc.executeJavaScript(`(async () => {
         const readCookie = (name) => {
           const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
@@ -675,12 +697,17 @@ async function tentarResgateKickC1({
           method: 'POST',
           credentials: 'include',
           headers,
-          body: JSON.stringify({}),
+          body: JSON.stringify({ transaction_id: ${JSON.stringify(txId)}, message: '' }),
         });
         const txt = await r.text().catch(() => '');
         let json = null;
         try { json = JSON.parse(txt); } catch {}
-        return { ok: r.ok, status: r.status, message: json?.message || json?.error || txt.slice(0, 140) };
+        let detail = json?.message || json?.error || txt.slice(0, 140);
+        if (json?.errors && typeof json.errors === 'object') {
+          const flat = Object.entries(json.errors).map(([k, v]) => k + ': ' + (Array.isArray(v) ? v.join(', ') : String(v))).join(' | ');
+          if (flat) detail = flat;
+        }
+        return { ok: r.ok, status: r.status, message: detail };
       })()`, true);
 
       if (redeemRes?.ok) {
@@ -734,6 +761,8 @@ module.exports = {
   ACC_TO_SLOT,
   SALDO_MINIMO_RESGATE,
   KICK_MAX_LIVES,
+  KICK_DEDUP_COOLDOWN_MS,
+  gerarUlid,
   CANAIS_PARCEIROS_PADRAO,
   RECOMPENSA_SECRET_LURE_1H,
   RECOMPENSAS_TWITCH_CATALOGO,

@@ -278,4 +278,20 @@ test('XP por Pokémon calcula barra exata, XP/h e ETA para o próximo nível', (
   assert.strictEqual(Math.round(prog.etaMs), 3600_000);
 });
 
+test('Kick gera ULID válido (26 chars Crockford Base32) para transaction_id e respeita cooldown de 90s', () => {
+  const u1 = twitchKick.gerarUlid(1700000000000);
+  const u2 = twitchKick.gerarUlid(1700000000000);
+  assert.strictEqual(u1.length, 26);
+  assert.ok(/^[0-9A-HJKMNP-TV-Z]{26}$/.test(u1), 'ULID deve ser Crockford Base32 válido');
+  assert.notStrictEqual(u1, u2, 'Dois ULIDs devem ser únicos');
+
+  const rewards = [{ id: 'r1', title: 'Bônus +15% XP PokeIdle', cost: 200, is_enabled: true, is_paused: false }];
+  const now = 1700000000000;
+  const ledger = routines.registrarResgateLedger({}, { accountId: 'c1', platform: 'kick', channel: 'cogu', bonusId: 'xp:r1', status: 'concluido' }, now);
+  // Bloqueado 30s depois (anti-duplicação)
+  assert.strictEqual(twitchKick.selecionarAlvosKick({ rewards, balance: 200, canal: 'cogu', ledger, allowedKickBonuses: ['xp'], nowMs: now + 30_000 }).length, 0);
+  // Liberado 2 min depois quando juntar 200 pts novamente
+  assert.strictEqual(twitchKick.selecionarAlvosKick({ rewards, balance: 200, canal: 'cogu', ledger, allowedKickBonuses: ['xp'], nowMs: now + 120_000 }).length, 1);
+});
+
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);
