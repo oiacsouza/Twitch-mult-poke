@@ -75,6 +75,22 @@
       twrSec.style.display = 'none';
     }
 
+    const aoe = snap.aoeGoal || null;
+    const aoeSec = $('#hud-aoe-sec');
+    if (aoeSec && aoe && aoe.targetPieces) {
+      aoeSec.style.display = 'flex';
+      $('#hud-aoe-pill').textContent = `${aoe.ownedPieces}/${aoe.targetPieces} (${aoe.totalAoeEquiv.toFixed(1)} eq.)`;
+      const etaTxt = aoe.etaDays === 0 ? 'Pronto!' : (aoe.etaDays != null ? `~${aoe.etaDays}d` : '--');
+      $('#hud-aoe-body').innerHTML = `
+        <div class="hud-row">
+          <span>🪙 ${fmtCompact(aoe.totalGold)} · 💎 ${aoe.totalOrbs} · 📦 +${aoe.dropsAoeEquiv.toFixed(2)}</span>
+          <span class="st-pill ${aoe.missingAfterAll <= 0 ? 'st-concluido' : 'st-pendente'}">ETA ${esc(etaTxt)}</span>
+        </div>
+      `;
+    } else if (aoeSec) {
+      aoeSec.style.display = 'none';
+    }
+
     const pvp = snap.pvpMonitor || null;
     const pvpBody = $('#hud-pvp-body');
     const pvpBadge = $('#hud-pvp-badge');

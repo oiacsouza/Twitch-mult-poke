@@ -236,6 +236,48 @@
         <div class="tab-pane" id="tab-farm">
           <div class="card radar-hero">
             <div class="card-head">
+              <span class="card-title" id="aoe-goal-title">Meta AoE · Tyranitar</span>
+              <span class="st-pill pendente" id="aoe-goal-pill">0/10 peças</span>
+            </div>
+            <div id="aoe-goal-summary" class="verdict-box muted" style="margin-bottom:6px;">
+              Conecte as contas (PC + Mini-PC) para somar Peças AoE, Gold, Gemas e Drops Outland automaticamente.
+            </div>
+            <div id="aoe-goal-accounts" class="feed-list" style="margin-bottom:6px;"></div>
+            <details class="card-fold" id="fold-aoe-goal-details">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Guia de Venda (💎 vs 🪙) &amp; Config Meta</span>
+                <span class="muted" id="aoe-goal-stock-tag">0 drops</span>
+              </summary>
+              <div class="fold-body">
+                <div id="aoe-goal-stock-list" class="feed-list" style="margin-bottom:7px;"></div>
+                <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+                  <label class="field">
+                    <span>Meta (peças AoE)</span>
+                    <input id="inp-aoe-target" type="number" min="1" max="100" value="10">
+                  </label>
+                  <label class="field">
+                    <span>Peças extras manuais</span>
+                    <input id="inp-aoe-manual" type="number" min="0" max="100" value="0" title="Se tiver peças listadas ou fora das contas conectadas">
+                  </label>
+                  <label class="field">
+                    <span>Preço AoE (Gold)</span>
+                    <input id="inp-aoe-gold" type="text" value="3.60B">
+                  </label>
+                  <label class="field">
+                    <span>Preço AoE (Gemas)</span>
+                    <input id="inp-aoe-orbs" type="number" min="1" max="99999" value="484">
+                  </label>
+                  <label class="field full">
+                    <span>Extra/dia (Casa Lv1000 + vendas Outland)</span>
+                    <input id="inp-aoe-extra-day" type="text" value="155M" placeholder="Ex: 155M ou 250M">
+                  </label>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="card radar-hero">
+            <div class="card-head">
               <span class="card-title">Torre · Auto-Counter (Equipe)</span>
               <span class="st-pill pendente" id="tower-status-pill">Fora da Torre</span>
             </div>
@@ -859,6 +901,7 @@
   <script src="../shared/autosell.js"></script>
   <script src="../shared/routines.js"></script>
   <script src="../shared/house-seller.js"></script>
+  <script src="../shared/aoe-goal.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

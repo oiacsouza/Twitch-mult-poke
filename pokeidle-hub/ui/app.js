@@ -4,6 +4,7 @@
   const ev = window.PokeIdleEvaluator;
   const rtMod = window.PokeIdleRoutines;
   const hsMod = window.PokeIdleHouseSeller;
+  const aoeMod = window.PokeIdleAoeGoal;
   const hub = window.pokeidleHub;
 
   let pokedex = {};
@@ -1911,6 +1912,107 @@
     renderHouseCalculator();
   }
 
+  function renderAoeGoalPanel() {
+    if (!aoeMod) return;
+    const g = routinesState?.aoeGoal || aoeMod.avaliarMetaAoe({ accounts: routinesState?.accounts || [] });
+    const cfg = g.config || aoeMod.DEFAULT_AOE_GOAL_CONFIG;
+
+    if ($('#aoe-goal-title')) $('#aoe-goal-title').textContent = `🎯 ${cfg.label || 'Meta AoE · Tyranitar'}`;
+    const pill = $('#aoe-goal-pill');
+    if (pill) {
+      pill.className = 'st-pill ' + (g.missingAfterAll <= 0 ? 'concluido' : (g.buyNowAlerts?.length ? 'atencao' : 'pendente'));
+      pill.textContent = `${g.ownedPieces}/${g.targetPieces} peças · ${g.totalAoeEquiv.toFixed(2)} eq.`;
+    }
+
+    const syncVal = (sel, val) => {
+      const el = $(sel);
+      if (el && document.activeElement !== el) el.value = String(val);
+    };
+    syncVal('#inp-aoe-target', cfg.targetPieces);
+    syncVal('#inp-aoe-manual', cfg.extraManualPieces || 0);
+    syncVal('#inp-aoe-gold', aoeMod.formatGoldShort(cfg.aoePieceGold));
+    syncVal('#inp-aoe-orbs', cfg.aoePieceOrbs);
+    syncVal('#inp-aoe-extra-day', aoeMod.formatGoldShort(cfg.extraGoldPerDay));
+
+    const sumEl = $('#aoe-goal-summary');
+    if (sumEl) {
+      const wOwned = Math.min(100, g.pctOwned);
+      const wGold = Math.min(100 - wOwned, g.pctGold);
+      const wOrbs = Math.min(100 - wOwned - wGold, g.pctOrbs);
+      const wDrops = Math.min(100 - wOwned - wGold - wOrbs, g.pctDrops);
+      const etaTxt = g.missingAfterAll <= 0
+        ? '✅ Meta batida!'
+        : (g.etaDays != null ? `~${g.etaDays} dias (${aoeMod.formatGoldShort(g.totalDailyGold)}/dia)` : 'calculando ritmo...');
+      const alertsHtml = (g.buyNowAlerts || []).map((msg) => `<div style="margin-top:4px; color:#4ade80; font-weight:600;">⚡ ${escHtml(msg)}</div>`).join('');
+
+      sumEl.innerHTML = `
+        <div class="row between" style="margin-bottom:4px;">
+          <span><b>${g.totalAoeEquiv.toFixed(2)} / ${g.targetPieces}</b> peças equivalentes</span>
+          <span class="badge on">${g.pctTotal.toFixed(1)}%</span>
+        </div>
+        <div style="display:flex; height:8px; width:100%; border-radius:99px; overflow:hidden; background:rgba(255,255,255,0.08); margin-bottom:6px;" title="Verde: Peças · Ouro: Gold · Rosa: Gemas · Âmbar: Drops">
+          <div style="width:${wOwned}%; background:#22c55e;"></div>
+          <div style="width:${wGold}%; background:#facc15;"></div>
+          <div style="width:${wOrbs}%; background:#ec4899;"></div>
+          <div style="width:${wDrops}%; background:#38bdf8;"></div>
+        </div>
+        <div class="muted" style="font-size:11px; line-height:1.45;">
+          <div>🧩 No bolso: <b style="color:#4ade80;">${g.ownedPieces}</b> · 🪙 Gold: <b style="color:#facc15;">${aoeMod.formatGoldShort(g.totalGold)}</b> (+${g.goldAoeEquiv.toFixed(2)}) · 💎 Gemas: <b style="color:#f472b6;">${fmtNum(g.totalOrbs)}</b> (+${g.orbsAoeEquiv.toFixed(2)})</div>
+          <div>📦 Drops em estoque (−15%): <b style="color:#38bdf8;">+${g.dropsAoeEquiv.toFixed(2)} peças</b> (${fmtNum(g.dropsOrbsNet)} 💎${g.dropsGoldNet > 0 ? ` + ${aoeMod.formatGoldShort(g.dropsGoldNet)}` : ''})</div>
+          <div>⏱️ Faltam <b style="color:var(--txt);">${g.missingAfterAll.toFixed(2)} peças</b> (${aoeMod.formatGoldShort(g.goldNeededAfterAll)} ou ${fmtNum(g.orbsNeededAfterAll)} 💎) · <b>${escHtml(etaTxt)}</b></div>
+        </div>
+        ${alertsHtml}
+      `;
+    }
+
+    const accHost = $('#aoe-goal-accounts');
+    if (accHost) {
+      const rows = (g.perAccount || []).map((a) => {
+        const tag = String(a.id || '').toUpperCase();
+        const host = a.source === 'mini-pc' ? 'Mini' : (a.connected ? 'PC' : 'Off');
+        const buyBadge = a.canBuyByOrbs > 0
+          ? `<span class="badge on">Comprar ${a.canBuyByOrbs}× c/ 💎</span>`
+          : (a.canBuyByGold > 0 ? `<span class="badge on">Comprar ${a.canBuyByGold}× c/ 🪙</span>` : '');
+        return `
+          <div class="event-row" style="font-size:11px;">
+            <span><b>${escHtml(tag)}</b> <span class="muted">(${host})</span> · 🧩 ${a.pieces} · 🪙 ${aoeMod.formatGoldShort(a.gold)} · 💎 ${fmtNum(a.orbs)}${a.dropsCount ? ` · 📦 ${a.dropsCount} (+${a.dropsAoeEquiv.toFixed(2)})` : ''}</span>
+            <span>${buyBadge}</span>
+          </div>
+        `;
+      }).join('');
+      accHost.innerHTML = rows || '<div class="muted">Nenhuma conta conectada.</div>';
+    }
+
+    const stock = g.stockSummary || [];
+    const totalDropsQty = stock.reduce((s, x) => s + x.qty, 0);
+    if ($('#aoe-goal-stock-tag')) {
+      $('#aoe-goal-stock-tag').textContent = totalDropsQty > 0 ? `${totalDropsQty} em estoque (+${g.dropsAoeEquiv.toFixed(2)} AoE)` : 'Guia de venda';
+    }
+    const stockHost = $('#aoe-goal-stock-list');
+    if (stockHost) {
+      const stockHtml = stock.length
+        ? stock.map((s) => {
+            const moedaBadge = s.bestCurrency === 'orbs'
+              ? `<span class="badge on">Vender em 💎 (+${s.advantagePct}%)</span>`
+              : `<span class="badge">Vender em 🪙 (+${s.advantagePct}%)</span>`;
+            const valTxt = s.bestCurrency === 'orbs' ? `${fmtNum(s.netOrbsTotal)} 💎 líq` : `${aoeMod.formatGoldShort(s.netGoldTotal)} líq`;
+            return `
+              <div class="event-row" style="font-size:11px;">
+                <span><b>${s.qty}× ${escHtml(s.nome)}</b> · ${valTxt} (+${s.aoeEquiv.toFixed(2)} AoE)</span>
+                ${moedaBadge}
+              </div>
+            `;
+          }).join('')
+        : (g.dropRules || []).slice(0, 6).map((r) => `
+            <div class="event-row" style="font-size:11px;">
+              <span>${escHtml(r.nome)} (${aoeMod.formatGoldShort(r.goldPrice)} / ${r.orbPrice} 💎)</span>
+              <span class="badge ${r.bestCurrency === 'orbs' ? 'on' : ''}">${r.bestCurrency === 'orbs' ? `Vender em 💎 +${r.advantagePct}%` : `Vender em 🪙 +${r.advantagePct}%`}</span>
+            </div>
+          `).join('');
+      stockHost.innerHTML = stockHtml;
+    }
+  }
+
   function statusPillHtml(st) {
     const norm = rtMod?.normalizarStatus ? rtMod.normalizarStatus(st) : (st || 'pendente');
     const lbl = rtMod?.STATUS_LABELS?.[norm] || norm;
@@ -2766,6 +2868,7 @@
 
     routinesState = await hub.getRoutinesState().catch(() => routinesState);
     renderPriorityAlertsBar();
+    renderAoeGoalPanel();
     renderOutlandDropsPanel();
     renderHeadlessPartyXpAndPvp();
     renderRoutinesPanel();
@@ -2774,6 +2877,7 @@
       routinesState = snap;
       if (typeof snap.lowPowerMode === 'boolean') applyLowPowerUi(snap.lowPowerMode);
       renderPriorityAlertsBar();
+      renderAoeGoalPanel();
       renderOutlandDropsPanel();
       renderHeadlessPartyXpAndPvp();
       if ($('#tab-rotina')?.classList.contains('active')) renderRoutinesPanel();
@@ -3034,6 +3138,25 @@
   ['#chk-tower-def', '#inp-tower-minlv'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('change', () => saveTowerConfigUi({}));
+  });
+
+  // Meta AoE · Tyranitar (config editável)
+  ['#inp-aoe-target', '#inp-aoe-manual', '#inp-aoe-gold', '#inp-aoe-orbs', '#inp-aoe-extra-day'].forEach((sel) => {
+    const el = $(sel);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      if (!aoeMod) return;
+      hub.runRoutineAction({
+        action: 'update-aoe-goal',
+        config: {
+          targetPieces: Number($('#inp-aoe-target')?.value) || 10,
+          extraManualPieces: Number($('#inp-aoe-manual')?.value) || 0,
+          aoePieceGold: aoeMod.parseGoldShort($('#inp-aoe-gold')?.value || '3.60B', 3_600_000_000),
+          aoePieceOrbs: Number($('#inp-aoe-orbs')?.value) || 484,
+          extraGoldPerDay: aoeMod.parseGoldShort($('#inp-aoe-extra-day')?.value || '155M', 155_000_000),
+        },
+      });
+    });
   });
 
   // Casa XP → Auto-Venda Lv 1000 (Gold)

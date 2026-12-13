@@ -8,6 +8,7 @@ const routines = require('./shared/routines');
 const twitchKick = require('./shared/twitch-kick-service');
 const towerCounter = require('./shared/tower-counter');
 const houseSeller = require('./shared/house-seller');
+const aoeGoal = require('./shared/aoe-goal');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -223,6 +224,7 @@ let routineTickBusy = false;
 
 // ── Auto-Counter da Torre (Somente Equipe · team.active) ─────────────────────
 let towerConfig = towerCounter.normalizarConfigTorre(towerCounter.DEFAULT_TOWER_CONFIG);
+let aoeGoalConfig = aoeGoal.normalizarConfigMetaAoe(aoeGoal.DEFAULT_AOE_GOAL_CONFIG);
 const towerRuntimeByAccount = {
   c1: createEmptyTowerRuntime(),
   c2: createEmptyTowerRuntime(),
@@ -1555,6 +1557,7 @@ function persistirEstadoContasConfig() {
     accountVideoModes,
     routineSettings,
     towerConfig,
+    aoeGoalConfig,
     houseSellerConfig,
     houseSellerState: {
       readyQueue: houseSellerState.readyQueue || {},
@@ -1637,6 +1640,9 @@ function buildLocalAccountRoutineView(accId) {
     level,
     zone: rt.zone || '',
     isOutland: routines.ehContaOuZonaOutland(accId, rt.zone),
+    gold: Number(acc?.telemetry?.player?.gold || 0),
+    orbs: Number(acc?.telemetry?.player?.orbs || 0),
+    aoeItems: aoeGoal.extrairItensMetaAoe(rt.items),
     goldH: acc ? calcularTaxasConta(acc).farmSession.goldH : null,
     xpH: acc ? calcularTaxasConta(acc).farmSession.xpH : null,
     partyProgress,
@@ -1794,6 +1800,7 @@ function buildCombinedRoutinesSnapshot() {
       recent: recentCombined,
       totalsByAccount: mergedTotals,
     },
+    aoeGoal: aoeGoal.avaliarMetaAoe({ accounts: mergedAccounts, config: aoeGoalConfig }),
     pvpMonitor: buildPvpMonitorSnapshot(),
     alerts,
   };
@@ -1903,6 +1910,7 @@ function buildOverlaySnapshot() {
     })),
     recentDrops: (rout.drops?.recent || []).filter((d) => d.isRareOutlandLoot || d.itemId === 70000).slice(0, 6),
     pendingItems: pendingItems.slice(0, 6),
+    aoeGoal: rout.aoeGoal || null,
     pvpMonitor: rout.pvpMonitor || null,
     tower: buildTowerSnapshot(activeAccountId),
     alerts: rout.alerts || [],
@@ -3365,6 +3373,12 @@ ipcMain.handle('hub:routines-action', async (_ev, body = {}) => {
     }
     return { ok: false, error: 'Conta desconectada.' };
   }
+  if (action === 'update-aoe-goal') {
+    aoeGoalConfig = aoeGoal.normalizarConfigMetaAoe({ ...aoeGoalConfig, ...(body.config || {}) });
+    persistirEstadoContasConfig();
+    broadcastRoutinesState();
+    return { ok: true, state: buildCombinedRoutinesSnapshot() };
+  }
   if (action === 'update-settings') {
     const s = body.settings && typeof body.settings === 'object' ? body.settings : {};
     if (s.vipWarnHours != null) routineSettings.vipWarnHours = Math.max(1, Math.min(720, Number(s.vipWarnHours) || 48));
@@ -4103,6 +4117,7 @@ ipcMain.handle('hub:save-config', (_ev, dados) => {
   safeData.autoSellByAccount = buildAutoSellSerializableMap();
   safeData.routineSettings = routineSettings;
   safeData.towerConfig = towerConfig;
+  safeData.aoeGoalConfig = aoeGoalConfig;
   safeData.houseSellerConfig = houseSellerConfig;
   safeData.houseSellerState = {
     readyQueue: houseSellerState.readyQueue || {},
@@ -4184,6 +4199,9 @@ app.whenReady().then(async () => {
   }
   if (cfg?.towerConfig && typeof cfg.towerConfig === 'object') {
     towerConfig = towerCounter.normalizarConfigTorre(cfg.towerConfig);
+  }
+  if (cfg?.aoeGoalConfig && typeof cfg.aoeGoalConfig === 'object') {
+    aoeGoalConfig = aoeGoal.normalizarConfigMetaAoe(cfg.aoeGoalConfig);
   }
   if (cfg?.houseSellerConfig && typeof cfg.houseSellerConfig === 'object') {
     houseSellerConfig = houseSeller.normalizarConfigCasaVenda(cfg.houseSellerConfig);
