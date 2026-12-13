@@ -17,9 +17,15 @@ if (process.env.POKEIDLE_HUB_USER_DATA) {
   app.setPath('userData', process.env.POKEIDLE_HUB_USER_DATA);
 } else if (IS_SMOKE) {
   app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'pokeidle-hub-smoke-')));
+} else if (IS_MINI && process.platform === 'linux') {
+  // Isola o userData do PokeIdle Mini no Linux para nunca colidir com o SingletonLock do app da Twitch (~/.config/Electron)
+  const miniDir = path.join(app.getPath('appData'), 'pokeidle-hub-mini');
+  try { fs.mkdirSync(miniDir, { recursive: true }); } catch {}
+  app.setPath('userData', miniDir);
 }
 
 if (!IS_SMOKE && !app.requestSingleInstanceLock()) {
+  console.error(`[PokeIdle Hub] Outra instancia ja esta rodando no perfil: ${app.getPath('userData')}`);
   app.exit(0);
   process.exit(0);
 }
