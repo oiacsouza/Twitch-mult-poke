@@ -159,7 +159,9 @@
    * Calcula poder real PvE/Torre do Pokémon no seu nível atual × multiplicadores de tipo ofensivo/defensivo.
    */
   function pontuarPokemonNaTorre(pk, enemyEsp, pokedexMap, opts = {}) {
-    const pkEsp = pokedexMap?.[pk.speciesId] || pokedexMap?.[String(pk.speciesId)] || null;
+    const pkEsp = (pk.speciesId ? (pokedexMap?.[pk.speciesId] || pokedexMap?.[String(pk.speciesId)]) : null)
+      || resolverEspeciePorNome(pk.nome || pk.name, pokedexMap)
+      || null;
     if (!pkEsp) return null;
 
     const st = evaluator.calcularStatsNoNivel(pk, pkEsp, pk.level || 1);
@@ -182,8 +184,8 @@
     return {
       id: String(pk.id),
       rawId: pk.id,
-      speciesId: Number(pk.speciesId),
-      nome: String(pk.nome || pk.name || pkEsp.name || `#${pk.speciesId}`),
+      speciesId: Number(pk.speciesId) || Number(pkEsp.id) || 0,
+      nome: String(pk.nome || pk.name || pkEsp.name || `#${pk.speciesId || pkEsp.id || '?'}`),
       level: Number(pk.level) || 1,
       shiny: !!pk.shiny,
       slot: pk.slot ?? null,

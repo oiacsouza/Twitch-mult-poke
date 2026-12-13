@@ -431,8 +431,53 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     }
   }
 
+  function lerEquipeDoDom() {
+    const out = [];
+    try {
+      const rows = document.querySelectorAll('#time .poke-linha[data-id]');
+      for (let i = 0; i < rows.length; i++) {
+        const el = rows[i];
+        const rawId = el.dataset.id;
+        if (rawId == null || rawId === '') continue;
+        const posNum = Number(el.dataset.pos);
+        const slot = Number.isInteger(posNum) && posNum >= 1 ? posNum - 1 : i;
+        const txt = String(el.innerText || '').replace(/\\s+/g, ' ').trim();
+        const lvMatch = txt.match(/Nv\\.?\\s*([0-9][0-9.,]*)/i);
+        const level = lvMatch ? (Number(lvMatch[1].replace(/[^\\d]/g, '')) || 1) : 1;
+        const hpMatch = txt.match(/([0-9][0-9.,]*)\\s*\\/\\s*([0-9][0-9.,]*)/);
+        const hp = hpMatch ? Number(hpMatch[1].replace(/[^\\d]/g, '')) : null;
+        const maxHp = hpMatch ? Number(hpMatch[2].replace(/[^\\d]/g, '')) : null;
+        const shiny = el.classList.contains('brilho-shiny') || /\\bShiny\\b/i.test(txt) || txt.includes('✨');
+        let nome = '';
+        const nomeEl = el.querySelector('.pl-nome, .poke-nome, [class*="nome"]');
+        if (nomeEl && nomeEl.textContent) {
+          nome = String(nomeEl.textContent).replace(/✨/g, '').replace(/\\bShiny\\b/ig, '').replace(/Nv\\.?\\s*[0-9.,]+.*$/i, '').trim();
+        }
+        if (!nome) {
+          nome = txt
+            .replace(/^\\d+\\s*/, '')
+            .replace(/✨/g, '')
+            .replace(/\\bShiny\\b/ig, '')
+            .replace(/Nv\\.?\\s*[0-9.,]+.*$/i, '')
+            .trim();
+        }
+        out.push({
+          id: normalizarAdId(rawId),
+          slot,
+          nome,
+          level,
+          hp: Number.isFinite(hp) ? hp : null,
+          maxHp: Number.isFinite(maxHp) ? maxHp : null,
+          shiny,
+          ativo: el.classList.contains('ativo'),
+        });
+      }
+    } catch {}
+    return out;
+  }
+
   function emitirTowerState(force) {
-    if (!invState.initialized) return;
+    if (!invState.initialized && !document.querySelector('#time .poke-linha[data-id]')) return;
     const now = Date.now();
     if (!force && now - campoState.lastTowerEmitAt < 450) return;
 
@@ -457,27 +502,15 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
     }
 
-    const sig = JSON.stringify([
-      inTower,
-      !!c.noCentro,
-      torre?.andar ?? null,
-      torre?.alvo ?? null,
-      c.activeId ?? null,
-      campoState.alvo ?? null,
-      mobs.map((x) => String(x.slot) + ':' + x.nome + ':' + (x.chefeTorre ? 1 : 0) + ':' + (x.hp != null && x.maxHp ? Math.round((x.hp / x.maxHp) * 10) : -1)),
-    ]);
-    if (!force && sig === campoState.lastTowerSig) return;
-    campoState.lastTowerSig = sig;
-    campoState.lastTowerEmitAt = now;
-
     const pokemons = [];
     if (inTower) {
+      const byId = new Map();
       const activeIdStr = c.activeId != null ? String(c.activeId) : null;
       for (const pk of invState.pokemons.values()) {
         if (!pk || pk.id == null) continue;
         // Apenas os 5 Pokémon já na Equipe (slot != null) — não lê nem mexe no Depot durante a Torre
         if (pk.slot == null && (activeIdStr == null || String(pk.id) !== activeIdStr)) continue;
-        pokemons.push({
+        byId.set(String(pk.id), {
           id: pk.id,
           speciesId: Number(pk.speciesId) || 0,
           nome: String(pk.nome || pk.name || ''),
@@ -496,7 +529,74 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           refino: pk.refino || null,
         });
       }
+      // Fallback/reforço direto do DOM (#time): garante que TODOS os 5 Pokémon da equipe apareçam mesmo se o welcome foi perdido ou pkParcial atualizou só o ativo
+      const domTeam = lerEquipeDoDom();
+      for (const d of domTeam) {
+        const key = String(d.id);
+        const existing = byId.get(key);
+        const invPk = invState.pokemons.get(key);
+        if (existing) {
+          if (existing.slot == null) existing.slot = d.slot;
+          if (!existing.nome && d.nome) existing.nome = d.nome;
+          if (existing.hp == null && d.hp != null) existing.hp = d.hp;
+          if (existing.maxHp == null && d.maxHp != null) existing.maxHp = d.maxHp;
+        } else if (invPk) {
+          byId.set(key, {
+            id: invPk.id,
+            speciesId: Number(invPk.speciesId) || 0,
+            nome: String(invPk.nome || invPk.name || d.nome || ''),
+            level: Number(invPk.level) || d.level || 1,
+            hp: invPk.hp != null ? Number(invPk.hp) : d.hp,
+            maxHp: invPk.maxHp != null ? Number(invPk.maxHp) : d.maxHp,
+            potencia: Number(invPk.potencia) || 1,
+            quality: Number(invPk.quality ?? invPk.qualidade) || 1,
+            shiny: !!invPk.shiny || !!d.shiny,
+            starter: !!invPk.starter,
+            slot: invPk.slot != null ? Number(invPk.slot) : d.slot,
+            tmElemental: invPk.tmElemental ?? invPk.tm_elemental ?? null,
+            tmAoe: !!(invPk.tmAoe ?? invPk.tm_aoe),
+            ivs: invPk.ivs || null,
+            iv: invPk.iv ?? invPk.ivTotal ?? null,
+            refino: invPk.refino || null,
+          });
+        } else {
+          byId.set(key, {
+            id: d.id,
+            speciesId: 0,
+            nome: d.nome || '',
+            level: d.level || 1,
+            hp: d.hp,
+            maxHp: d.maxHp,
+            potencia: 1,
+            quality: 1.05,
+            shiny: !!d.shiny,
+            starter: false,
+            slot: d.slot,
+            tmElemental: null,
+            tmAoe: false,
+            ivs: null,
+            iv: null,
+            refino: null,
+          });
+        }
+      }
+      for (const item of byId.values()) pokemons.push(item);
+      pokemons.sort((a, b) => ((a.slot ?? 99) - (b.slot ?? 99)));
     }
+
+    const sig = JSON.stringify([
+      inTower,
+      !!c.noCentro,
+      torre?.andar ?? null,
+      torre?.alvo ?? null,
+      c.activeId ?? null,
+      campoState.alvo ?? null,
+      mobs.map((x) => String(x.slot) + ':' + x.nome + ':' + (x.chefeTorre ? 1 : 0) + ':' + (x.hp != null && x.maxHp ? Math.round((x.hp / x.maxHp) * 10) : -1)),
+      pokemons.map((p) => String(p.id) + ':' + String(p.slot ?? '-') + ':' + (p.hp != null && p.hp <= 0 ? 0 : 1)),
+    ]);
+    if (!force && sig === campoState.lastTowerSig) return;
+    campoState.lastTowerSig = sig;
+    campoState.lastTowerEmitAt = now;
 
     postToPreload('tower-state', {
       inTower,
@@ -521,8 +621,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       return;
     }
     if (!action || action.kind !== 'activate' || action.targetId == null) return;
+    const invPk = invState.pokemons.get(String(action.targetId));
+    const targetId = invPk ? invPk.id : normalizarAdId(action.targetId);
     // Na Torre só alterna entre os Pokémon da Equipe (team.active), nunca mexe no Depot
-    activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: action.targetId }));
+    activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: targetId }));
     postToPreload('tower-swap-sent', { ok: true, action });
   }
 
@@ -825,12 +927,31 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     const parcial = m?.estado;
     if (!parcial || typeof parcial !== 'object') return;
 
-    const { cheio, pokemons: lista, pkMud, pkFora, dexMud, dexFora, ...resto } = parcial;
+    const { cheio, pokemons: lista, pkMud, pkParcial, pkFora, dexMud, dexFora, ...resto } = parcial;
     if (cheio || !invState.initialized) {
-      invState.campos = resto;
-      invState.pokemons = new Map(
-        (Array.isArray(lista) ? lista : []).filter((k) => k && k.id != null).map((k) => [String(k.id), k])
-      );
+      if (cheio) {
+        invState.campos = resto;
+      } else {
+        Object.assign(invState.campos, resto);
+      }
+      if (Array.isArray(lista)) {
+        invState.pokemons = new Map(
+          lista.filter((k) => k && k.id != null).map((k) => [String(k.id), k])
+        );
+      }
+      if (Array.isArray(pkMud)) {
+        for (const k of pkMud) if (k && k.id != null) invState.pokemons.set(String(k.id), k);
+      }
+      if (Array.isArray(pkParcial)) {
+        for (const r of pkParcial) {
+          if (!r || r.id == null) continue;
+          const prev = invState.pokemons.get(String(r.id));
+          if (prev) invState.pokemons.set(String(r.id), Object.assign({}, prev, r));
+        }
+      }
+      if (Array.isArray(pkFora)) {
+        for (const id of pkFora) invState.pokemons.delete(String(id));
+      }
       invState.initialized = true;
     } else {
       const prevItems = invState.campos.items;
@@ -857,6 +978,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
       if (Array.isArray(pkMud)) {
         for (const k of pkMud) if (k && k.id != null) invState.pokemons.set(String(k.id), k);
+      }
+      if (Array.isArray(pkParcial)) {
+        for (const r of pkParcial) {
+          if (!r || r.id == null) continue;
+          const prev = invState.pokemons.get(String(r.id));
+          if (prev) invState.pokemons.set(String(r.id), Object.assign({}, prev, r));
+        }
       }
       if (Array.isArray(pkFora)) {
         for (const id of pkFora) invState.pokemons.delete(String(id));
@@ -887,6 +1015,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       !!cheio ||
       Array.isArray(lista) ||
       (Array.isArray(pkMud) && pkMud.length > 0) ||
+      (Array.isArray(pkParcial) && pkParcial.length > 0) ||
       (Array.isArray(pkFora) && pkFora.length > 0) ||
       Object.prototype.hasOwnProperty.call(resto, 'casa') ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
@@ -898,6 +1027,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       m.t === 'welcome' ||
       !!cheio ||
       (Array.isArray(pkMud) && pkMud.length > 0) ||
+      (Array.isArray(pkParcial) && pkParcial.length > 0) ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
       Object.prototype.hasOwnProperty.call(resto, 'items') ||
       Object.prototype.hasOwnProperty.call(resto, 'automation') ||
@@ -913,7 +1043,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       Object.prototype.hasOwnProperty.call(resto, 'torre') ||
       Object.prototype.hasOwnProperty.call(resto, 'noCentro') ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
-      (invState.campos?.torre && (Array.isArray(pkMud) && pkMud.length > 0))
+      (invState.campos?.torre && ((Array.isArray(pkMud) && pkMud.length > 0) || (Array.isArray(pkParcial) && pkParcial.length > 0)))
     ) {
       emitirTowerState(Object.prototype.hasOwnProperty.call(resto, 'torre') || Object.prototype.hasOwnProperty.call(resto, 'noCentro'));
     }

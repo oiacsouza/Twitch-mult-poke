@@ -211,6 +211,8 @@ let dropsStore = { recent: [], totalsByAccount: {} };
 let routinesSchedulerTimer = null;
 let kickAutoRedeemTimer = null;
 let kickAutoRedeemBusy = false;
+let kickManuallyStopped = false;
+let lastKickPartnerSweepAt = 0;
 let routineTickBusy = false;
 
 // ── Auto-Counter da Torre (Somente Equipe · team.active) ─────────────────────
@@ -2401,6 +2403,7 @@ async function abrirLiveKickC1(opts = {}) {
   // Se nenhum canal foi encontrado ainda, abre slot 0 em kick.com para login/navegação dentro do Deck
   const targets = chosen.length ? chosen : [{ slug: '', nome: 'Kick (Login)' }];
   const showInside = !!opts.showInsideDeck;
+  kickManuallyStopped = false;
 
   for (let i = 0; i < twitchKick.KICK_MAX_LIVES; i++) {
     const t = targets[i];
@@ -2437,7 +2440,76 @@ function mostrarOuOcultarKickNoDeck(slotIndex = null) {
 }
 
 function fecharLiveKickC1(slotIndex = null) {
+  if (slotIndex === null || slotIndex === undefined) kickManuallyStopped = true;
   return pararSlotKickEmbutido(slotIndex);
+}
+
+async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = true } = {}) {
+  if (IS_MINI || IS_SMOKE || !routineSettings.autoRedeemKickC1 || kickManuallyStopped) return false;
+  if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId: 'c1' })) return false;
+  const c1Rt = getRoutineRuntime('c1');
+  const oficiais = Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [];
+  const liveOficiais = oficiais.filter((o) => o && o.ativo !== false && o.aoVivo && (o.slug || o.login));
+  const liveSet = new Set(liveOficiais.map((o) => String(o.slug || o.login).trim().toLowerCase()));
+  const manual = Array.isArray(routineSettings.kickManualChannels) ? routineSettings.kickManualChannels : ['', ''];
+
+  const cleanSlug = (s) => String(s || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?kick\.com\//i, '').replace(/[/?#].*$/, '');
+  const anyActiveNow = kickSlots.some((s) => s.active && s.view && !s.view.webContents.isDestroyed());
+  if (!anyActiveNow && !allowStartWhenEmpty) return false;
+
+  let changed = false;
+  for (let i = 0; i < twitchKick.KICK_MAX_LIVES; i++) {
+    const slot = kickSlots[i];
+    const otherSlot = kickSlots[i === 0 ? 1 : 0];
+    const otherSlug = otherSlot?.active ? cleanSlug(otherSlot.channelSlug) : '';
+    const manualSlug = cleanSlug(manual[i]);
+    const isAlive = slot.active && slot.view && !slot.view.webContents.isDestroyed();
+    const curSlug = cleanSlug(slot.channelSlug);
+
+    if (manualSlug) {
+      if (!isAlive || curSlug !== manualSlug) {
+        await iniciarSlotKickEmbutido(i, manualSlug, manualSlug, false);
+        changed = true;
+      }
+      continue;
+    }
+
+    // Se já está ativa num parceiro oficial AO VIVO, mantém sem interromper o farm de pontos
+    if (isAlive && curSlug && (liveSet.size === 0 || liveSet.has(curSlug))) {
+      continue;
+    }
+
+    // Precisa iniciar (vazia após reiniciar o Deck) ou rotacionar (streamer ficou offline)
+    const nextPartner = liveOficiais.find((o) => {
+      const sl = cleanSlug(o.slug || o.login);
+      return sl && sl !== otherSlug;
+    });
+    if (nextPartner) {
+      const nextSlug = cleanSlug(nextPartner.slug || nextPartner.login);
+      await iniciarSlotKickEmbutido(i, nextSlug, nextPartner.nome || nextSlug, false);
+      changed = true;
+    }
+  }
+  if (changed) {
+    kickC1State.status = 'concluido';
+    kickC1State.error = null;
+    kickC1State.lastCheckAt = Date.now();
+    broadcastBonusState();
+  }
+  return changed;
+}
+
+function temBonusKickAtivoNoJogoC1() {
+  const c1Rt = getRoutineRuntime('c1');
+  const b = c1Rt?.kick?.bonus;
+  if (!b || typeof b !== 'object') return false;
+  const nowServer = Date.now() - (Number(c1Rt.serverOffsetMs) || 0);
+  const prefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs).kickBonuses;
+  for (const key of prefs) {
+    const ate = Number(b[key] || 0);
+    if (ate > nowServer + 5 * 60_000) return true;
+  }
+  return false;
 }
 
 async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
@@ -2513,6 +2585,54 @@ async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
     }
   }
 
+  // Varredura extra em outros parceiros oficiais ao vivo (mesma sessão kick.com, zero RAM extra)
+  // Garante resgate imediato caso algum outro canal já tenha >= 200 pts acumulados
+  if (opts.sweepOtherPartners && activeSlots.length) {
+    const donorWc = activeSlots[0].view.webContents;
+    const c1Rt = getRoutineRuntime('c1');
+    const openSlugs = new Set(activeSlots.map((s) => String(s.channelSlug || '').toLowerCase()).filter(Boolean));
+    const extraPartners = (Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [])
+      .filter((o) => o && o.ativo !== false && o.aoVivo)
+      .map((o) => String(o.slug || o.login || '').trim().toLowerCase())
+      .filter((sl) => sl && !openSlugs.has(sl))
+      .slice(0, 8);
+    lastKickPartnerSweepAt = Date.now();
+
+    for (const extraSlug of extraPartners) {
+      if (donorWc.isDestroyed()) break;
+      const res = await twitchKick.tentarResgateKickC1({
+        webContents: donorWc,
+        sessionRef: ses,
+        isMini: IS_MINI,
+        accountId: 'c1',
+        channelSlug: extraSlug,
+        ledger: redeemLedger,
+        allowedKickBonuses: bonusPrefs.kickBonuses,
+        dryRun: false,
+        silentIfBelowCost: true,
+      });
+      if (Array.isArray(res.results) && res.results.length) {
+        for (const r of res.results) {
+          allResults.push(r);
+          if (r.status === 'concluido') {
+            anyRedeemed = true;
+            anyOk = true;
+          }
+          redeemLedger = routines.registrarResgateLedger(redeemLedger, {
+            accountId: 'c1',
+            platform: 'kick',
+            channel: r.channel || extraSlug,
+            bonusId: r.bonusId || 'kick_bonus',
+            bonusName: r.bonusName || 'Bônus Kick',
+            cost: r.cost || 0,
+            status: r.status,
+            error: r.error,
+          });
+        }
+      }
+    }
+  }
+
   // Se resgatou com sucesso, limpa falhas antigas da Kick no ledger para remover o banner vermelho do topo
   if (anyRedeemed) {
     for (const [k, v] of Object.entries(redeemLedger)) {
@@ -2533,11 +2653,19 @@ async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
 
 async function tickAutoResgateKickC1() {
   if (IS_MINI || IS_SMOKE || kickAutoRedeemBusy || !routineSettings.autoRedeemKickC1) return;
-  const temKickAtiva = kickSlots.some((s) => s.active && s.channelSlug && s.view && !s.view.webContents.isDestroyed());
-  if (!temKickAtiva) return;
   kickAutoRedeemBusy = true;
   try {
-    await resgatarKickC1Main('c1', { silentIfBelowCost: true });
+    // 1) Auto-inicia as 2 lives em 2º plano após abrir o Deck e rotaciona se algum streamer ficar offline
+    const startedOrRotated = await garantirLivesKickC1Ativas({ allowStartWhenEmpty: true });
+    const temKickAtiva = kickSlots.some((s) => s.active && s.channelSlug && s.view && !s.view.webContents.isDestroyed());
+    if (!temKickAtiva) return;
+    // Se acabou de abrir a página agora, aguarda 6s para cookies/DOM carregarem antes de consultar API v2
+    if (startedOrRotated) {
+      await new Promise((r) => setTimeout(r, 6000));
+    }
+    const semBonusAtivo = !temBonusKickAtivoNoJogoC1();
+    const sweepDue = semBonusAtivo || (Date.now() - lastKickPartnerSweepAt >= 3 * 60_000);
+    await resgatarKickC1Main('c1', { silentIfBelowCost: true, sweepOtherPartners: sweepDue });
   } catch {}
   finally {
     kickAutoRedeemBusy = false;
@@ -2940,7 +3068,15 @@ ipcMain.on('game:event', (ev, payload) => {
       }, 2500);
     }
     broadcastRoutinesState();
-    if (!IS_MINI && acc.id === 'c1' && evData.kick) broadcastBonusState();
+    if (!IS_MINI && acc.id === 'c1' && evData.kick) {
+      broadcastBonusState();
+      if (routineSettings.autoRedeemKickC1 && !IS_SMOKE && !kickManuallyStopped && Array.isArray(evData.kick.oficiais) && evData.kick.oficiais.length) {
+        const ativosKick = kickSlots.filter((s) => s.active && s.channelSlug && s.view && !s.view.webContents.isDestroyed()).length;
+        if (ativosKick < twitchKick.KICK_MAX_LIVES) {
+          setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 2500);
+        }
+      }
+    }
   } else if (evType === 'item-drops' && Array.isArray(evData) && evData.length) {
     const rt = getRoutineRuntime(acc.id);
     dropsStore = routines.registrarDropsItens(dropsStore, evData, {
@@ -3233,6 +3369,7 @@ ipcMain.handle('hub:routines-action', async (_ev, body = {}) => {
     if (typeof s.autoRedeemKickC1 === 'boolean') {
       routineSettings.autoRedeemKickC1 = !IS_MINI && s.autoRedeemKickC1;
       if (routineSettings.autoRedeemKickC1 && !IS_SMOKE) {
+        kickManuallyStopped = false;
         setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 1000);
       }
     }
@@ -3312,7 +3449,7 @@ ipcMain.handle('hub:bonus-action', async (_ev, body = {}) => {
     return consultarPontosKickC1Main();
   }
   if (action === 'redeem-kick-c1') {
-    return resgatarKickC1Main(body.accountId || 'c1');
+    return resgatarKickC1Main(body.accountId || 'c1', { sweepOtherPartners: true });
   }
   if (action === 'update-bonus-prefs') {
     if (body.bonusPrefs && typeof body.bonusPrefs === 'object') {
@@ -4131,8 +4268,9 @@ app.whenReady().then(async () => {
     }
   }
   if (!IS_SMOKE && !IS_MINI && !kickAutoRedeemTimer) {
-    // Verifica pontos das lives Kick (C1) a cada 60s e resgata automaticamente assim que bater o mínimo (ex: 200 pts)
-    kickAutoRedeemTimer = setInterval(() => { tickAutoResgateKickC1().catch(() => {}); }, 60_000);
+    // Auto-inicia/rotaciona as 2 lives Kick (C1), verifica pontos a cada 45s e resgata assim que bater 200 pts
+    kickAutoRedeemTimer = setInterval(() => { tickAutoResgateKickC1().catch(() => {}); }, 45_000);
+    setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 12_000);
   }
   if (!IS_SMOKE && !IS_MINI && !pvpMonitorTimer) {
     if (typeof cfg?.trackerNick === 'string' && cfg.trackerNick.trim()) {

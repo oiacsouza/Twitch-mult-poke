@@ -161,4 +161,31 @@ test('Não troca fora da Torre nem quando há apenas Pokémon no Depot', () => {
   assert.strictEqual(semEquipe.reason, 'no_eligible_pokemon');
 });
 
+test('Fallback DOM (speciesId=0) resolve os 5 Pokémon da equipe pelo nome e escolhe Infernape contra Spinarak', () => {
+  const domTeam = [
+    { id: 101, speciesId: 248, nome: 'Tyranitar', level: 3298, hp: 154996, maxHp: 154996, shiny: true, slot: 0 },
+    { id: 102, speciesId: 0, nome: 'Infernape', level: 3393, hp: 107616, maxHp: 107616, shiny: true, slot: 1 },
+    { id: 103, speciesId: 0, nome: 'Whiscash', level: 2698, hp: 143964, maxHp: 143964, shiny: true, slot: 2 },
+    { id: 104, speciesId: 0, nome: 'Magnezone', level: 1736, hp: 57240, maxHp: 57240, shiny: true, slot: 3 },
+    { id: 105, speciesId: 0, nome: 'Clefable', level: 2289, hp: 117168, maxHp: 117168, shiny: true, slot: 4 },
+  ];
+  const plan = tc.planejarTrocaTorre({
+    inTower: true,
+    noCentro: false,
+    trainerLevel: 3603,
+    activeId: 101,
+    pokemons: domTeam,
+    enemy: { slot: 1, nome: 'Spinarak', level: 20, hp: 100, maxHp: 100 },
+    pokedexMap: pokedex,
+    config: { enabled: true, prioritizeDefense: true, minLevel: 0 },
+    nowMs: 100000,
+    lastSwapAt: 0,
+  });
+  assert.strictEqual(plan.topCandidates.length, 5, 'Todos os 5 Pokémon da equipe devem aparecer');
+  assert.strictEqual(plan.shouldSwap, true);
+  assert.strictEqual(plan.best.nome, 'Infernape');
+  assert.strictEqual(plan.action.kind, 'activate');
+  assert.strictEqual(plan.action.targetId, 102);
+});
+
 console.log(`PASS (${passed} testes do Auto-Counter da Torre - Somente Equipe)`);
