@@ -188,4 +188,32 @@ test('Fallback DOM (speciesId=0) resolve os 5 Pokémon da equipe pelo nome e esc
   assert.strictEqual(plan.action.targetId, 102);
 });
 
+test('Pokémon da Equipe que também estão em Casas XP Share (postoIds) aparecem normalmente e trocam contra Lumineon', () => {
+  const teamInHouses = [
+    { id: 101, speciesId: 248, nome: 'Tyranitar', level: 3299, hp: 154996, maxHp: 154996, shiny: true, slot: 0 },
+    { id: 102, speciesId: 392, nome: 'Infernape', level: 3394, hp: 107616, maxHp: 107616, shiny: true, slot: 1 },
+    { id: 103, speciesId: 340, nome: 'Whiscash', level: 2698, hp: 143964, maxHp: 143964, shiny: true, slot: 2 },
+    { id: 104, speciesId: 36, nome: 'Clefable', level: 2289, hp: 117168, maxHp: 117168, shiny: true, slot: 3 },
+    { id: 105, speciesId: 462, nome: 'Magnezone', level: 1736, hp: 57240, maxHp: 57240, shiny: true, slot: 4 },
+  ];
+  const plan = tc.planejarTrocaTorre({
+    inTower: true,
+    noCentro: false,
+    trainerLevel: 3603,
+    activeId: 101,
+    pokemons: teamInHouses,
+    postoIds: [102, 103, 104, 105], // os 4 outros da Equipe estão em Casas XP Share!
+    enemy: { slot: 1, nome: 'Lumineon', level: 800, hp: 50000, maxHp: 50000 },
+    pokedexMap: pokedex,
+    config: { enabled: true, prioritizeDefense: true, minLevel: 0 },
+    nowMs: 100000,
+    lastSwapAt: 0,
+  });
+  assert.strictEqual(plan.topCandidates.length, 5, 'Todos os 5 membros da equipe devem aparecer mesmo estando em Casas XP Share');
+  assert.strictEqual(plan.shouldSwap, true);
+  assert.strictEqual(plan.best.nome, 'Magnezone', 'Contra Lumineon (WATER), deve escolher Magnezone (2x Electric)');
+  assert.strictEqual(plan.action.kind, 'activate');
+  assert.strictEqual(plan.action.targetId, 105);
+});
+
 console.log(`PASS (${passed} testes do Auto-Counter da Torre - Somente Equipe)`);

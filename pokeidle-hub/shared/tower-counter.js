@@ -244,7 +244,6 @@
       tipos: [enemyEsp.t1, enemyEsp.t2].filter(Boolean),
     };
 
-    const postoSet = new Set((Array.isArray(postoIds) ? postoIds : [...(postoIds || [])]).map(String));
     const activeIdStr = activeId != null ? String(activeId) : null;
     const activeRaw = pokemons.find((p) => p && String(p.id) === activeIdStr) || null;
     const activeAlive = !!activeRaw && (activeRaw.hp == null || Number(activeRaw.hp) > 0) && podeUsarPokemon(trainerLevel, activeRaw);
@@ -253,8 +252,8 @@
     for (const pk of Array.isArray(pokemons) ? pokemons : []) {
       if (!pk || pk.id == null) continue;
       // Regra da Torre: só pode alternar entre os 5 Pokémon que já estão na Equipe (slot != null)
+      // Nota: Pokémon da Equipe também podem estar em Casas (XP Share / postoIds) — o jogo permite team.active neles normalmente!
       if (pk.slot == null) continue;
-      if (postoSet.has(String(pk.id))) continue;
       if (!podeUsarPokemon(trainerLevel, pk)) continue;
       if (pk.hp != null && Number(pk.hp) <= 0) continue;
       if (cfg.minLevel > 0 && (Number(pk.level) || 1) < cfg.minLevel && String(pk.id) !== activeIdStr) continue;
