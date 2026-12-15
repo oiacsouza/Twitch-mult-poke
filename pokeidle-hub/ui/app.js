@@ -5,6 +5,7 @@
   const rtMod = window.PokeIdleRoutines;
   const hsMod = window.PokeIdleHouseSeller;
   const aoeMod = window.PokeIdleAoeGoal;
+  const pvpOptMod = window.PokeIdlePvpOptimizer;
   const hub = window.pokeidleHub;
 
   let pokedex = {};
@@ -46,6 +47,8 @@
   let bonusState = { twitch: { accounts: {} }, kick: { allowed: true, liveChannels: [] }, ledger: [] };
   let towerState = { inTower: false, config: { enabled: false, prioritizeDefense: true, minLevel: 0 }, enemyInfo: null, best: null, activeEval: null, topCandidates: [], log: [] };
   let houseSellerState = null;
+  let pvpAgentState = null;
+  let pvpAiLastError = '';
   let houseCalcAutoFilledOnce = false;
   let dropsScope = 'outland';
   let dropsMode = 'grouped';
@@ -1615,6 +1618,13 @@
     } else if (tabId === 'farm') {
       renderTowerPanel();
       renderOutlandDropsPanel();
+    } else if (tabId === 'pvp') {
+      hub.pvpAgentGetState().then((snap) => {
+        if (snap && !snap.error) {
+          pvpAgentState = snap;
+          renderPvpAgentPanel();
+        }
+      }).catch(() => {});
     }
   }
 
@@ -1912,6 +1922,358 @@
     renderHouseCalculator();
   }
 
+  function renderPvpAgentPanel() {
+    const st = pvpAgentState;
+    if (!st || !st.config) return;
+    const cfg = st.config;
+    const live = st.live || {};
+    const mem = st.memory || {};
+    const members = Array.isArray(st.members) ? st.members : [];
+
+    if ($('#pvp-ag-goal-label')) $('#pvp-ag-goal-label').textContent = String(cfg.goalRank || 500);
+
+    const pill = $('#pvp-ag-status-pill');
+    if (pill) {
+      if (st.aiBusy) {
+        pill.className = 'st-pill atencao';
+        pill.textContent = 'Consultando IA';
+      } else if (!live.connected) {
+        pill.className = 'st-pill pendente';
+        pill.textContent = 'Offline';
+      } else if (live.emFila) {
+        pill.className = 'st-pill atencao';
+        pill.textContent = 'Na Fila PvP';
+      } else if (cfg.enabled && cfg.autoApply) {
+        pill.className = 'st-pill concluido';
+        pill.textContent = 'Auto ON';
+      } else if (cfg.enabled) {
+        pill.className = 'st-pill concluido';
+        pill.textContent = 'Monitor ON';
+      } else {
+        pill.className = 'st-pill pendente';
+        pill.textContent = 'Pausado';
+      }
+    }
+
+    const btnToggle = $('#btn-pvp-ag-toggle');
+    if (btnToggle) {
+      btnToggle.textContent = cfg.enabled ? 'Agente ON (Pausar)' : 'Ativar Agente';
+      btnToggle.classList.toggle('primary', !cfg.enabled);
+      btnToggle.classList.toggle('active', !!cfg.enabled);
+    }
+
+    const syncField = (sel, val, isChk = false) => {
+      const node = $(sel);
+      if (!node || document.activeElement === node) return;
+      if (isChk) node.checked = !!val;
+      else node.value = val ?? '';
+    };
+    syncField('#chk-pvp-ag-autoapply', cfg.autoApply, true);
+    syncField('#inp-pvp-ag-goal', cfg.goalRank);
+    syncField('#inp-pvp-ag-min-matches', cfg.minMatchesBeforeSwitch);
+    syncField('#inp-pvp-ag-streak', cfg.lossStreakTrigger);
+    syncField('#inp-pvp-ag-cooldown', cfg.saveCooldownSec);
+    syncField('#sel-pvp-ag-provider', cfg.aiProvider);
+    syncField('#sel-pvp-ag-mode', cfg.aiMode);
+    syncField('#inp-pvp-ag-model', cfg.aiModel);
+    syncField('#sel-pvp-ag-trigger', cfg.aiTrigger);
+    syncField('#inp-pvp-ag-maxcalls', cfg.aiMaxCallsPerDay);
+    syncField('#inp-pvp-ag-maxtokens', cfg.aiMaxTokensPerDay);
+    syncField('#inp-pvp-ag-everyn', cfg.aiEveryNMatches);
+    syncField('#inp-pvp-ag-minint', cfg.aiMinIntervalMin);
+
+    const provider = cfg.aiProvider || 'local';
+    if ($('#sel-pvp-ag-mode')) $('#sel-pvp-ag-mode').disabled = (provider === 'local' || provider === 'ollama');
+    const keyWrap = $('#wrap-pvp-ag-apikey');
+    if (keyWrap) {
+      const needsKey = cfg.aiMode === 'api' && ['claude', 'codex', 'gemini'].includes(provider);
+      keyWrap.style.display = needsKey ? '' : 'none';
+      if ($('#lbl-pvp-ag-key-provider')) $('#lbl-pvp-ag-key-provider').textContent = provider.toUpperCase();
+      if ($('#lbl-pvp-ag-key-status')) {
+        const hasKey = !!st.apiKeysConfigured?.[provider];
+        $('#lbl-pvp-ag-key-status').textContent = hasKey ? '✓ salva' : 'não salva';
+      }
+    }
+
+    const dl = $('#pvp-ag-model-list');
+    if (dl) {
+      const defaultsByProv = {
+        local: ['ucb1-top200'],
+        ollama: [...(st.ollamaModels || []), 'qwen2.5:7b', 'llama3.1:8b'],
+        claude: ['claude-sonnet-4-6', 'claude-haiku-4-5'],
+        codex: ['gpt-4o-mini', 'gpt-5.3-codex', 'o4-mini'],
+        gemini: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+      };
+      const opts = [...new Set(defaultsByProv[provider] || [])];
+      dl.innerHTML = opts.map((m) => `<option value="${escHtml(m)}"></option>`).join('');
+    }
+
+    const rankEl = $('#pvp-ag-rank-summary');
+    if (rankEl) {
+      const rk = live.rank || {};
+      const posTxt = rk.posicao != null ? `#${fmtNum(rk.posicao)}` : 'Sem rank';
+      const prTxt = rk.pontos != null ? `${fmtNum(rk.pontos)} PR` : '-- PR';
+      const wrTxt = rk.winrate != null ? `${(Number(rk.winrate) * 100).toFixed(1)}% WR` : '--';
+      const gap = rk.posicao != null ? Math.max(0, Number(rk.posicao) - (cfg.goalRank || 500)) : null;
+      const gapTxt = gap === 0 ? '🎯 Meta atingida!' : (gap != null ? `Faltam ${fmtNum(gap)} posições` : 'Sincronize para acompanhar');
+      const saveWarn = live.lastSaveStatus && !live.lastSaveStatus.ok
+        ? `<div class="neg" style="margin-top:3px;">⚠ ${escHtml(live.lastSaveStatus.error)}</div>`
+        : '';
+      const pendTxt = live.hasPendingApply ? '<div class="muted">⏳ Alteração pronta para aplicar ao sair da fila.</div>' : '';
+      rankEl.innerHTML = `
+        <div class="row between">
+          <span><b>${escHtml(live.nick || 'C1')}</b> · ${posTxt} · ${prTxt}</span>
+          <span class="badge">${escHtml(wrTxt)}</span>
+        </div>
+        <div class="muted" style="margin-top:2px;">${escHtml(gapTxt)} · Memória: <b>${mem.matchCount || 0}</b> partidas${st.lastDecision?.reason ? ` · Status: ${escHtml(st.lastDecision.reason)}` : ''}</div>
+        ${pendTxt}${saveWarn}
+      `;
+    }
+
+    if ($('#pvp-ag-top200-tag')) {
+      const t2 = st.top200 || {};
+      $('#pvp-ag-top200-tag').textContent = t2.totalFormacoes
+        ? `${t2.totalFormacoes} formações (${t2.semana || '--'})`
+        : (t2.error ? 'erro ao baixar' : 'carregando...');
+    }
+
+    const budget = mem.aiBudget || {};
+    const bs = st.budgetStatus || {};
+    if ($('#pvp-ag-budget-badge')) {
+      const tokCapTxt = bs.isFree ? '0 pagos' : `${fmtNum(bs.tokensToday || 0)}/${bs.maxTokens ? fmtNum(bs.maxTokens) : '∞'} tok`;
+      $('#pvp-ag-budget-badge').textContent = bs.isFree
+        ? `${budget.callsToday || 0} chamadas · 0 pagos`
+        : `${bs.callsToday || 0}/${bs.maxCalls || 0} · ${tokCapTxt}`;
+      $('#pvp-ag-budget-badge').className = bs.warnLevel === 'blocked'
+        ? 'st-pill falha'
+        : (bs.warnLevel === 'warn' ? 'st-pill atencao' : 'badge');
+    }
+
+    const aqStatus = $('#pvp-ag-autoqueue-status');
+    const aqBtn = $('#btn-pvp-ag-toggle-autoqueue');
+    if (aqStatus && aqBtn) {
+      if (live.pvpAutoFila === true) {
+        aqStatus.innerHTML = 'Auto-Fila do jogo: <b style="color:var(--green);">LIGADA ✓</b>';
+        aqBtn.textContent = 'Desligar Auto-Fila';
+        aqBtn.className = 'sm ghost';
+      } else if (live.pvpAutoFila === false) {
+        aqStatus.innerHTML = 'Auto-Fila do jogo: <b style="color:var(--amber);">DESLIGADA ⚠️</b>';
+        aqBtn.textContent = 'Ligar Auto-Fila';
+        aqBtn.className = 'sm cyan';
+      } else {
+        aqStatus.textContent = 'Auto-Fila do jogo: aguardando sync';
+        aqBtn.textContent = 'Ligar Auto-Fila';
+        aqBtn.className = 'sm ghost';
+      }
+      aqBtn.disabled = !live.connected;
+    }
+
+    const tokBars = $('#pvp-ag-token-bars');
+    const tokHist = $('#pvp-ag-token-history');
+    if (tokBars) {
+      if (bs.isFree) {
+        tokBars.innerHTML = `<div class="muted">Provedor atual (<b>${escHtml(provider.toUpperCase())}</b>) não consome cota paga (${budget.callsToday || 0} execuções hoje · ~${fmtNum(budget.tokensEstToday || 0)} tok locais).</div>`;
+      } else {
+        const callsCls = bs.callsPct >= 100 ? 'blocked' : (bs.callsPct >= 75 ? 'warn' : '');
+        const tokCls = bs.tokensPct >= 100 ? 'blocked' : (bs.tokensPct >= 75 ? 'warn' : '');
+        const statusMsg = bs.warnLevel === 'blocked'
+          ? '<div class="neg" style="margin-top:4px;">🛑 Limite atingido: chamadas automáticas bloqueadas (Motor Local 0-token continua ativo).</div>'
+          : (bs.warnLevel === 'warn' ? '<div style="color:var(--amber); margin-top:4px;">⚠️ Acima de 75% do limite diário.</div>' : '');
+        tokBars.innerHTML = `
+          <div>
+            <div class="row between"><span>Chamadas hoje</span><span><b>${bs.callsToday || 0} / ${bs.maxCalls || 0}</b> (${bs.callsPct || 0}%)</span></div>
+            <div class="token-bar-wrap"><div class="token-bar-fill ${callsCls}" style="width:${bs.callsPct || 0}%"></div></div>
+          </div>
+          <div style="margin-top:6px;">
+            <div class="row between"><span>Tokens hoje</span><span><b>${fmtNum(bs.tokensToday || 0)} / ${bs.maxTokens ? fmtNum(bs.maxTokens) : '∞'}</b>${bs.maxTokens ? ` (${bs.tokensPct || 0}%)` : ''}</span></div>
+            ${bs.maxTokens ? `<div class="token-bar-wrap"><div class="token-bar-fill ${tokCls}" style="width:${bs.tokensPct || 0}%"></div></div>` : ''}
+          </div>
+          ${statusMsg}
+        `;
+      }
+    }
+    if (tokHist) {
+      const rec = Array.isArray(budget.recentCalls) ? budget.recentCalls : [];
+      tokHist.innerHTML = rec.length
+        ? rec.slice(0, 5).map((c) => {
+            const hh = new Date(c.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+            return `<div class="event-row"><span><b>${escHtml(String(c.provider || '').toUpperCase())}</b> (${escHtml(c.model || '')})</span><span class="muted">${fmtNum(c.tokensEst || 0)} tok · ${hh}</span></div>`;
+          }).join('')
+        : '<div class="muted">Nenhuma chamada de IA registrada hoje.</div>';
+    }
+    if ($('#pvp-ag-prompt-tok')) {
+      $('#pvp-ag-prompt-tok').textContent = String(st.promptTokensEst || 0);
+    }
+    const consultBtn = $('#btn-pvp-ag-consult-ai');
+    if (consultBtn) {
+      consultBtn.disabled = st.aiBusy || provider === 'local';
+      consultBtn.innerHTML = st.aiBusy
+        ? `⏳ Consultando ${escHtml(provider.toUpperCase())}...`
+        : `Consultar IA (~<span id="pvp-ag-prompt-tok">${st.promptTokensEst || 0}</span> tok)`;
+    }
+
+    const aiFeedback = $('#pvp-ag-ai-feedback');
+    if (aiFeedback) {
+      const adv = budget.lastAdvice;
+      if (st.aiBusy) {
+        aiFeedback.innerHTML = `<span style="color:var(--cyan);">⏳ Consultando <b>${escHtml(provider.toUpperCase())}</b> (aguarde alguns segundos)...</span>`;
+      } else if (pvpAiLastError) {
+        aiFeedback.innerHTML = `<span class="neg">❌ ${escHtml(pvpAiLastError)}</span>`;
+      } else if (adv && adv.casas) {
+        const layoutStr = members.map((mb) => `${mb.nome.split(' ').pop()}@c${adv.casas?.[mb.idStr] ?? '?'}`).join(' · ');
+        const matchedForm = (mem.formations || []).find((f) => {
+          const sameAll = members.length && members.every((mb) => Number(f.casas?.[mb.idStr]) === Number(adv.casas?.[mb.idStr]));
+          return sameAll;
+        });
+        const isAppliedNow = matchedForm && mem.currentFormationId === matchedForm.id;
+        const applyBtnHtml = isAppliedNow
+          ? '<span class="badge on">✓ Aplicada agora</span>'
+          : (matchedForm ? `<button class="sm cyan" id="btn-pvp-ag-apply-advice" data-id="${escHtml(matchedForm.id)}">Aplicar no Tabuleiro</button>` : '');
+        aiFeedback.innerHTML = `
+          <div class="row between" style="margin-bottom:3px;">
+            <span>✅ <b>${escHtml(adv.provider?.toUpperCase() || 'IA')}</b> (${escHtml(adv.model || '')}) · ~${fmtNum(adv.tokensEst || 0)} tok</span>
+            ${applyBtnHtml}
+          </div>
+          <div><b>Casas:</b> ${escHtml(layoutStr)}</div>
+          ${adv.motivo ? `<div class="muted"><b>Motivo:</b> ${escHtml(adv.motivo)}</div>` : ''}
+          ${adv.regra ? `<div class="muted"><b>Regra:</b> ${escHtml(adv.regra)}</div>` : ''}
+        `;
+        const applyAdvBtn = $('#btn-pvp-ag-apply-advice');
+        if (applyAdvBtn) {
+          applyAdvBtn.onclick = async () => {
+            const res = await hub.pvpAgentAction({ action: 'apply-candidate', candidateId: applyAdvBtn.dataset.id });
+            if (res?.state) {
+              pvpAgentState = res.state;
+              renderPvpAgentPanel();
+            }
+          };
+        }
+      } else if (provider === 'local') {
+        aiFeedback.innerHTML = 'Modo atual: <b>Motor Local (0 tokens)</b>. Escolha Ollama, Codex, Claude ou Gemini acima para consultar IA.';
+      } else {
+        aiFeedback.innerHTML = `Pronto para consultar <b>${escHtml(provider.toUpperCase())}</b> (~${st.promptTokensEst || 0} tok).`;
+      }
+    }
+
+    // Tabuleiro visual 30 casas (F0..F4)
+    const boardHost = $('#pvp-ag-board');
+    if (boardHost && pvpOptMod) {
+      const byCasa = new Map();
+      for (const m of members) {
+        if (m.casa != null) byCasa.set(Number(m.casa), m);
+      }
+      const rowsHtml = pvpOptMod.FILEIRAS.map((f) => {
+        const tiles = [];
+        for (let cx = f.de; cx <= f.ate; cx++) {
+          const tileObj = pvpOptMod.CASAS_TABULEIRO.find((c) => c.fileira === f.fileira && c.cx === cx);
+          const casaNum = tileObj ? tileObj.casa : 0;
+          const pk = byCasa.get(casaNum);
+          if (pk) {
+            const shortName = String(pk.nome || '').replace(/^Mega\s+/i, 'M.').slice(0, 7);
+            const alcStr = pk.alc < 2 ? '1🗡️' : `${pk.alc}🏹`;
+            tiles.push(`
+              <div class="pvp-tile occupied range-${pk.alc}" title="${escHtml(pk.nome)} · Casa ${casaNum} (${f.label}) · Alcance ${pk.alc}">
+                <span class="pvp-tile-num">${casaNum}</span>
+                <span class="pvp-tile-name">${escHtml(shortName)}</span>
+                <span class="pvp-tile-alc">${alcStr}</span>
+              </div>
+            `);
+          } else {
+            tiles.push(`<div class="pvp-tile" title="Casa ${casaNum} (${f.label})"><span class="pvp-tile-num">${casaNum}</span></div>`);
+          }
+        }
+        return `<div class="pvp-board-row"><span class="pvp-row-tag">F${f.fileira}</span>${tiles.join('')}</div>`;
+      }).join('');
+      boardHost.innerHTML = rowsHtml;
+    }
+
+    // Telemetria por Pokémon do time
+    const statsHost = $('#pvp-ag-team-stats');
+    if (statsHost) {
+      if (!members.length) {
+        statsHost.innerHTML = '<div class="muted">Time PvP não sincronizado. Clique em "Sync" ou abra o PvP no jogo.</div>';
+      } else {
+        statsHost.innerHTML = members.map((m) => {
+          const t = m.telemetry;
+          const telStr = t
+            ? `Dano méd ${fmtCompact(t.avgDmg)} · Vivo ${t.survPct}%${t.zeroDmg ? ` · <span class="neg">${t.zeroDmg}× 0 dano</span>` : ''}`
+            : 'sem histórico local ainda';
+          return `<div class="event-row"><span><b>${escHtml(m.nome)}</b> <span class="badge">c${m.casa ?? '?'}</span></span><span class="muted">${telStr}</span></div>`;
+        }).join('');
+      }
+    }
+
+    // Dicas do Top 200 por espécie + Formações candidatas/testadas
+    const hintsEl = $('#pvp-ag-top200-hints');
+    if (hintsEl) {
+      const hints = st.top200?.memberHints || [];
+      hintsEl.innerHTML = hints.length
+        ? `<b>Top 200 (PokePocket):</b><br>${hints.map((h) => escHtml(h)).join('<br>')}`
+        : 'Baixe o cache Top 200 para ver onde os melhores posicionam seus Pokémon.';
+    }
+
+    const formsHost = $('#pvp-ag-formations-list');
+    const mergedForms = [];
+    const seenSig = new Set();
+    for (const f of (mem.formations || [])) {
+      seenSig.add(f.sig);
+      mergedForms.push({ ...f, tested: true });
+    }
+    for (const c of (st.candidates || [])) {
+      if (!seenSig.has(c.sig)) {
+        seenSig.add(c.sig);
+        mergedForms.push({ ...c, tested: false, stats: { matches: 0, wins: 0, losses: 0, prDeltaSum: 0 } });
+      }
+    }
+    if ($('#pvp-ag-forms-count')) $('#pvp-ag-forms-count').textContent = String(mergedForms.length);
+
+    if (formsHost) {
+      if (!mergedForms.length) {
+        formsHost.innerHTML = '<div class="muted">Aguardando time PvP para gerar formações.</div>';
+      } else {
+        formsHost.innerHTML = mergedForms.slice(0, 8).map((f) => {
+          const isCur = mem.currentFormationId && f.id === mem.currentFormationId;
+          const s = f.stats || {};
+          const m = s.matches || 0;
+          const wr = m > 0 ? `${Math.round((s.wins / m) * 100)}% (${s.wins}V-${s.losses}D · ${s.prDeltaSum >= 0 ? '+' : ''}${s.prDeltaSum}PR)` : 'Não testada';
+          const layoutTxt = members.map((mb) => `${mb.nome.split(' ').pop()}@c${f.casas?.[mb.idStr] ?? '?'}`).join(' · ');
+          const modelBadge = f.createdByModel ? `<span class="badge">${escHtml(f.createdByModel)}</span>` : '';
+          return `
+            <div class="pvp-form-item${isCur ? ' active' : ''}">
+              <div class="row between">
+                <span>${isCur ? '★ ' : ''}<b>${escHtml(f.name)}</b> ${modelBadge}</span>
+                <button class="sm ${isCur ? 'ghost' : 'cyan'} btn-pvp-ag-apply" data-id="${escHtml(f.id)}">${isCur ? 'Em uso' : 'Aplicar'}</button>
+              </div>
+              <div class="muted">${escHtml(layoutTxt)}</div>
+              <div class="row between muted"><span>${escHtml(wr)}</span><span>${escHtml(f.source || '')}</span></div>
+            </div>
+          `;
+        }).join('');
+        formsHost.querySelectorAll('.btn-pvp-ag-apply').forEach((btn) => {
+          btn.onclick = () => {
+            hub.pvpAgentAction({ action: 'apply-candidate', candidateId: btn.dataset.id });
+          };
+        });
+      }
+    }
+
+    const learnHost = $('#pvp-ag-learnings-list');
+    if (learnHost) {
+      const learns = Array.isArray(mem.learnings) ? mem.learnings : [];
+      learnHost.innerHTML = learns.length
+        ? learns.slice(0, 6).map((l) => `<div class="event-row"><span><b>[${escHtml(l.model)}]</b> ${escHtml(l.rule)}</span></div>`).join('')
+        : '<div class="muted">As regras aprendidas pelos modelos aparecerão aqui.</div>';
+    }
+
+    const logHost = $('#pvp-ag-log-list');
+    if (logHost) {
+      const logs = Array.isArray(st.log) ? st.log : [];
+      logHost.innerHTML = logs.length
+        ? logs.slice(0, 10).map((l) => `<div class="event-row"><span>${escHtml(l.text)}</span><span class="muted">${escHtml(l.hora)}</span></div>`).join('')
+        : '<div class="muted">Sem ações registradas ainda.</div>';
+    }
+  }
+
   function renderAoeGoalPanel() {
     if (!aoeMod) return;
     const g = routinesState?.aoeGoal || aoeMod.avaliarMetaAoe({ accounts: routinesState?.accounts || [] });
@@ -2078,7 +2440,7 @@
     }
     bar.style.display = 'flex';
     bar.innerHTML = alerts.slice(0, 2).map((a) => `
-      <div class="prio-alert-item ${escHtml(a.status)}" data-jump="${/twitch|kick/i.test(a.scope) ? 'bonus' : 'rotina'}">
+      <div class="prio-alert-item ${escHtml(a.status)}" data-jump="${escHtml(a.jumpTab || (/twitch|kick/i.test(a.scope) ? 'bonus' : 'rotina'))}">
         <span><b>${escHtml(a.scope)}</b> · ${escHtml(a.text)}</span>
         ${statusPillHtml(a.status)}
       </div>
@@ -2649,6 +3011,104 @@
     $('#mini-peek-img').src = r.dataUrl;
   }
 
+  function fmtSignalAgeSec(sec) {
+    if (sec == null || !Number.isFinite(Number(sec))) return '';
+    const s = Math.max(0, Math.round(Number(sec)));
+    if (s < 60) return `há ${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `há ${m}m`;
+    return `há ${Math.floor(m / 60)}h${m % 60}m`;
+  }
+
+  function renderMiniVerificationBanner() {
+    const box = $('#mini-verify-banner');
+    if (!box) return;
+    const verifs = Array.isArray(routinesState?.miniTransferVerifications)
+      ? routinesState.miniTransferVerifications
+      : [];
+    const remAccs = Array.isArray(miniRemoteState?.accounts) ? miniRemoteState.accounts : [];
+    const brokenRem = remAccs.filter((a) => a.connected && a.health?.needsAttention);
+
+    const items = [];
+    for (const v of verifs) {
+      const code = String(v.accountId || '').toUpperCase();
+      items.push({
+        kind: 'verify',
+        accountId: v.accountId,
+        code,
+        status: v.status || 'pendente',
+        title: `Transferência ${code}`,
+        text: v.detail || 'Verificando...',
+      });
+    }
+    for (const a of brokenRem) {
+      const already = items.some((it) => it.accountId === a.id && it.status === 'falha');
+      if (already) continue;
+      items.push({
+        kind: 'health',
+        accountId: a.id,
+        code: a.id.toUpperCase(),
+        status: a.health.status,
+        healthState: a.health.state,
+        title: `${a.id.toUpperCase()} (${a.health.badge})`,
+        text: a.health.detail || '',
+      });
+    }
+
+    if (!items.length) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+
+    box.style.display = 'flex';
+    box.style.flexDirection = 'column';
+    box.style.gap = '6px';
+    box.innerHTML = items.slice(0, 4).map((it) => {
+      const isBad = it.status === 'falha' || it.status === 'atencao';
+      const showFix = isBad || it.kind === 'health';
+      const pvpBtn = it.accountId === 'c1' && it.healthState === 'pvp_auto_off'
+        ? `<button class="sm primary mv-act" data-a="pvp-on" data-id="${escHtml(it.accountId)}">⚔️ Ligar Fila PvP</button>`
+        : '';
+      const actions = showFix
+        ? `
+          ${pvpBtn}
+          <button class="sm mv-act" data-a="peek" data-id="${escHtml(it.accountId)}">👁️ Print</button>
+          <button class="sm mv-act" data-a="to-local" data-id="${escHtml(it.accountId)}">📥 Puxar</button>
+          <button class="sm ghost mv-act" data-a="reverify" data-id="${escHtml(it.accountId)}">🔎</button>
+        `
+        : `<button class="sm ghost mv-act" data-a="reverify" data-id="${escHtml(it.accountId)}">🔎 Verificar</button>`;
+      return `
+        <div class="prio-alert-item ${escHtml(it.status)}" style="cursor:default;">
+          <div style="flex:1;">
+            <b>${escHtml(it.title)}</b> · ${escHtml(it.text)}
+          </div>
+          <div class="row" style="gap:4px;">${statusPillHtml(it.status)}${actions}</div>
+        </div>
+      `;
+    }).join('');
+
+    box.querySelectorAll('.mv-act').forEach((btn) => {
+      btn.onclick = async () => {
+        const a = btn.dataset.a;
+        const accId = btn.dataset.id;
+        const { endpoint, token } = getMiniCreds();
+        if (a === 'peek') {
+          await peekMiniAccount(accId);
+        } else if (a === 'to-local') {
+          await runMiniTransfer('to-local', accId);
+        } else if (a === 'pvp-on') {
+          await hub.runRoutineAction({ action: 'set-automation', accountId: accId, patch: { pvpAutoFila: true } });
+          setTimeout(() => { refreshMiniState(false); }, 600);
+        } else if (a === 'reverify') {
+          const res = await hub.runRoutineAction({ action: 'reverify-mini-transfer', accountId: accId, endpoint, token });
+          if (res?.state) routinesState = res.state;
+          renderMiniVerificationBanner();
+        }
+      };
+    });
+  }
+
   async function runMiniTransfer(direction, accId) {
     const { endpoint, token } = getMiniCreds();
     const r = await hub.lanTransfer({ direction, accountId: accId, endpoint, token });
@@ -2658,10 +3118,15 @@
     }
     if (r.local) applyAccountsState(r.local);
     syncGameBounds();
+    const snap = await hub.getRoutinesState().catch(() => null);
+    if (snap) routinesState = snap;
+    renderPriorityAlertsBar();
+    renderMiniVerificationBanner();
     await refreshMiniState(false);
   }
 
   function renderMiniPcPanel() {
+    renderMiniVerificationBanner();
     const host = $('#mini-accounts-list');
     if (!host) return;
     if (!miniRemoteState?.ok) {
@@ -2681,6 +3146,7 @@
       const t = rem?.telemetry || {};
       const p = t.player || {};
       const fs = t.farmSession || {};
+      const h = rem?.health || null;
 
       let ondeBadge = '⚪ Desligada nos 2 PCs';
       let acoes = `<button class="sm primary m-act" data-a="conn-mini">+ Ligar no Mini-PC</button>`;
@@ -2689,7 +3155,11 @@
         acoes = `<button class="sm m-act" data-a="disc-mini">Desligar lá</button><button class="sm m-act" data-a="to-mini">Só no Mini-PC</button>`;
       } else if (onRemote) {
         ondeBadge = `🐧 No Mini-PC (${rem.videoMode === 'headless' ? 'Sem Vídeo' : 'Vídeo'})`;
+        const c1PvpBtn = localAcc.id === 'c1' && t.wsReady
+          ? `<button class="sm m-act ${t.pvpAutoFila ? 'active' : ''}" data-a="pvp-auto" title="Alternar Fila Automática PvP">${t.pvpAutoFila ? '⚔️ PvP ON' : '⚔️ PvP OFF'}</button>`
+          : '';
         acoes = `
+          ${c1PvpBtn}
           <button class="sm primary m-act" data-a="to-local">📥 Puxar p/ Aqui</button>
           <button class="sm m-act ${t.ecoActive ? 'active' : ''}" data-a="eco">${t.ecoActive ? '⚡ Ultra' : '🎮 Eco'}</button>
           <button class="sm m-act" data-a="peek">👁️ Print</button>
@@ -2700,16 +3170,22 @@
         acoes = `<button class="sm primary m-act" data-a="to-mini">📤 Passar p/ Mini-PC</button>`;
       }
 
+      const healthPill = onRemote && h
+        ? statusPillHtml(h.status, h.badge || 'Rodando')
+        : '';
+      const zoneTxt = t.noCentro ? 'Centro' : (t.inTower ? 'Torre' : (t.zone || ''));
+      const ageTxt = h?.lastSignalAgeSec != null ? ` · ${fmtSignalAgeSec(h.lastSignalAgeSec)}` : '';
       const asInfo = rem?.autoSell ? ` · 🏷️ ${rem.autoSell.enabled ? 'ON' : 'OFF'}(${rem.autoSell.usedSlots || 0})` : '';
+      const dot = !onRemote ? '' : (h?.status === 'falha' ? '🔴 ' : (h?.status === 'atencao' ? '🟠 ' : (t.wsReady ? '🟢 ' : '🟡 ')));
       const rateStr = onRemote
-        ? `${t.wsReady ? '🟢' : '🟡'} ${escHtml(p.nick || localAcc.label)} · Nv ${fmtNum(p.level)} · 🪙/h: ${fs.goldH != null ? fmtCompact(fs.goldH) : '--'} · ✨${fs.shinies || 0}${asInfo}`
+        ? `${dot}${escHtml(p.nick || localAcc.label)} · Nv ${fmtNum(p.level)} · 🪙/h: ${fs.goldH != null ? fmtCompact(fs.goldH) : '--'} · ✨${fs.shinies || 0}${zoneTxt ? ` · 🗺️ ${escHtml(zoneTxt)}` : ''}${ageTxt}${asInfo}`
         : escHtml(localAcc.role);
 
       const el = document.createElement('div');
       el.className = 'rule-item' + (!onRemote && !onLocal ? ' off' : '');
       el.innerHTML = `
         <div class="row between">
-          <span><b>${code}</b> · <span class="muted">${ondeBadge}</span></span>
+          <span class="row" style="gap:5px;"><b>${code}</b> ${healthPill} <span class="muted">${ondeBadge}</span></span>
           <div class="row">${acoes}</div>
         </div>
         <div class="muted" style="margin-top:3px;">${rateStr}</div>
@@ -2735,6 +3211,9 @@
           } else if (a === 'disc-mini') {
             await hub.lanCall({ endpoint, token, route: '/api/disconnect', method: 'POST', body: { accountId: localAcc.id } });
             await refreshMiniState(false);
+          } else if (a === 'pvp-auto') {
+            await hub.runRoutineAction({ action: 'set-automation', accountId: localAcc.id, patch: { pvpAutoFila: !(t.pvpAutoFila === true) } });
+            setTimeout(() => refreshMiniState(false), 500);
           } else if (a === 'eco') {
             await hub.lanCall({ endpoint, token, route: '/api/command', method: 'POST', body: { action: 'toggle-eco', accountId: localAcc.id } });
             setTimeout(() => refreshMiniState(false), 300);
@@ -2877,11 +3356,22 @@
       routinesState = snap;
       if (typeof snap.lowPowerMode === 'boolean') applyLowPowerUi(snap.lowPowerMode);
       renderPriorityAlertsBar();
+      renderMiniVerificationBanner();
       renderAoeGoalPanel();
       renderOutlandDropsPanel();
       renderHeadlessPartyXpAndPvp();
       if ($('#tab-rotina')?.classList.contains('active')) renderRoutinesPanel();
     });
+
+    if (typeof hub.onOpenTab === 'function') {
+      hub.onOpenTab(async ({ tab, accountId, peek }) => {
+        if (tab) switchTab(tab);
+        if (tab === 'minipc') {
+          await refreshMiniState(false);
+          if (peek && accountId) await peekMiniAccount(accountId);
+        }
+      });
+    }
 
     bonusState = await hub.getBonusState().catch(() => bonusState);
     renderBonusPanel();
@@ -2905,6 +3395,14 @@
       if (!snap) return;
       houseSellerState = snap;
       renderHouseSellerPanel();
+    });
+
+    pvpAgentState = await hub.pvpAgentGetState().catch(() => null);
+    renderPvpAgentPanel();
+    hub.onPvpAgentState((snap) => {
+      if (!snap) return;
+      pvpAgentState = snap;
+      renderPvpAgentPanel();
     });
 
     localAutoSellState = await hub.autoSellGetState();
@@ -3465,6 +3963,16 @@
     await hub.lanCall({ endpoint, token, route: '/api/command', method: 'POST', body: { action: 'all-headless' } });
     await refreshMiniState(false);
   };
+  if ($('#btn-mini-clean-cache')) {
+    $('#btn-mini-clean-cache').onclick = async () => {
+      const { endpoint, token } = getMiniCreds();
+      $('#btn-mini-clean-cache').textContent = '⏳...';
+      await hub.lanCall({ endpoint, token, route: '/api/command', method: 'POST', body: { action: 'clean-cache' } });
+      await refreshMiniState(false);
+      $('#btn-mini-clean-cache').textContent = '✓ Cache OK';
+      setTimeout(() => { $('#btn-mini-clean-cache').textContent = '🧹 Cache lá'; }, 1600);
+    };
+  }
   $('#btn-mini-preset-day').onclick = async () => {
     const { endpoint, token } = getMiniCreds();
     if (!miniRemoteState?.ok && !(await refreshMiniState(true))) return;
@@ -3540,6 +4048,118 @@
   ].forEach((sel) => {
     const node = $(sel);
     if (node) node.addEventListener('change', () => readAutoSellFormIntoRule(autoSellViewAccId));
+  });
+
+  // Agente PvP Top 500 (0-Token + Troca de Modelos com Memória Compartilhada)
+  const applyPvpActionResult = (r) => {
+    if (r?.state) {
+      pvpAgentState = r.state;
+      renderPvpAgentPanel();
+    }
+    return r;
+  };
+  const savePvpAgentConfigUi = async (patch = {}) => {
+    const cur = pvpAgentState?.config || pvpOptMod?.DEFAULT_AGENT_CONFIG || {};
+    const provider = $('#sel-pvp-ag-provider')?.value || cur.aiProvider || 'local';
+    const rawKey = $('#inp-pvp-ag-apikey')?.value?.trim() || '';
+    const apiKeys = rawKey && ['claude', 'codex', 'gemini'].includes(provider) ? { [provider]: rawKey } : null;
+    if (apiKeys && $('#inp-pvp-ag-apikey')) $('#inp-pvp-ag-apikey').value = '';
+    const r = await hub.pvpAgentAction({
+      action: 'set-config',
+      config: {
+        enabled: !!cur.enabled,
+        autoApply: !!$('#chk-pvp-ag-autoapply')?.checked,
+        goalRank: Number($('#inp-pvp-ag-goal')?.value) || 500,
+        minMatchesBeforeSwitch: Number($('#inp-pvp-ag-min-matches')?.value) || 3,
+        lossStreakTrigger: Number($('#inp-pvp-ag-streak')?.value) || 2,
+        saveCooldownSec: Number($('#inp-pvp-ag-cooldown')?.value) || 20,
+        aiProvider: provider,
+        aiMode: $('#sel-pvp-ag-mode')?.value || 'api',
+        aiModel: $('#inp-pvp-ag-model')?.value?.trim() || '',
+        aiTrigger: $('#sel-pvp-ag-trigger')?.value || 'manual',
+        aiMaxCallsPerDay: Number($('#inp-pvp-ag-maxcalls')?.value ?? 5),
+        aiMaxTokensPerDay: Number($('#inp-pvp-ag-maxtokens')?.value ?? 25000),
+        aiEveryNMatches: Number($('#inp-pvp-ag-everyn')?.value) || 10,
+        aiMinIntervalMin: Number($('#inp-pvp-ag-minint')?.value) || 30,
+        ...patch,
+      },
+      apiKeys,
+    });
+    return applyPvpActionResult(r);
+  };
+  if ($('#btn-pvp-ag-toggle')) {
+    $('#btn-pvp-ag-toggle').onclick = () => savePvpAgentConfigUi({ enabled: !pvpAgentState?.config?.enabled });
+  }
+  if ($('#btn-pvp-ag-eval')) {
+    $('#btn-pvp-ag-eval').onclick = async () => applyPvpActionResult(await hub.pvpAgentAction({ action: 'evaluate', apply: true }));
+  }
+  if ($('#btn-pvp-ag-sync')) {
+    $('#btn-pvp-ag-sync').onclick = async () => applyPvpActionResult(await hub.pvpAgentAction({ action: 'sync-game' }));
+  }
+  if ($('#btn-pvp-ag-top200')) {
+    $('#btn-pvp-ag-top200').onclick = async () => applyPvpActionResult(await hub.pvpAgentAction({ action: 'refresh-top200' }));
+  }
+  if ($('#btn-pvp-ag-ollama-refresh')) {
+    $('#btn-pvp-ag-ollama-refresh').onclick = async () => applyPvpActionResult(await hub.pvpAgentAction({ action: 'refresh-ollama' }));
+  }
+  if ($('#btn-pvp-ag-consult-ai')) {
+    $('#btn-pvp-ag-consult-ai').onclick = async () => {
+      pvpAiLastError = '';
+      await savePvpAgentConfigUi({});
+      const r = await hub.pvpAgentAction({ action: 'consult-ai', autoApply: !!$('#chk-pvp-ag-autoapply')?.checked });
+      if (r && !r.ok && r.error) {
+        pvpAiLastError = String(r.error);
+        addFarmEvent('info', `Agente PvP IA: ${r.error}`, 'c1');
+      } else {
+        pvpAiLastError = '';
+      }
+      applyPvpActionResult(r);
+    };
+  }
+  if ($('#btn-pvp-ag-copy-prompt')) {
+    $('#btn-pvp-ag-copy-prompt').onclick = () => {
+      const p = pvpAgentState?.promptPreview || '';
+      if (!p) return;
+      hub.copyText(p);
+      const b = $('#btn-pvp-ag-copy-prompt');
+      b.textContent = `✓ ~${pvpAgentState?.promptTokensEst || 0} tok`;
+      setTimeout(() => { b.textContent = 'Copiar Prompt'; }, 1600);
+    };
+  }
+  if ($('#btn-pvp-ag-apply-ext')) {
+    $('#btn-pvp-ag-apply-ext').onclick = async () => {
+      const raw = $('#txt-pvp-ag-ext-json')?.value || '';
+      const label = $('#inp-pvp-ag-ext-label')?.value?.trim() || 'externo-chat';
+      const r = await hub.pvpAgentAction({ action: 'apply-external-json', rawText: raw, modelLabel: label });
+      if (r?.ok && $('#txt-pvp-ag-ext-json')) $('#txt-pvp-ag-ext-json').value = '';
+      if (r && !r.ok && r.error) pvpAiLastError = String(r.error);
+      else pvpAiLastError = '';
+      applyPvpActionResult(r);
+    };
+  }
+  if ($('#btn-pvp-ag-clear-log')) {
+    $('#btn-pvp-ag-clear-log').onclick = async () => applyPvpActionResult(await hub.pvpAgentAction({ action: 'clear-log' }));
+  }
+  if ($('#btn-pvp-ag-reset-budget')) {
+    $('#btn-pvp-ag-reset-budget').onclick = async () => {
+      pvpAiLastError = '';
+      applyPvpActionResult(await hub.pvpAgentAction({ action: 'reset-ai-budget' }));
+    };
+  }
+  if ($('#btn-pvp-ag-toggle-autoqueue')) {
+    $('#btn-pvp-ag-toggle-autoqueue').onclick = async () => {
+      const nextVal = !(pvpAgentState?.live?.pvpAutoFila === true);
+      applyPvpActionResult(await hub.pvpAgentAction({ action: 'set-game-autoqueue', enabled: nextVal }));
+    };
+  }
+  [
+    '#chk-pvp-ag-autoapply', '#inp-pvp-ag-goal', '#inp-pvp-ag-min-matches',
+    '#inp-pvp-ag-streak', '#inp-pvp-ag-cooldown', '#sel-pvp-ag-provider',
+    '#sel-pvp-ag-mode', '#inp-pvp-ag-model', '#sel-pvp-ag-trigger',
+    '#inp-pvp-ag-maxcalls', '#inp-pvp-ag-maxtokens', '#inp-pvp-ag-everyn', '#inp-pvp-ag-minint', '#inp-pvp-ag-apikey',
+  ].forEach((sel) => {
+    const node = $(sel);
+    if (node) node.addEventListener('change', () => savePvpAgentConfigUi({}));
   });
 
   boot();

@@ -784,20 +784,161 @@
   }
 
   /**
+   * Avalia a saúde operacional em tempo real de uma conta (Local ou Mini-PC),
+   * detectando tela de Login, CAPTCHA/Turnstile, queda de WebSocket, travamento
+   * e estado da Fila Automática PvP na Conta 1.
+   */
+  function avaliarSaudeConta({
+    accountId = 'c1',
+    connected = false,
+    wsReady = false,
+    nick = '',
+    videoMode = 'headless',
+    connectedAt = 0,
+    lastWsMsgAt = 0,
+    lastProgressAt = 0,
+    updatedAt = 0,
+    loginRequired = false,
+    captchaRequired = false,
+    pageUrl = '',
+    pvpAutoFila = null,
+    pvpEmFila = null,
+    zone = '',
+    nowMs = Date.now(),
+  } = {}) {
+    const id = String(accountId || 'c1').toLowerCase();
+    const now = Number(nowMs) || Date.now();
+    const connAt = Number(connectedAt) || 0;
+    const msgAt = Number(lastWsMsgAt) || 0;
+    const refSignalAt = msgAt || Number(updatedAt) || connAt;
+    const lastSignalAgeSec = refSignalAt > 0 ? Math.max(0, Math.floor((now - refSignalAt) / 1000)) : null;
+    const cleanZone = String(zone || '');
+
+    const make = (state, status, ok, loggedIn, badge, detail) => ({
+      state,
+      status: normalizarStatus(status),
+      ok: !!ok,
+      loggedIn: !!loggedIn,
+      badge,
+      detail,
+      videoMode: String(videoMode || 'headless'),
+      pvpAutoFila: typeof pvpAutoFila === 'boolean' ? pvpAutoFila : null,
+      pvpEmFila: typeof pvpEmFila === 'boolean' ? pvpEmFila : null,
+      zone: cleanZone,
+      pageUrl: String(pageUrl || ''),
+      lastSignalAgeSec,
+      lastProgressAt: Number(lastProgressAt) || 0,
+      needsAttention: status === 'falha' || status === 'atencao',
+    });
+
+    if (!connected) {
+      return make('offline', 'pendente', false, false, 'Offline', 'Conta desconectada.');
+    }
+    if (captchaRequired) {
+      return make(
+        'captcha_required',
+        'falha',
+        false,
+        false,
+        'CAPTCHA',
+        'Verificação Turnstile/CAPTCHA aberta — abra Ver ou Print para concluir manualmente.',
+      );
+    }
+    if (loginRequired) {
+      return make(
+        'need_login',
+        'falha',
+        false,
+        false,
+        'Precisa Login',
+        'Conta parada na tela de login — abra Ver/Print para entrar ou puxe p/ Aqui.',
+      );
+    }
+    if (!wsReady || !String(nick || '').trim()) {
+      const ageConn = connAt > 0 ? Math.max(0, now - connAt) : 30_000;
+      if (ageConn < 25_000) {
+        return make('connecting', 'pendente', false, false, 'Conectando...', 'Aguardando login e WebSocket do jogo...');
+      }
+      return make(
+        'ws_offline',
+        'falha',
+        false,
+        false,
+        'Sem WebSocket',
+        'Sem WebSocket/personagem há mais de 25s (pode estar deslogada ou sem rede).',
+      );
+    }
+    if (msgAt > 0 && now - msgAt >= 120_000) {
+      return make(
+        'stalled',
+        'atencao',
+        false,
+        true,
+        'Sem sinal',
+        `Sem eventos do WebSocket há ${formatarDuracaoCurta(now - msgAt)} — verifique se a aba travou.`,
+      );
+    }
+    if (id === 'c1' && pvpAutoFila === false) {
+      return make(
+        'pvp_auto_off',
+        'atencao',
+        true,
+        true,
+        'Fila PvP OFF',
+        'Conta conectada, mas a Fila Automática PvP está desligada.',
+      );
+    }
+    const okDetail = id === 'c1' && pvpAutoFila === true
+      ? (pvpEmFila ? 'WebSocket OK · Na fila PvP' : 'WebSocket OK · Fila PvP ON')
+      : (cleanZone ? `WebSocket OK · ${cleanZone}` : 'WebSocket e farm ativos');
+    return make('healthy', 'concluido', true, true, 'Rodando OK', okDetail);
+  }
+
+  /**
    * Gera lista enxuta e priorizada de alertas sem poluir a tela.
    */
   function construirAlertasPrioritarios({ accounts = [], redemptions = [], maxItems = 6 } = {}) {
     const alerts = [];
     const seen = new Set();
-    const push = (priority, status, scope, text) => {
+    const push = (priority, status, scope, text, extra = null) => {
       const k = `${status}|${scope}|${text}`;
       if (seen.has(k)) return;
       seen.add(k);
-      alerts.push({ priority, status: normalizarStatus(status), scope, text });
+      alerts.push({
+        priority,
+        status: normalizarStatus(status),
+        scope,
+        text,
+        ...(extra && typeof extra === 'object' ? extra : {}),
+      });
     };
 
     for (const acc of accounts) {
       const code = String(acc.id || '').toUpperCase();
+      const hostTag = acc.source === 'mini-pc' ? 'Mini-PC' : 'PC';
+      const h = acc.health;
+      if (acc.connected && h && (h.state === 'captcha_required' || h.state === 'need_login' || h.state === 'ws_offline')) {
+        push(0, 'falha', `${code}·${hostTag}`, h.detail, {
+          accountId: String(acc.id || '').toLowerCase(),
+          source: acc.source || 'local',
+          healthState: h.state,
+          jumpTab: acc.source === 'mini-pc' ? 'minipc' : 'rotina',
+        });
+      } else if (acc.connected && h && h.state === 'stalled') {
+        push(1, 'atencao', `${code}·${hostTag}`, h.detail, {
+          accountId: String(acc.id || '').toLowerCase(),
+          source: acc.source || 'local',
+          healthState: h.state,
+          jumpTab: acc.source === 'mini-pc' ? 'minipc' : 'rotina',
+        });
+      } else if (acc.connected && h && h.state === 'pvp_auto_off') {
+        push(1, 'atencao', `${code}·${hostTag}`, 'Fila Automática PvP desligada — clique para verificar/ativar.', {
+          accountId: String(acc.id || '').toLowerCase(),
+          source: acc.source || 'local',
+          healthState: h.state,
+          jumpTab: acc.source === 'mini-pc' ? 'minipc' : 'pvpagent',
+        });
+      }
       if (acc.vip?.expirandoEmBreve) {
         push(1, 'atencao', code, `VIP: ${acc.vip.detalhe}`);
       } else if (acc.connected && acc.wsReady && acc.vip && !acc.vip.ativo) {
@@ -865,6 +1006,7 @@
     avaliarVotoIdleHub,
     avaliarPocoesERevive,
     avaliarVipConta,
+    avaliarSaudeConta,
     ehContaOuZonaOutland,
     registrarDropsItens,
     sincronizarInventarioDrops,

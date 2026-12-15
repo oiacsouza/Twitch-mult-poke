@@ -102,6 +102,14 @@
         const dPrTxt = dPr ? ` (${dPr > 0 ? '+' : ''}${dPr})` : '';
         const wrTxt = pvp.winrate != null ? `${(pvp.winrate * 100).toFixed(1)}%` : '--';
         const sessTxt = pvp.sessaoV != null || pvp.sessaoD != null ? ` · Sessão ${pvp.sessaoV || 0}V/${pvp.sessaoD || 0}D` : '';
+        const ag = snap.pvpAgent;
+        const agBs = ag?.budgetStatus;
+        const agTokTxt = agBs && !agBs.isFree && agBs.maxTokens
+          ? ` · Tok ${fmtCompact(agBs.tokensToday)}/${fmtCompact(agBs.maxTokens)} (${agBs.tokensPct}%)`
+          : '';
+        const agTxt = ag
+          ? `<div class="hud-muted">Agente: ${ag.enabled ? (ag.autoApply ? 'Auto ON' : 'Monitor ON') : 'OFF'} · Fila ${ag.pvpAutoFila ? 'ON' : 'OFF'}${esc(agTokTxt)}</div>`
+          : '';
         pvpBadge.textContent = pvp.emFila ? 'Na fila' : (pvp.tierNome || 'Ativo');
         pvpBody.innerHTML = `
           <div class="hud-row">
@@ -109,6 +117,7 @@
             <span class="st-pill ${dPos >= 0 ? 'st-concluido' : 'st-falha'}">WR ${wrTxt}</span>
           </div>
           <div class="hud-muted">${esc(pvp.nick || '')}${esc(sessTxt)}</div>
+          ${agTxt}
         `;
       } else {
         pvpBadge.textContent = '--';
@@ -122,6 +131,10 @@
     } else {
       accHost.innerHTML = accs.map((a) => {
         const hostTag = a.source === 'mini-pc' ? 'Mini' : (a.connected ? 'PC' : 'Off');
+        const h = a.health;
+        const hAlert = a.connected && h && h.state !== 'healthy'
+          ? ` <span class="st-pill ${h.status === 'falha' ? 'st-falha' : (h.status === 'atencao' ? 'st-atencao' : 'st-pendente')}">${esc(h.badge || 'Atenção')}</span>`
+          : '';
         const vipTxt = a.vip?.ativo
           ? (a.vip.permanente ? 'VIP ∞' : (a.vip.expirandoEmBreve ? `VIP ! ${esc(a.vipShort || '')}` : `VIP ${esc(a.vipShort || '')}`))
           : (a.connected ? 'Sem VIP' : '—');
@@ -129,7 +142,7 @@
         const rate = a.goldH != null ? `${a.goldH >= 0 ? '+' : ''}${fmtCompact(a.goldH)}/h` : '--';
         return `
           <div class="hud-row">
-            <span><b>${esc(a.id.toUpperCase())}</b> ${esc(a.nick || a.label)} <span class="hud-muted">(${hostTag})</span></span>
+            <span><b>${esc(a.id.toUpperCase())}</b> ${esc(a.nick || a.label)} <span class="hud-muted">(${hostTag})</span>${hAlert}</span>
             <span><span class="hud-muted">${esc(rate)}</span> <span class="st-pill ${vipCls}">${vipTxt}</span></span>
           </div>
         `;

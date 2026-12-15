@@ -103,6 +103,7 @@
         <button class="tab-btn active" data-tab="radar">Radar</button>
         <button class="tab-btn" data-tab="farm">Farm</button>
         <button class="tab-btn" data-tab="rotina">Rotinas</button>
+        <button class="tab-btn" data-tab="pvp">PvP IA</button>
         <button class="tab-btn" data-tab="bonus">Bônus</button>
         <button class="tab-btn" data-tab="calc">Calc</button>
         <button class="tab-btn" data-tab="minipc">Mini-PC</button>
@@ -648,13 +649,15 @@
 
           <div class="card">
             <div class="card-head">
-              <span class="card-title">Transferência Rápida</span>
+              <span class="card-title">Transferência &amp; Confirmação de Farm</span>
             </div>
             <div class="row" style="gap:6px;">
               <button id="btn-mini-preset-day" class="sm primary">Dia (C1 Aqui · C2–C4 lá)</button>
               <button id="btn-mini-preset-sleep" class="sm">Dormir (C1–C4 lá)</button>
               <button id="btn-mini-hide-all" class="sm ghost">Ocultar lá</button>
+              <button id="btn-mini-clean-cache" class="sm ghost" title="Limpa cache HTTP de todas as contas no Mini-PC sem deslogar">🧹 Cache lá</button>
             </div>
+            <div id="mini-verify-banner" style="display:none; margin-top:8px;"></div>
             <div id="mini-accounts-list" class="rule-list" style="margin-top:8px;">
               <div class="muted">Conecte ao Mini-PC acima para gerenciar as contas pela LAN.</div>
             </div>
@@ -893,6 +896,164 @@
             </div>
           </div>
         </div>
+
+        <!-- ABA 8: AGENTE PVP TOP 500 (0-TOKEN + TROCA DE MODELOS) -->
+        <div class="tab-pane" id="tab-pvp">
+          <div class="card radar-hero">
+            <div class="card-head">
+              <span class="card-title">Agente PvP · Rumo ao Top <span id="pvp-ag-goal-label">500</span></span>
+              <span class="st-pill pendente" id="pvp-ag-status-pill">Pausado</span>
+            </div>
+            <div class="muted" style="margin-bottom:6px;">
+              🛡️ <b>Trava segura:</b> altera <b>apenas as casas (0–29)</b> dos 5 Pokémon já escalados no time PvP (nunca troca Pokémon do time).
+            </div>
+            <div id="pvp-ag-rank-summary" class="verdict-box muted" style="margin-bottom:7px;">
+              Conecte a conta C1 para sincronizar time PvP, casas e histórico.
+            </div>
+            <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
+              <button id="btn-pvp-ag-toggle" class="sm primary" style="flex:1;">Ativar Agente</button>
+              <button id="btn-pvp-ag-eval" class="sm cyan" title="Avalia UCB1 + Top 200 (0 tokens) e aplica se houver melhora">Otimizar (0 tok)</button>
+              <button id="btn-pvp-ag-sync" class="sm" title="Sincronizar time PvP do jogo e Tracker">Sync</button>
+            </div>
+            <div class="row between" style="margin-bottom:7px;">
+              <label class="chk" title="Envia pvp.time.salvar automaticamente entre partidas">
+                <input type="checkbox" id="chk-pvp-ag-autoapply"> Auto-aplicar casas
+              </label>
+              <button id="btn-pvp-ag-top200" class="sm ghost" title="Baixar formações mais recentes do Top 200 (PokePocket)">Atualizar Top 200</button>
+            </div>
+            <div class="row between" style="margin-bottom:7px; padding:5px 7px; background:var(--bg); border:1px solid var(--border); border-radius:7px;">
+              <span class="muted" id="pvp-ag-autoqueue-status">Auto-Fila do jogo: aguardando sync</span>
+              <button id="btn-pvp-ag-toggle-autoqueue" class="sm ghost" title="Liga ou desliga a Auto-Fila PvP dentro do jogo">Ligar Auto-Fila</button>
+            </div>
+            <div id="pvp-ag-board" class="pvp-board-wrap"></div>
+            <div id="pvp-ag-team-stats" class="feed-list" style="margin-top:7px;"></div>
+            <details class="card-fold" style="margin-top:8px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Regras do Motor Local (0 tokens)</span>
+                <span class="muted" id="pvp-ag-top200-tag">Top 200: --</span>
+              </summary>
+              <div class="fold-body">
+                <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+                  <label class="field"><span>Meta Rank</span><input id="inp-pvp-ag-goal" type="number" min="1" max="5000" value="500"></label>
+                  <label class="field"><span>Partidas mín/teste</span><input id="inp-pvp-ag-min-matches" type="number" min="1" max="20" value="3"></label>
+                  <label class="field"><span>Trocar após derrotas</span><input id="inp-pvp-ag-streak" type="number" min="1" max="10" value="2"></label>
+                  <label class="field"><span>Cooldown troca (s)</span><input id="inp-pvp-ag-cooldown" type="number" min="5" max="300" value="20"></label>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Modelo &amp; Memória Compartilhada</span>
+              <span class="badge" id="pvp-ag-budget-badge">0/5 hoje</span>
+            </div>
+            <div class="muted" style="margin-bottom:7px;">
+              Troque entre Motor Local, Ollama, Claude, Codex ou Gemini quando quiser — todos leem e gravam a mesma memória (<code>memory.json</code> + <code>playbook.md</code>).
+            </div>
+            <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+              <label class="field">
+                <span>Provedor / Modelo</span>
+                <select id="sel-pvp-ag-provider">
+                  <option value="local">Motor Local (0 tokens)</option>
+                  <option value="ollama">Ollama Local (0 pagos)</option>
+                  <option value="claude">Claude (Anthropic)</option>
+                  <option value="codex">Codex / OpenAI</option>
+                  <option value="gemini">Gemini (Google)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Modo de Execução</span>
+                <select id="sel-pvp-ag-mode">
+                  <option value="api">API Direta</option>
+                  <option value="cli">CLI Local (Assinatura)</option>
+                </select>
+              </label>
+              <label class="field full">
+                <span>Nome do Modelo (opcional)</span>
+                <input id="inp-pvp-ag-model" type="text" list="pvp-ag-model-list" placeholder="Ex: qwen2.5:7b, claude-sonnet-4-6, gpt-4o-mini, gemini-2.5-flash">
+                <datalist id="pvp-ag-model-list"></datalist>
+              </label>
+              <label class="field">
+                <span>Gatilho IA</span>
+                <select id="sel-pvp-ag-trigger">
+                  <option value="manual">Manual (0 auto)</option>
+                  <option value="loss_streak">Após derrotas seguidas</option>
+                  <option value="every_n">A cada N partidas</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Máx. chamadas / dia</span>
+                <input id="inp-pvp-ag-maxcalls" type="number" min="0" max="50" value="5">
+              </label>
+              <label class="field">
+                <span>Limite tokens / dia (0=livre)</span>
+                <input id="inp-pvp-ag-maxtokens" type="number" min="0" max="1000000" step="500" value="25000">
+              </label>
+              <label class="field">
+                <span>A cada N partidas</span>
+                <input id="inp-pvp-ag-everyn" type="number" min="3" max="100" value="10">
+              </label>
+              <label class="field">
+                <span>Intervalo mín. (min)</span>
+                <input id="inp-pvp-ag-minint" type="number" min="5" max="1440" value="30">
+              </label>
+              <label class="field full" id="wrap-pvp-ag-apikey">
+                <span>API Key (<span id="lbl-pvp-ag-key-provider">provedor</span> · <span id="lbl-pvp-ag-key-status">não salva</span>)</span>
+                <input id="inp-pvp-ag-apikey" type="password" placeholder="Cole nova API key (salva só localmente no app)">
+              </label>
+            </div>
+            <div class="row nowrap" style="gap:6px; margin-top:8px;">
+              <button id="btn-pvp-ag-consult-ai" class="sm primary" style="flex:1;">Consultar IA (~<span id="pvp-ag-prompt-tok">0</span> tok)</button>
+              <button id="btn-pvp-ag-copy-prompt" class="sm" title="Copia resumo ultra-enxuto para colar em qualquer chat (0 gasto API)">Copiar Prompt</button>
+              <button id="btn-pvp-ag-ollama-refresh" class="sm ghost" title="Detectar modelos instalados no Ollama">↻ Ollama</button>
+            </div>
+            <div id="pvp-ag-ai-feedback" class="verdict-box muted" style="margin-top:7px;">Nenhuma consulta feita ainda.</div>
+            <div id="pvp-ag-token-monitor" class="token-monitor-box" style="margin-top:8px;">
+              <div class="row between" style="margin-bottom:4px;">
+                <span><b>Monitor de Limite de Tokens (Hoje)</b></span>
+                <button id="btn-pvp-ag-reset-budget" class="sm ghost" title="Zerar contador de chamadas e tokens de hoje">Zerar Hoje</button>
+              </div>
+              <div id="pvp-ag-token-bars" class="muted">Carregando consumo...</div>
+              <div id="pvp-ag-token-history" class="feed-list" style="margin-top:5px;"></div>
+            </div>
+            <details class="card-fold" style="margin-top:8px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Colar Resposta JSON (Chat Externo / Antigravity)</span>
+                <span class="muted">0 tokens API</span>
+              </summary>
+              <div class="fold-body">
+                <textarea id="txt-pvp-ag-ext-json" rows="3" style="width:100%; resize:vertical;" placeholder='Cole aqui {"casas":[...],"regra":"...","motivo":"..."}'></textarea>
+                <div class="row between">
+                  <input id="inp-pvp-ag-ext-label" type="text" value="antigravity-chat" placeholder="Nome do modelo" style="flex:1;">
+                  <button id="btn-pvp-ag-apply-ext" class="sm primary">Salvar na Memória &amp; Aplicar</button>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Formações &amp; Top 200 (Winrate)</span>
+              <span class="badge" id="pvp-ag-forms-count">0</span>
+            </div>
+            <div id="pvp-ag-top200-hints" class="muted" style="margin-bottom:6px;"></div>
+            <div id="pvp-ag-formations-list" class="feed-list">
+              <div class="muted">Aguardando sincronização do time PvP.</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Lições Aprendidas &amp; Log</span>
+              <button id="btn-pvp-ag-clear-log" class="sm ghost">Limpar</button>
+            </div>
+            <div id="pvp-ag-learnings-list" class="feed-list" style="margin-bottom:6px;"></div>
+            <div id="pvp-ag-log-list" class="feed-list">
+              <div class="muted">Sem ações registradas ainda.</div>
+            </div>
+          </div>
+        </div>
       </div>
     </aside>
   </main>
@@ -902,6 +1063,7 @@
   <script src="../shared/routines.js"></script>
   <script src="../shared/house-seller.js"></script>
   <script src="../shared/aoe-goal.js"></script>
+  <script src="../shared/pvp-optimizer.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

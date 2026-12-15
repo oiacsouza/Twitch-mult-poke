@@ -32,6 +32,11 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
     ipcRenderer.on('hub:game-loaded', fn);
     return () => ipcRenderer.removeListener('hub:game-loaded', fn);
   },
+  onOpenTab: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:open-tab', fn);
+    return () => ipcRenderer.removeListener('hub:open-tab', fn);
+  },
   clearCache: (accountId) => ipcRenderer.invoke('hub:clear-cache', accountId),
   reloadGame: (accountId) => ipcRenderer.invoke('hub:reload-game', accountId),
   getMetrics: () => ipcRenderer.invoke('hub:get-metrics'),
@@ -80,6 +85,14 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
     return () => ipcRenderer.removeListener('hub:house-state', fn);
   },
   houseSellerAction: (payload) => ipcRenderer.invoke('hub:house-action', payload),
+  // Agente PvP Top 500 (0-token local + troca de modelos com memória compartilhada)
+  pvpAgentGetState: () => ipcRenderer.invoke('hub:pvp-agent-get-state'),
+  pvpAgentAction: (payload) => ipcRenderer.invoke('hub:pvp-agent-action', payload),
+  onPvpAgentState: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:pvp-agent-state', fn);
+    return () => ipcRenderer.removeListener('hub:pvp-agent-state', fn);
+  },
   // Relatório Flutuante (Overlay HUD)
   overlayAction: (payload) => ipcRenderer.invoke('hub:overlay-action', payload),
   loadPokedex: () => ipcRenderer.invoke('hub:load-pokedex'),

@@ -35,6 +35,11 @@ async function run() {
       sendInput: (b) => ({ ok: true, x: b.x, y: b.y }),
       getAutoSell: (accId) => ({ updatedAt: 123, accounts: { [accId || 'c2']: { rule: { enabled: true } } } }),
       handleAutoSell: (b) => ({ actionOk: b.action, accounts: b.accounts || {} }),
+      getRoutines: () => ({
+        ok: true,
+        accounts: [{ id: 'c1', connected: true, wsReady: true, health: { state: 'healthy', status: 'concluido', needsAttention: false } }],
+      }),
+      handleRoutines: (b) => ({ ok: true, action: b.action, accountId: b.accountId }),
     },
   });
 
@@ -71,7 +76,19 @@ async function run() {
     assert.strictEqual(asPost.ok, true);
     assert.strictEqual(asPost.actionOk, 'merge-state');
 
-    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, connect/disconnect/snapshot/autosell=OK)`);
+    const cmdCache = await lan.callLanApi(endpoint, secret, '/api/command', 'POST', { action: 'clean-cache' });
+    assert.strictEqual(cmdCache.ok, true);
+    assert.strictEqual(cmdCache.cmdOk, 'clean-cache');
+
+    const rtGet = await lan.callLanApi(endpoint, secret, '/api/routines', 'GET');
+    assert.strictEqual(rtGet.ok, true);
+    assert.strictEqual(rtGet.accounts[0].health.state, 'healthy');
+
+    const rtPost = await lan.callLanApi(endpoint, secret, '/api/routines', 'POST', { action: 'set-automation', accountId: 'c1', patch: { pvpAutoFila: true } });
+    assert.strictEqual(rtPost.ok, true);
+    assert.strictEqual(rtPost.action, 'set-automation');
+
+    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, connect/disconnect/snapshot/autosell/routines/command=OK)`);
   } finally {
     srv.close();
   }

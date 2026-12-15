@@ -15,6 +15,11 @@ pokeidle-mini-config.json
 *.log
 npm-debug.log*
 
+# Runtime caches
+pokeidle-hub/data/pvp-agent/top200-cache.json
+pokeidle-hub/data/pvp-agent/memory.json
+pokeidle-hub/data/pvp-agent/playbook.md
+
 # OS files
 Thumbs.db
 .DS_Store

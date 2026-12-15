@@ -15,10 +15,18 @@
     button.on { background: #5a2b4d; border-color: #df82c2; color: #fff; }
     button.danger { border-color: #6b2935; color: #ffb3bf; }
     .tag { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #211520; border: 1px solid #3b2637; color: #cfbcc8; }
-    .body { flex: 1; display: flex; flex-direction: column; padding: 8px 10px; gap: 8px; overflow: hidden; }
+    .pill { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; border: 1px solid #3b2637; background: #211520; color: #cfbcc8; }
+    .pill.ok { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; }
+    .pill.pend { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); color: #fcd34d; }
+    .pill.warn { background: rgba(249, 115, 22, 0.18); border-color: rgba(249, 115, 22, 0.45); color: #fdba74; }
+    .pill.err { background: rgba(244, 63, 94, 0.2); border-color: rgba(244, 63, 94, 0.5); color: #fda4af; }
+    .alert-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 6px; background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.42); font-size: 11px; color: #ffd4dc; }
+    .alert-strip.warn { background: rgba(249, 115, 22, 0.14); border-color: rgba(249, 115, 22, 0.42); color: #ffdfba; }
+    .body { flex: 1; display: flex; flex-direction: column; padding: 8px 10px; gap: 7px; overflow: hidden; }
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
     .card { background: #181017; border: 1px solid #33212f; border-radius: 6px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; }
     .card.active { border-color: #d479b6; }
+    .card.err { border-color: #be364e; background: #1e1016; }
     .card.off { opacity: 0.72; }
     .muted { color: #a792a0; font-size: 11px; }
     .lan-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #16141d; border: 1px solid #323754; border-radius: 6px; padding: 6px 9px; font-size: 11px; }
@@ -33,6 +41,7 @@
   <div class="bar">
     <div class="row">
       <span class="tag">🐧 <b>Mini-PC Leve</b></span>
+      <span id="m-health-summary" class="pill pend">Verificando...</span>
       <span class="tag" title="Lives e bônus da Kick ficam exclusivamente no PC Principal (Conta 1)">Sem Kick · LAN OK</span>
       <span id="m-metrics" class="tag">RAM: -- · CPU: --%</span>
     </div>
@@ -43,6 +52,8 @@
       <label class="chk" title="Carrega Rotom Sniper nas contas; desligado por padrão no Mini-PC para economizar RAM/CPU">
         <input type="checkbox" id="chk-rotom" /> Rotom
       </label>
+      <button id="btn-clean-cache" title="Limpa cache HTTP de todas as contas sem deslogar para reduzir RAM">🧹 RAM</button>
+      <button id="btn-reload-stalled" title="Recarrega apenas contas travadas ou sem WebSocket (nunca fecha telas de Login/CAPTCHA)">🩺 Destravar</button>
       <button id="btn-ultra" class="on">🍃 CPU Leve (~4 FPS)</button>
       <button id="btn-hide-all">🙈 Ocultar Todas</button>
     </div>
@@ -58,6 +69,8 @@
         <button id="btn-copy-lan">📋 Copiar IP + Token</button>
       </div>
     </div>
+
+    <div id="health-banner" class="alert-strip" style="display:none;"></div>
 
     <div id="cards" class="grid"></div>
 

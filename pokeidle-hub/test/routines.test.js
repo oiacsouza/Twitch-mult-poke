@@ -294,4 +294,53 @@ test('Kick gera ULID válido (26 chars Crockford Base32) para transaction_id e r
   assert.strictEqual(twitchKick.selecionarAlvosKick({ rewards, balance: 200, canal: 'cogu', ledger, allowedKickBonuses: ['xp'], nowMs: now + 120_000 }).length, 1);
 });
 
+test('Saúde da conta detecta Login, CAPTCHA, WS offline, travamento, Fila PvP OFF e alerta prioritário Mini-PC', () => {
+  const t = 1_700_000_500_000;
+  assert.strictEqual(routines.avaliarSaudeConta({ accountId: 'c1', connected: false, nowMs: t }).state, 'offline');
+  assert.strictEqual(routines.avaliarSaudeConta({ accountId: 'c1', connected: true, captchaRequired: true, nowMs: t }).state, 'captcha_required');
+  assert.strictEqual(routines.avaliarSaudeConta({ accountId: 'c1', connected: true, loginRequired: true, nowMs: t }).state, 'need_login');
+  assert.strictEqual(routines.avaliarSaudeConta({ accountId: 'c1', connected: true, wsReady: false, connectedAt: t - 5000, nowMs: t }).state, 'connecting');
+  assert.strictEqual(routines.avaliarSaudeConta({ accountId: 'c1', connected: true, wsReady: false, connectedAt: t - 35_000, nowMs: t }).state, 'ws_offline');
+  assert.strictEqual(routines.avaliarSaudeConta({ accountId: 'c1', connected: true, wsReady: true, nick: 'sucodesaco', lastWsMsgAt: t - 180_000, nowMs: t }).state, 'stalled');
+
+  const c1NoAuto = routines.avaliarSaudeConta({
+    accountId: 'c1',
+    connected: true,
+    wsReady: true,
+    nick: 'sucodesaco',
+    lastWsMsgAt: t - 4000,
+    pvpAutoFila: false,
+    nowMs: t,
+  });
+  assert.strictEqual(c1NoAuto.state, 'pvp_auto_off');
+  assert.strictEqual(c1NoAuto.status, 'atencao');
+
+  const c1Ok = routines.avaliarSaudeConta({
+    accountId: 'c1',
+    connected: true,
+    wsReady: true,
+    nick: 'sucodesaco',
+    lastWsMsgAt: t - 2000,
+    pvpAutoFila: true,
+    pvpEmFila: true,
+    nowMs: t,
+  });
+  assert.strictEqual(c1Ok.state, 'healthy');
+  assert.strictEqual(c1Ok.status, 'concluido');
+
+  const alertas = routines.construirAlertasPrioritarios({
+    accounts: [{
+      id: 'c1',
+      connected: true,
+      wsReady: false,
+      source: 'mini-pc',
+      health: routines.avaliarSaudeConta({ accountId: 'c1', connected: true, loginRequired: true, nowMs: t }),
+    }],
+  });
+  assert.ok(alertas.length >= 1);
+  assert.strictEqual(alertas[0].status, 'falha');
+  assert.strictEqual(alertas[0].scope, 'C1·Mini-PC');
+  assert.strictEqual(alertas[0].healthState, 'need_login');
+});
+
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);
