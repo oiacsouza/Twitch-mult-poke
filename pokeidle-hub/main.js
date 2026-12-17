@@ -9,6 +9,7 @@ const twitchKick = require('./shared/twitch-kick-service');
 const towerCounter = require('./shared/tower-counter');
 const houseSeller = require('./shared/house-seller');
 const aoeGoal = require('./shared/aoe-goal');
+const eventXpFarm = require('./shared/event-xp-farm');
 const { PvpAgentService } = require('./shared/pvp-agent-service');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
@@ -240,6 +241,258 @@ let routineTickBusy = false;
 // ── Auto-Counter da Torre (Somente Equipe · team.active) ─────────────────────
 let towerConfig = towerCounter.normalizarConfigTorre(towerCounter.DEFAULT_TOWER_CONFIG);
 let aoeGoalConfig = aoeGoal.normalizarConfigMetaAoe(aoeGoal.DEFAULT_AOE_GOAL_CONFIG);
+
+// ── Automação Evento XP (Contas Alternativas C2–C4) ─────────────────────────
+let eventXpConfig = eventXpFarm.normalizarConfigEventoXp(eventXpFarm.DEFAULT_EVENT_XP_CONFIG);
+let huntsCatalogCache = [];
+let eventXpRememberedHome = {};
+let remoteMiniEventXp = null;
+let eventXpTickTimer = null;
+const eventXpLog = [];
+function createEmptyEventXpRuntime() {
+  return {
+    rememberedHomeSlug: '',
+    extBestXpSlug: '',
+    lastAutoXpSlug: '',
+    swappedToXp: false,
+    lastSwitchAt: 0,
+    lastPlan: null,
+    updatedAt: 0,
+  };
+}
+const eventXpRuntimeByAccount = {
+  c2: createEmptyEventXpRuntime(),
+  c3: createEmptyEventXpRuntime(),
+  c4: createEmptyEventXpRuntime(),
+};
+
+function getEventXpRuntime(accId) {
+  const id = String(accId || 'c2').toLowerCase();
+  if (!eventXpRuntimeByAccount[id]) eventXpRuntimeByAccount[id] = createEmptyEventXpRuntime();
+  return eventXpRuntimeByAccount[id];
+}
+
+function appendEventXpLog(text) {
+  const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  eventXpLog.unshift({ hora, text: String(text || '') });
+  if (eventXpLog.length > 30) eventXpLog.pop();
+}
+
+function getLatestServerEventFromLocal() {
+  let latestRaw = null;
+  let offsetMs = 0;
+  let bestAt = 0;
+  for (const s of ACCOUNT_SLOTS) {
+    const acc = accounts.get(s.id);
+    const rt = getRoutineRuntime(s.id);
+    if (!acc?.connected) continue;
+    if ((rt.updatedAt || 0) >= bestAt && rt.evento !== undefined) {
+      bestAt = rt.updatedAt || 0;
+      latestRaw = rt.evento || null;
+      offsetMs = Number(rt.serverOffsetMs) || 0;
+    }
+  }
+  const serverNowMs = Date.now() - offsetMs;
+  return eventXpFarm.normalizarEventoAtivo(latestRaw, serverNowMs);
+}
+
+function executarPassoEventoXpConta(accId) {
+  const id = String(accId || '').toLowerCase();
+  if (!eventXpFarm.ALT_ACCOUNT_IDS.includes(id)) return { action: 'none', reason: 'Conta fora de C2–C4.' };
+  const acc = accounts.get(id);
+  const rt = getRoutineRuntime(id);
+  const rtEx = getEventXpRuntime(id);
+  const connected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+  const wsReady = !!acc?.telemetry?.wsReady;
+  const serverNowMs = Date.now() - (Number(rt.serverOffsetMs) || 0);
+  const eventoInfo = rt.evento
+    ? eventXpFarm.normalizarEventoAtivo(rt.evento, serverNowMs)
+    : getLatestServerEventFromLocal();
+
+  if (rtEx.extBestXpSlug) {
+    rtEx.lastAutoXpSlug = rtEx.extBestXpSlug;
+  }
+  const rememberedHomeSlug = eventXpRememberedHome[id] || rtEx.rememberedHomeSlug || '';
+
+  const plan = eventXpFarm.planejarAcaoContaEventoXp({
+    accountId: id,
+    config: eventXpConfig,
+    runtime: {
+      connected,
+      wsReady,
+      level: Number(rt.level || acc?.telemetry?.player?.level || 0) || 1,
+      huntSlug: String(rt.zone || acc?.telemetry?.zone || ''),
+      inTower: !!rt.inTower,
+      inSafari: !!rt.inSafari,
+      inBoss: !!rt.inBoss,
+      inMistico: !!rt.inMistico,
+      extBestXpSlug: rtEx.extBestXpSlug || '',
+      lastAutoXpSlug: rtEx.lastAutoXpSlug || '',
+      rememberedHomeSlug,
+      swappedToXp: !!rtEx.swappedToXp,
+      lastSwitchAt: Number(rtEx.lastSwitchAt) || 0,
+    },
+    eventoInfo,
+    huntsCatalog: huntsCatalogCache,
+    nowMs: Date.now(),
+  });
+
+  if (plan.rememberSlug && plan.rememberSlug !== eventXpRememberedHome[id]) {
+    eventXpRememberedHome[id] = plan.rememberSlug;
+    rtEx.rememberedHomeSlug = plan.rememberSlug;
+    persistirEstadoContasConfig();
+  }
+
+  if (plan.action === 'switch_xp' && plan.targetSlug && acc?.view && !acc.view.webContents.isDestroyed()) {
+    rtEx.swappedToXp = true;
+    rtEx.lastSwitchAt = Date.now();
+    acc.view.webContents.send('game:command', 'select-hunt', { slug: plan.targetSlug });
+    appendEventXpLog(`${id.toUpperCase()} → Farm XP (${plan.targetSlug}) · ${plan.reason}`);
+  } else if (plan.action === 'switch_home' && plan.targetSlug && acc?.view && !acc.view.webContents.isDestroyed()) {
+    rtEx.swappedToXp = false;
+    rtEx.lastSwitchAt = Date.now();
+    acc.view.webContents.send('game:command', 'select-hunt', { slug: plan.targetSlug });
+    appendEventXpLog(`${id.toUpperCase()} → Farm Padrão (${plan.targetSlug}) · ${plan.reason}`);
+  }
+
+  rtEx.lastPlan = plan;
+  rtEx.updatedAt = Date.now();
+  return plan;
+}
+
+function tickEventXpFarmMain() {
+  if (IS_SMOKE) return;
+  let changed = false;
+  for (const id of eventXpFarm.ALT_ACCOUNT_IDS) {
+    const acc = accounts.get(id);
+    if (!acc?.connected) continue;
+    const prevAction = getEventXpRuntime(id).lastPlan?.action || 'none';
+    const prevMode = getEventXpRuntime(id).lastPlan?.targetMode || '';
+    const prevSlug = getRoutineRuntime(id).zone || '';
+    const plan = executarPassoEventoXpConta(id);
+    if (plan.action === 'switch_xp' || plan.action === 'switch_home' || plan.action === 'remember_home' || plan.targetMode !== prevMode || prevAction !== plan.action || prevSlug !== (getRoutineRuntime(id).zone || '')) {
+      changed = true;
+    }
+  }
+  if (changed) broadcastEventXpState();
+}
+
+function buildLocalEventXpSnapshot() {
+  const localEv = getLatestServerEventFromLocal();
+  const byAcc = {};
+  for (const id of eventXpFarm.ALT_ACCOUNT_IDS) {
+    const acc = accounts.get(id);
+    const rt = getRoutineRuntime(id);
+    const rtEx = getEventXpRuntime(id);
+    const connected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+    const wsReady = !!acc?.telemetry?.wsReady;
+    const accCfg = eventXpConfig.accounts[id];
+    const resolvedXp = eventXpFarm.resolverHuntXp({
+      accConfig: accCfg,
+      huntsCatalog: huntsCatalogCache,
+      trainerLevel: Number(rt.level || acc?.telemetry?.player?.level || 1),
+      extBestSlug: rtEx.extBestXpSlug || '',
+      lastAutoXpSlug: rtEx.lastAutoXpSlug || '',
+    });
+    const decision = eventXpFarm.avaliarDecisaoEvento({
+      config: eventXpConfig,
+      accountId: id,
+      eventoInfo: rt.evento ? eventXpFarm.normalizarEventoAtivo(rt.evento, Date.now() - (Number(rt.serverOffsetMs) || 0)) : localEv,
+    });
+    byAcc[id] = {
+      accountId: id,
+      label: ACCOUNT_SLOTS.find((s) => s.id === id)?.label || id.toUpperCase(),
+      source: IS_MINI ? 'mini-pc' : 'local',
+      connected,
+      wsReady,
+      nick: String(rt.nick || acc?.telemetry?.player?.nick || ''),
+      level: Number(rt.level || acc?.telemetry?.player?.level || 0),
+      currentHuntSlug: String(rt.zone || acc?.telemetry?.zone || ''),
+      outlandTier: Number(rt.outlandTier) || 0,
+      inTower: !!rt.inTower,
+      inSafari: !!rt.inSafari,
+      inBoss: !!rt.inBoss,
+      homeHuntSlug: accCfg.homeHuntSlug || eventXpRememberedHome[id] || rtEx.rememberedHomeSlug || '',
+      xpHuntSlugResolved: resolvedXp.slug || '',
+      xpHuntSource: resolvedXp.source || 'none',
+      xpHuntError: resolvedXp.error || null,
+      swappedToXp: !!rtEx.swappedToXp,
+      targetMode: decision.targetMode,
+      reason: rtEx.lastPlan?.reason || decision.reason,
+      updatedAt: rtEx.updatedAt || rt.updatedAt || 0,
+    };
+  }
+  return {
+    updatedAt: Date.now(),
+    isMini: IS_MINI,
+    config: eventXpFarm.normalizarConfigEventoXp(eventXpConfig),
+    evento: localEv,
+    huntsCount: huntsCatalogCache.length,
+    huntsCatalog: huntsCatalogCache,
+    rememberedHome: { ...eventXpRememberedHome },
+    accounts: byAcc,
+    log: eventXpLog.slice(0, 20),
+  };
+}
+
+function buildCombinedEventXpSnapshot() {
+  const local = buildLocalEventXpSnapshot();
+  if (IS_MINI || !remoteMiniEventXp) return local;
+  const remAccs = remoteMiniEventXp.accounts && typeof remoteMiniEventXp.accounts === 'object'
+    ? remoteMiniEventXp.accounts
+    : {};
+  const mergedAccs = { ...local.accounts };
+  for (const id of eventXpFarm.ALT_ACCOUNT_IDS) {
+    const loc = local.accounts[id];
+    const rem = remAccs[id];
+    if (!loc?.connected && rem?.connected) {
+      mergedAccs[id] = { ...rem, source: 'mini-pc' };
+    }
+  }
+  let mergedEv = local.evento;
+  if (!mergedEv?.active && remoteMiniEventXp.evento?.active) {
+    mergedEv = remoteMiniEventXp.evento;
+  }
+  const remCatalog = Array.isArray(remoteMiniEventXp.huntsCatalog) ? remoteMiniEventXp.huntsCatalog : [];
+  const catalog = huntsCatalogCache.length >= remCatalog.length ? huntsCatalogCache : remCatalog;
+  const combinedLog = [...eventXpLog, ...(Array.isArray(remoteMiniEventXp.log) ? remoteMiniEventXp.log : [])].slice(0, 20);
+  return {
+    ...local,
+    evento: mergedEv,
+    huntsCount: catalog.length,
+    huntsCatalog: catalog,
+    accounts: mergedAccs,
+    log: combinedLog,
+  };
+}
+
+function broadcastEventXpState() {
+  enviarParaUI('hub:event-xp-state', buildCombinedEventXpSnapshot());
+  enviarParaOverlay();
+}
+
+async function syncEventXpWithMiniLan(endpointOverride, tokenOverride) {
+  const endpoint = endpointOverride || remoteMiniConfig.endpoint;
+  const token = tokenOverride || remoteMiniConfig.token;
+  if (IS_MINI || IS_SMOKE || !endpoint || !token) return null;
+  const r = await lanBridge.callLanApi(
+    endpoint,
+    token,
+    '/api/event-xp',
+    'POST',
+    {
+      action: 'sync-config',
+      config: eventXpConfig,
+      rememberedHome: eventXpRememberedHome,
+      huntsCatalog: huntsCatalogCache,
+    },
+  ).catch(() => null);
+  if (r?.ok && r.state) {
+    remoteMiniEventXp = r.state;
+    broadcastEventXpState();
+  }
+  return r;
+}
 const towerRuntimeByAccount = {
   c1: createEmptyTowerRuntime(),
   c2: createEmptyTowerRuntime(),
@@ -1651,6 +1904,9 @@ function persistirEstadoContasConfig() {
     routineSettings,
     towerConfig,
     aoeGoalConfig,
+    eventXpConfig,
+    eventXpRememberedHome,
+    huntsCatalogCache,
     houseSellerConfig,
     houseSellerState: {
       readyQueue: houseSellerState.readyQueue || {},
@@ -2063,6 +2319,7 @@ function buildOverlaySnapshot() {
     recentDrops: (rout.drops?.recent || []).filter((d) => d.isRareOutlandLoot || d.itemId === 70000).slice(0, 6),
     pendingItems: pendingItems.slice(0, 6),
     aoeGoal: rout.aoeGoal || null,
+    eventXp: buildCombinedEventXpSnapshot(),
     pvpMonitor: rout.pvpMonitor || null,
     pvpAgent: (!IS_MINI && pvpAgentInstance) ? (() => {
       const s = pvpAgentInstance.buildSnapshot();
@@ -3267,13 +3524,35 @@ ipcMain.on('game:event', (ev, payload) => {
   // Rotinas, drops Outland, Passe de Batalha, IdleHub, Poções/Auto-Revive e VIP
   const evType = payload?.type;
   const evData = payload?.payload;
-  if (evType === 'routines-state' && evData && typeof evData === 'object') {
+  if (evType === 'hunts-catalog' && evData && Array.isArray(evData.hunts) && evData.hunts.length) {
+    huntsCatalogCache = evData.hunts
+      .filter((h) => h && h.slug)
+      .map((h) => ({
+        slug: String(h.slug),
+        nome: String(h.nome || h.slug),
+        area: String(h.area || ''),
+        regiao: String(h.regiao || h.area || ''),
+        nivel: Number(h.nivel) || 1,
+      }));
+    persistirEstadoContasConfig();
+    broadcastEventXpState();
+  } else if (evType === 'hunt-select-sent' && evData) {
+    if (!evData.ok && evData.error) {
+      appendEventXpLog(`${acc.id.toUpperCase()} troca adiada: ${evData.error}`);
+      broadcastEventXpState();
+    }
+  } else if (evType === 'routines-state' && evData && typeof evData === 'object') {
     const rt = getRoutineRuntime(acc.id);
     const prevHadData = rt.updatedAt > 0;
     Object.assign(rt, {
       zone: String(evData.zone || ''),
       noCentro: !!evData.noCentro,
       inTower: !!evData.inTower,
+      inSafari: !!evData.inSafari,
+      inBoss: !!evData.inBoss,
+      inMistico: !!evData.inMistico,
+      outlandTier: Number(evData.outlandTier) || 0,
+      evento: evData.evento || null,
       pvpAutoFila: typeof evData.pvpAutoFila === 'boolean' ? evData.pvpAutoFila : rt.pvpAutoFila,
       pvpEmFila: typeof evData.pvpEmFila === 'boolean' ? evData.pvpEmFila : rt.pvpEmFila,
       level: Number(evData.level) || rt.level,
@@ -3289,6 +3568,9 @@ ipcMain.on('game:event', (ev, payload) => {
       kick: !IS_MINI && acc.id === 'c1' ? (evData.kick || null) : null,
       updatedAt: Date.now(),
     });
+    if (eventXpFarm.ALT_ACCOUNT_IDS.includes(acc.id) && evData.extBestXpSlug) {
+      getEventXpRuntime(acc.id).extBestXpSlug = String(evData.extBestXpSlug);
+    }
     acc.telemetry.lastWsMsgAt = rt.updatedAt;
     acc.telemetry.zone = rt.zone;
     acc.telemetry.noCentro = !!rt.noCentro;
@@ -3322,6 +3604,10 @@ ipcMain.on('game:event', (ev, payload) => {
       }, 2500);
     }
     broadcastRoutinesState();
+    if (eventXpFarm.ALT_ACCOUNT_IDS.includes(acc.id) || evData.evento) {
+      tickEventXpFarmMain();
+      broadcastEventXpState();
+    }
     if (!IS_MINI && acc.id === 'c1' && evData.kick) {
       broadcastBonusState();
       if (routineSettings.autoRedeemKickC1 && !IS_SMOKE && !kickManuallyStopped && Array.isArray(evData.kick.oficiais) && evData.kick.oficiais.length) {
@@ -3932,6 +4218,131 @@ ipcMain.handle('hub:pvp-agent-action', async (_ev, body = {}) => {
   return { ok: false, error: 'Ação do Agente PvP inválida.', state: ag.buildSnapshot() };
 });
 
+async function handleEventXpAction(body = {}, fromLan = false) {
+  const action = String(body?.action || '');
+  const accId = body?.accountId ? String(body.accountId).toLowerCase() : null;
+
+  if (action === 'sync-config') {
+    if (body.config && typeof body.config === 'object') {
+      eventXpConfig = eventXpFarm.normalizarConfigEventoXp(body.config);
+    }
+    if (body.rememberedHome && typeof body.rememberedHome === 'object') {
+      for (const id of eventXpFarm.ALT_ACCOUNT_IDS) {
+        if (body.rememberedHome[id] && !eventXpRememberedHome[id]) {
+          eventXpRememberedHome[id] = String(body.rememberedHome[id]);
+          getEventXpRuntime(id).rememberedHomeSlug = eventXpRememberedHome[id];
+        }
+      }
+    }
+    if (Array.isArray(body.huntsCatalog) && body.huntsCatalog.length > huntsCatalogCache.length) {
+      huntsCatalogCache = body.huntsCatalog;
+    }
+    if (body.resetCooldown) {
+      for (const id of eventXpFarm.ALT_ACCOUNT_IDS) getEventXpRuntime(id).lastSwitchAt = 0;
+    }
+    persistirEstadoContasConfig();
+    tickEventXpFarmMain();
+    broadcastEventXpState();
+    return { ok: true, state: buildLocalEventXpSnapshot() };
+  }
+
+  let resetCooldown = false;
+  if (action === 'toggle-enabled') {
+    eventXpConfig.enabled = typeof body.enabled === 'boolean' ? body.enabled : !eventXpConfig.enabled;
+    appendEventXpLog(eventXpConfig.enabled ? 'Automação Evento XP ATIVADA.' : 'Automação Evento XP PAUSADA.');
+    resetCooldown = true;
+  } else if (action === 'update-config') {
+    const patch = body.config && typeof body.config === 'object' ? body.config : {};
+    const mergedAccounts = { ...eventXpConfig.accounts };
+    if (patch.accounts && typeof patch.accounts === 'object') {
+      for (const id of eventXpFarm.ALT_ACCOUNT_IDS) {
+        if (patch.accounts[id]) {
+          mergedAccounts[id] = { ...(mergedAccounts[id] || {}), ...patch.accounts[id] };
+        }
+      }
+    }
+    eventXpConfig = eventXpFarm.normalizarConfigEventoXp({ ...eventXpConfig, ...patch, accounts: mergedAccounts });
+    resetCooldown = true;
+  } else if (action === 'override') {
+    const mode = String(body.mode || 'auto');
+    if (accId && eventXpFarm.ALT_ACCOUNT_IDS.includes(accId)) {
+      const ov = mode === 'auto' ? 'inherit' : mode;
+      eventXpConfig.accounts[accId] = { ...eventXpConfig.accounts[accId], override: ov };
+      if (eventXpConfig.accounts[accId].override !== ov) eventXpConfig = eventXpFarm.normalizarConfigEventoXp(eventXpConfig);
+      getEventXpRuntime(accId).lastSwitchAt = 0;
+      appendEventXpLog(`${accId.toUpperCase()} override: ${ov}.`);
+    } else {
+      eventXpConfig = eventXpFarm.normalizarConfigEventoXp({ ...eventXpConfig, overrideMode: mode });
+      appendEventXpLog(`Controle global C2–C4: ${eventXpConfig.overrideMode}.`);
+    }
+    resetCooldown = true;
+  } else if ((action === 'capture-home' || action === 'capture-xp') && accId && eventXpFarm.ALT_ACCOUNT_IDS.includes(accId)) {
+    const combinedAcc = buildCombinedEventXpSnapshot().accounts?.[accId];
+    const remRoutAcc = Array.isArray(remoteMiniRoutines?.accounts)
+      ? remoteMiniRoutines.accounts.find((a) => a.id === accId)
+      : null;
+    const localSlug = String(getRoutineRuntime(accId).zone || accounts.get(accId)?.telemetry?.zone || '');
+    const slug = String(body.slug || localSlug || combinedAcc?.currentHuntSlug || remRoutAcc?.zone || '').trim();
+    if (!slug) {
+      return { ok: false, error: `Conecte a ${accId.toUpperCase()} e entre numa hunt antes de capturar.`, state: buildCombinedEventXpSnapshot() };
+    }
+    if (action === 'capture-home') {
+      eventXpConfig.accounts[accId].homeHuntSlug = slug;
+      eventXpRememberedHome[accId] = slug;
+      getEventXpRuntime(accId).rememberedHomeSlug = slug;
+      appendEventXpLog(`${accId.toUpperCase()} Farm Padrão fixado: ${slug}.`);
+    } else {
+      eventXpConfig.accounts[accId].xpHuntMode = 'manual';
+      eventXpConfig.accounts[accId].xpHuntSlug = slug;
+      appendEventXpLog(`${accId.toUpperCase()} Farm XP fixado: ${slug}.`);
+    }
+    resetCooldown = true;
+  } else if (action === 'run-step') {
+    resetCooldown = true;
+  } else if (action === 'clear-log') {
+    eventXpLog.length = 0;
+    if (!fromLan && !IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/event-xp', 'POST', { action: 'clear-log' }).catch(() => {});
+    }
+    broadcastEventXpState();
+    return { ok: true, state: buildCombinedEventXpSnapshot() };
+  } else {
+    return { ok: false, error: 'Ação de Evento XP inválida.', state: buildCombinedEventXpSnapshot() };
+  }
+
+  if (resetCooldown) {
+    for (const id of eventXpFarm.ALT_ACCOUNT_IDS) {
+      if (!accId || accId === id) getEventXpRuntime(id).lastSwitchAt = 0;
+    }
+  }
+  persistirEstadoContasConfig();
+  tickEventXpFarmMain();
+
+  if (!fromLan && !IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+    const r = await lanBridge.callLanApi(
+      remoteMiniConfig.endpoint,
+      remoteMiniConfig.token,
+      '/api/event-xp',
+      'POST',
+      {
+        action: 'sync-config',
+        config: eventXpConfig,
+        rememberedHome: eventXpRememberedHome,
+        huntsCatalog: huntsCatalogCache,
+        resetCooldown,
+      },
+    ).catch(() => null);
+    if (r?.ok && r.state) remoteMiniEventXp = r.state;
+  }
+
+  const outState = fromLan ? buildLocalEventXpSnapshot() : buildCombinedEventXpSnapshot();
+  broadcastEventXpState();
+  return { ok: true, state: outState };
+}
+
+ipcMain.handle('hub:event-xp-get-state', () => buildCombinedEventXpSnapshot());
+ipcMain.handle('hub:event-xp-action', (_ev, body) => handleEventXpAction(body || {}, false));
+
 ipcMain.handle('hub:overlay-action', (_ev, body = {}) => {
   const action = String(body?.action || 'toggle');
   if (IS_MINI) return { ok: false, error: 'Relatório flutuante disponível apenas no PC principal.' };
@@ -4408,6 +4819,8 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
       getAutoSell: (accountId) => getAllAutoSellSnapshot(accountId),
       handleAutoSell: (body) => handleAutoSellAction(body),
       getRoutines: () => buildCombinedRoutinesSnapshot(),
+      getEventXp: () => buildLocalEventXpSnapshot(),
+      handleEventXp: (body) => handleEventXpAction(body || {}, true),
       handleRoutines: async (body = {}) => {
         const action = String(body?.action || '');
         const accId = String(body?.accountId || activeAccountId).toLowerCase();
@@ -4530,6 +4943,7 @@ async function sincronizarMiniPcEmSegundoPlano() {
       remoteMiniLastSyncAt = Date.now();
       avaliarAlertasSaudeMiniPc(r);
       broadcastRoutinesState();
+      syncEventXpWithMiniLan().catch(() => {});
       return true;
     }
     remoteMiniOnline = false;
@@ -4668,6 +5082,9 @@ ipcMain.handle('hub:lan-transfer', async (_ev, { direction, accountId, endpoint,
         accounts: { [accountId]: getAutoSellEntry(accountId) },
       }).catch(() => {});
     }
+    if (eventXpFarm.ALT_ACCOUNT_IDS.includes(accountId)) {
+      await syncEventXpWithMiniLan(endpoint, token);
+    }
     const r = await lanBridge.callLanApi(endpoint, token, '/api/connect', 'POST', {
       accountId,
       videoMode: 'headless',
@@ -4736,6 +5153,9 @@ ipcMain.handle('hub:save-config', (_ev, dados) => {
   safeData.routineSettings = routineSettings;
   safeData.towerConfig = towerConfig;
   safeData.aoeGoalConfig = aoeGoalConfig;
+  safeData.eventXpConfig = eventXpConfig;
+  safeData.eventXpRememberedHome = eventXpRememberedHome;
+  safeData.huntsCatalogCache = huntsCatalogCache;
   safeData.houseSellerConfig = houseSellerConfig;
   safeData.houseSellerState = {
     readyQueue: houseSellerState.readyQueue || {},
@@ -4828,6 +5248,20 @@ app.whenReady().then(async () => {
   }
   if (cfg?.aoeGoalConfig && typeof cfg.aoeGoalConfig === 'object') {
     aoeGoalConfig = aoeGoal.normalizarConfigMetaAoe(cfg.aoeGoalConfig);
+  }
+  if (cfg?.eventXpConfig && typeof cfg.eventXpConfig === 'object') {
+    eventXpConfig = eventXpFarm.normalizarConfigEventoXp(cfg.eventXpConfig);
+  }
+  if (cfg?.eventXpRememberedHome && typeof cfg.eventXpRememberedHome === 'object') {
+    for (const id of eventXpFarm.ALT_ACCOUNT_IDS) {
+      if (cfg.eventXpRememberedHome[id]) {
+        eventXpRememberedHome[id] = String(cfg.eventXpRememberedHome[id]);
+        getEventXpRuntime(id).rememberedHomeSlug = eventXpRememberedHome[id];
+      }
+    }
+  }
+  if (Array.isArray(cfg?.huntsCatalogCache) && cfg.huntsCatalogCache.length) {
+    huntsCatalogCache = cfg.huntsCatalogCache;
   }
   if (cfg?.houseSellerConfig && typeof cfg.houseSellerConfig === 'object') {
     houseSellerConfig = houseSeller.normalizarConfigCasaVenda(cfg.houseSellerConfig);
@@ -4931,6 +5365,9 @@ app.whenReady().then(async () => {
   }
   if (!IS_SMOKE && !houseSellerTickTimer) {
     houseSellerTickTimer = setInterval(tickHouseSellerMain, 12_000);
+  }
+  if (!IS_SMOKE && !eventXpTickTimer) {
+    eventXpTickTimer = setInterval(tickEventXpFarmMain, 8000);
   }
   if (!IS_SMOKE && !routinesSchedulerTimer) {
     routinesSchedulerTimer = setInterval(() => { executarRotinasAutomaticas().catch(() => {}); }, 15 * 60_000);
@@ -5168,6 +5605,10 @@ app.on('before-quit', (ev) => {
   if (houseSellerTickTimer) {
     clearInterval(houseSellerTickTimer);
     houseSellerTickTimer = null;
+  }
+  if (eventXpTickTimer) {
+    clearInterval(eventXpTickTimer);
+    eventXpTickTimer = null;
   }
   if (routinesSchedulerTimer) {
     clearInterval(routinesSchedulerTimer);

@@ -5,6 +5,7 @@
   const rtMod = window.PokeIdleRoutines;
   const hsMod = window.PokeIdleHouseSeller;
   const aoeMod = window.PokeIdleAoeGoal;
+  const evXpMod = window.PokeIdleEventXpFarm;
   const pvpOptMod = window.PokeIdlePvpOptimizer;
   const hub = window.pokeidleHub;
 
@@ -46,6 +47,8 @@
   let routinesState = { accounts: [], drops: { recent: [], totalsByAccount: {} }, alerts: [], settings: { vipWarnHours: 48, minPotions: 30, minRevives: 15, autoClaimBattlePass: true } };
   let bonusState = { twitch: { accounts: {} }, kick: { allowed: true, liveChannels: [] }, ledger: [] };
   let towerState = { inTower: false, config: { enabled: false, prioritizeDefense: true, minLevel: 0 }, enemyInfo: null, best: null, activeEval: null, topCandidates: [], log: [] };
+  let eventXpState = null;
+  let evxpLastCatalogLen = -1;
   let houseSellerState = null;
   let pvpAgentState = null;
   let pvpAiLastError = '';
@@ -2375,9 +2378,209 @@
     }
   }
 
-  function statusPillHtml(st) {
+  function renderEventXpPanel() {
+    const s = eventXpState;
+    if (!s || !evXpMod) return;
+    const cfg = s.config || evXpMod.DEFAULT_EVENT_XP_CONFIG;
+    const ev = s.evento || { active: false, label: 'Sem evento ativo' };
+    const accs = s.accounts || {};
+    const alts = ['c2', 'c3', 'c4'].map((id) => accs[id] || { accountId: id, connected: false });
+
+    const pill = $('#evxp-status-pill');
+    const emXpCount = alts.filter((a) => a.connected && (a.swappedToXp || a.targetMode === 'xp')).length;
+    if (pill) {
+      if (ev.active) {
+        pill.className = 'st-pill ' + (emXpCount > 0 ? 'concluido' : 'atencao');
+        pill.textContent = emXpCount > 0 ? `${ev.label} · ${emXpCount} em XP` : `${ev.label} · No Farm`;
+      } else if (cfg.overrideMode === 'force_xp') {
+        pill.className = 'st-pill atencao';
+        pill.textContent = 'Forçado XP';
+      } else if (cfg.enabled) {
+        pill.className = 'st-pill concluido';
+        pill.textContent = 'Monitor ON (No Farm)';
+      } else {
+        pill.className = 'st-pill pendente';
+        pill.textContent = 'Pausado';
+      }
+    }
+
+    const evBox = $('#evxp-event-box');
+    if (evBox) {
+      if (ev.active) {
+        const restTxt = ev.restanteMs > 0 ? ` · resta ${rtMod.formatarDuracaoCurta(ev.restanteMs)}` : '';
+        const anyDecision = alts.find((a) => a.connected && cfg.accounts?.[a.accountId]?.enabled)?.reason || '';
+        evBox.innerHTML = `
+          <div>🟢 <b>Evento Ativo: ${escHtml(ev.label)}</b>${escHtml(restTxt)}</div>
+          <div class="muted" style="margin-top:2px;">Treinador: +${ev.xpTreinadorPct}% XP · Pokémon: +${ev.xpPokemonPct}% XP · Farm: +${ev.farmPct}%</div>
+          ${anyDecision ? `<div style="margin-top:3px; color:var(--txt);">${escHtml(anyDecision)}</div>` : ''}
+        `;
+      } else {
+        evBox.innerHTML = '⚪ <b>Sem evento ativo no servidor</b> — C2–C4 mantidas no Farm Padrão.';
+      }
+    }
+
+    const btnToggle = $('#btn-evxp-toggle');
+    if (btnToggle) {
+      btnToggle.textContent = cfg.enabled ? 'Automação ON (Pausar)' : 'Ativar Auto Evento XP';
+      btnToggle.classList.toggle('primary', !cfg.enabled);
+      btnToggle.classList.toggle('active', !!cfg.enabled);
+    }
+    if ($('#btn-evxp-ov-auto')) $('#btn-evxp-ov-auto').classList.toggle('active', cfg.overrideMode === 'auto');
+    if ($('#btn-evxp-ov-xp')) $('#btn-evxp-ov-xp').classList.toggle('active', cfg.overrideMode === 'force_xp');
+    if ($('#btn-evxp-ov-farm')) $('#btn-evxp-ov-farm').classList.toggle('active', cfg.overrideMode === 'force_farm');
+
+    const syncInput = (sel, val) => {
+      const el = $(sel);
+      if (el && document.activeElement !== el) el.value = String(val);
+    };
+    syncInput('#sel-evxp-rule', cfg.ruleMode || 'xp_gt_farm');
+    syncInput('#inp-evxp-minxp', cfg.minXpPct ?? 20);
+    syncInput('#inp-evxp-maxfarm', cfg.maxFarmPct ?? 0);
+    syncInput('#sel-evxp-metric', cfg.xpMetric || 'trainer');
+    if ($('#inp-evxp-maxfarm')) {
+      $('#inp-evxp-maxfarm').disabled = cfg.ruleMode !== 'custom';
+      $('#inp-evxp-maxfarm').style.opacity = cfg.ruleMode === 'custom' ? '1' : '0.55';
+    }
+
+    const catalog = Array.isArray(s.huntsCatalog) ? s.huntsCatalog : [];
+    const bySlug = new Map(catalog.map((h) => [String(h.slug), h]));
+    const nomeHunt = (slug) => {
+      if (!slug) return '--';
+      const h = bySlug.get(String(slug));
+      return h ? `${h.nome} (${h.regiao || h.area} Nv ${h.nivel})` : slug;
+    };
+
+    if ($('#evxp-catalog-tag')) {
+      $('#evxp-catalog-tag').textContent = catalog.length ? `${catalog.length} hunts · C2/C3/C4` : 'Configurar C2/C3/C4';
+    }
+    const dl = $('#evxp-hunts-list');
+    if (dl && catalog.length !== evxpLastCatalogLen) {
+      evxpLastCatalogLen = catalog.length;
+      dl.innerHTML = catalog
+        .filter((h) => h && h.slug)
+        .slice(0, 800)
+        .map((h) => `<option value="${escHtml(h.slug)}">${escHtml(h.nome)} (${escHtml(h.regiao || h.area)} · Nv ${h.nivel})</option>`)
+        .join('');
+    }
+
+    const accHost = $('#evxp-accounts-list');
+    if (accHost) {
+      accHost.innerHTML = alts.map((a) => {
+        const code = String(a.accountId || '').toUpperCase();
+        const acCfg = cfg.accounts?.[a.accountId] || {};
+        const hostTag = a.source === 'mini-pc' ? 'Mini' : (a.connected ? 'PC' : 'Off');
+        const modePill = !acCfg.enabled
+          ? '<span class="st-pill pendente">Ignorada</span>'
+          : (a.swappedToXp || a.targetMode === 'xp'
+            ? '<span class="st-pill concluido">Em XP</span>'
+            : '<span class="st-pill atencao">No Farm</span>');
+        const atualTxt = a.connected ? nomeHunt(a.currentHuntSlug) : 'Desconectada';
+        const alvoXpTxt = a.xpHuntSlugResolved ? `XP: ${a.xpHuntSlugResolved}` : 'XP: auto';
+        const padraoTxt = a.homeHuntSlug ? `Farm: ${a.homeHuntSlug}` : 'Farm: auto';
+        return `
+          <div class="event-row" style="font-size:11px;">
+            <div style="flex:1; min-width:0;">
+              <div><b>${code}</b> <span class="muted">(${hostTag}${a.level ? ` · Nv ${fmtNum(a.level)}` : ''})</span> · 🗺️ ${escHtml(atualTxt)}</div>
+              <div class="muted">${escHtml(padraoTxt)} → ${escHtml(alvoXpTxt)}</div>
+            </div>
+            ${modePill}
+          </div>
+        `;
+      }).join('');
+    }
+
+    const cfgHost = $('#evxp-acc-config-list');
+    const editingInsideCfg = cfgHost && cfgHost.contains(document.activeElement);
+    if (cfgHost && !editingInsideCfg) {
+      cfgHost.innerHTML = alts.map((a) => {
+        const id = a.accountId;
+        const code = id.toUpperCase();
+        const ac = cfg.accounts?.[id] || evXpMod.createDefaultAccountConfig();
+        return `
+          <div class="routine-acc-card" style="padding:7px 9px; gap:5px;">
+            <div class="row between">
+              <label class="chk">
+                <input type="checkbox" class="evxp-acc-en" data-id="${id}" ${ac.enabled ? 'checked' : ''}>
+                <b>${code}</b> <span class="muted">(${a.connected ? escHtml(a.nick || code) : 'offline'})</span>
+              </label>
+              <select class="evxp-acc-ov" data-id="${id}" style="font-size:11px; padding:2px 5px;">
+                <option value="inherit" ${ac.override === 'inherit' ? 'selected' : ''}>Seguir regra</option>
+                <option value="force_xp" ${ac.override === 'force_xp' ? 'selected' : ''}>Forçar XP</option>
+                <option value="force_farm" ${ac.override === 'force_farm' ? 'selected' : ''}>Só Farm</option>
+              </select>
+            </div>
+            <div class="row" style="gap:4px;">
+              <span class="muted" style="width:52px;">Padrão:</span>
+              <input type="text" class="evxp-acc-home" data-id="${id}" list="evxp-hunts-list" value="${escHtml(ac.homeHuntSlug || '')}" placeholder="auto (${escHtml(a.homeHuntSlug || 'atual')})" style="flex:1; font-size:11px;">
+              <button type="button" class="sm ghost evxp-cap-home" data-id="${id}" title="Definir hunt atual como Farm Padrão">📌 Atual</button>
+            </div>
+            <div class="row" style="gap:4px;">
+              <span class="muted" style="width:52px;">XP:</span>
+              <select class="evxp-acc-xpmode" data-id="${id}" style="font-size:11px; padding:2px 5px;">
+                <option value="auto" ${ac.xpHuntMode !== 'manual' ? 'selected' : ''}>Auto XP</option>
+                <option value="manual" ${ac.xpHuntMode === 'manual' ? 'selected' : ''}>Manual</option>
+              </select>
+              <input type="text" class="evxp-acc-xpslug" data-id="${id}" list="evxp-hunts-list" value="${escHtml(ac.xpHuntSlug || '')}" placeholder="auto (${escHtml(a.xpHuntSlugResolved || 'melhor')})" style="flex:1; font-size:11px;" ${ac.xpHuntMode === 'manual' ? '' : 'disabled'}>
+              <button type="button" class="sm ghost evxp-cap-xp" data-id="${id}" title="Definir hunt atual como Hunt de XP">📌 Atual</button>
+            </div>
+            <label class="chk" style="font-size:11px;">
+              <input type="checkbox" class="evxp-acc-restore" data-id="${id}" ${ac.autoRestoreHome !== false ? 'checked' : ''}> Voltar automaticamente ao Farm Padrão quando evento acabar
+            </label>
+          </div>
+        `;
+      }).join('');
+
+      const pushAccPatch = async (accId, patch) => {
+        const res = await hub.eventXpAction({ action: 'update-config', accountId: accId, config: { accounts: { [accId]: patch } } });
+        if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+      };
+      cfgHost.querySelectorAll('.evxp-acc-en').forEach((el) => {
+        el.onchange = () => pushAccPatch(el.dataset.id, { enabled: el.checked });
+      });
+      cfgHost.querySelectorAll('.evxp-acc-ov').forEach((el) => {
+        el.onchange = async () => {
+          const res = await hub.eventXpAction({ action: 'override', accountId: el.dataset.id, mode: el.value });
+          if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+        };
+      });
+      cfgHost.querySelectorAll('.evxp-acc-home').forEach((el) => {
+        el.onchange = () => pushAccPatch(el.dataset.id, { homeHuntSlug: el.value.trim() });
+      });
+      cfgHost.querySelectorAll('.evxp-acc-xpmode').forEach((el) => {
+        el.onchange = () => pushAccPatch(el.dataset.id, { xpHuntMode: el.value });
+      });
+      cfgHost.querySelectorAll('.evxp-acc-xpslug').forEach((el) => {
+        el.onchange = () => pushAccPatch(el.dataset.id, { xpHuntMode: 'manual', xpHuntSlug: el.value.trim() });
+      });
+      cfgHost.querySelectorAll('.evxp-acc-restore').forEach((el) => {
+        el.onchange = () => pushAccPatch(el.dataset.id, { autoRestoreHome: el.checked });
+      });
+      cfgHost.querySelectorAll('.evxp-cap-home').forEach((el) => {
+        el.onclick = async () => {
+          const res = await hub.eventXpAction({ action: 'capture-home', accountId: el.dataset.id });
+          if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+        };
+      });
+      cfgHost.querySelectorAll('.evxp-cap-xp').forEach((el) => {
+        el.onclick = async () => {
+          const res = await hub.eventXpAction({ action: 'capture-xp', accountId: el.dataset.id });
+          if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+        };
+      });
+    }
+
+    const logHost = $('#evxp-log-list');
+    if (logHost) {
+      const logs = Array.isArray(s.log) ? s.log : [];
+      logHost.innerHTML = logs.length
+        ? logs.slice(0, 8).map((l) => `<div class="event-row" style="font-size:11px;"><span>${escHtml(l.text)}</span><span class="muted">${escHtml(l.hora)}</span></div>`).join('')
+        : '<div class="muted">Nenhuma troca automática registrada ainda.</div>';
+    }
+  }
+
+  function statusPillHtml(st, customLabel) {
     const norm = rtMod?.normalizarStatus ? rtMod.normalizarStatus(st) : (st || 'pendente');
-    const lbl = rtMod?.STATUS_LABELS?.[norm] || norm;
+    const lbl = customLabel || rtMod?.STATUS_LABELS?.[norm] || norm;
     return `<span class="st-pill ${escHtml(norm)}">${escHtml(lbl)}</span>`;
   }
 
@@ -3389,6 +3592,14 @@
       renderTowerPanel();
     });
 
+    eventXpState = await hub.getEventXpState().catch(() => null);
+    renderEventXpPanel();
+    hub.onEventXpState((snap) => {
+      if (!snap) return;
+      eventXpState = snap;
+      renderEventXpPanel();
+    });
+
     houseSellerState = await hub.getHouseSellerState().catch(() => houseSellerState);
     renderHouseSellerPanel();
     hub.onHouseSellerState((snap) => {
@@ -3949,7 +4160,53 @@
     saveConfig();
   });
 
-  // Mini-PC LAN
+  // Mini-PC LAN + Evento XP Alts
+  const pushGlobalEvXpConfig = async () => {
+    const res = await hub.eventXpAction({
+      action: 'update-config',
+      config: {
+        ruleMode: $('#sel-evxp-rule')?.value || 'xp_gt_farm',
+        minXpPct: Number($('#inp-evxp-minxp')?.value) || 0,
+        maxFarmPct: Number($('#inp-evxp-maxfarm')?.value) || 0,
+        xpMetric: $('#sel-evxp-metric')?.value || 'trainer',
+      },
+    });
+    if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+  };
+  if ($('#btn-evxp-toggle')) {
+    $('#btn-evxp-toggle').onclick = async () => {
+      const res = await hub.eventXpAction({ action: 'toggle-enabled' });
+      if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+    };
+  }
+  if ($('#btn-evxp-ov-auto')) {
+    $('#btn-evxp-ov-auto').onclick = async () => {
+      const res = await hub.eventXpAction({ action: 'override', mode: 'auto' });
+      if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+    };
+  }
+  if ($('#btn-evxp-ov-xp')) {
+    $('#btn-evxp-ov-xp').onclick = async () => {
+      const res = await hub.eventXpAction({ action: 'override', mode: 'force_xp' });
+      if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+    };
+  }
+  if ($('#btn-evxp-ov-farm')) {
+    $('#btn-evxp-ov-farm').onclick = async () => {
+      const res = await hub.eventXpAction({ action: 'override', mode: 'force_farm' });
+      if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+    };
+  }
+  ['#sel-evxp-rule', '#inp-evxp-minxp', '#inp-evxp-maxfarm', '#sel-evxp-metric'].forEach((sel) => {
+    if ($(sel)) $(sel).onchange = pushGlobalEvXpConfig;
+  });
+  if ($('#btn-evxp-clear-log')) {
+    $('#btn-evxp-clear-log').onclick = async () => {
+      const res = await hub.eventXpAction({ action: 'clear-log' });
+      if (res?.state) { eventXpState = res.state; renderEventXpPanel(); }
+    };
+  }
+
   $('#btn-mini-connect').onclick = async () => {
     const ok = await refreshMiniState(true);
     if (ok) {

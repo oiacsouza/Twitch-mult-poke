@@ -788,6 +788,18 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       zone,
       noCentro: !!c.noCentro,
       inTower: !!(c.torre && !c.noCentro),
+      inSafari: !!c.safari?.dentro,
+      inBoss: !!c.boss?.arena,
+      inMistico: !!c.mistico,
+      outlandTier: Number(c.outlandTier) || 0,
+      evento: c.evento && typeof c.evento === 'object' ? {
+        xpTreinadorPct: Number(c.evento.xpTreinadorPct) || 0,
+        xpPokemonPct: Number(c.evento.xpPokemonPct) || 0,
+        farmPct: Number(c.evento.farmPct) || 0,
+        terminaEm: Number(c.evento.terminaEm) || 0,
+        minutos: Number(c.evento.minutos) || 0,
+      } : null,
+      extBestXpSlug: invState.extBestXpSlug || '',
       pvpAutoFila: typeof auto?.pvpAutoFila === 'boolean' ? auto.pvpAutoFila : null,
       pvpEmFila: typeof c.pvp?.fila?.na === 'boolean' ? c.pvp.fila.na : null,
       level: Number(c.level) || 0,
@@ -837,7 +849,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } : null,
     };
 
-    const sig = JSON.stringify([payload.zone, payload.noCentro, payload.inTower, payload.pvpAutoFila, payload.pvpEmFila, payload.level, payload.vip, payload.passe, payload.automation, payload.items, payload.partyPokemons, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
+    const sig = JSON.stringify([payload.zone, payload.noCentro, payload.inTower, payload.inSafari, payload.inBoss, payload.inMistico, payload.evento, payload.extBestXpSlug, payload.pvpAutoFila, payload.pvpEmFila, payload.level, payload.vip, payload.passe, payload.automation, payload.items, payload.partyPokemons, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
     if (!force && sig === lastRoutinesSig) return;
     lastRoutinesSig = sig;
     lastRoutinesEmitAt = now;
@@ -895,7 +907,34 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     lastAutoSellWsAt: 0,
     lastMeusSyncAt: 0,
     meusSynced: false,
+    extBestXpSlug: '',
+    extBestXpAt: 0,
+    lastHuntSelectAt: 0,
   };
+
+  function agendarCalculoMelhorXpHunt() {
+    try {
+      if (__BOOT_MINI__ || __BOOT_HIDDEN__) return;
+      const now = Date.now();
+      if (now - invState.extBestXpAt < 60000) return;
+      const pih = window.__pokeidleHunt;
+      if (!pih || !pih.calculo || !pih.calculo.pronto || !pih.calculo.pronto() || !pih.carregarJogo || !pih.engine) return;
+      const pk = pih.calculo.pkAtivo();
+      if (!pk || !pk.stats) return;
+      invState.extBestXpAt = now;
+      pih.carregarJogo().then((jogo) => {
+        try {
+          const ctx = pih.calculo.contexto(jogo, pk);
+          const res = pih.engine.analisar(pk, ctx, { ordem: 'xp', soLiberadas: true, regiao: '' });
+          const melhor = (res && Array.isArray(res.linhas) ? res.linhas : []).find((l) => l && !l.inviavel && l.liberada !== false && l.regiao !== 'outland' && l.area !== 'outland');
+          if (melhor && melhor.slug && melhor.slug !== invState.extBestXpSlug) {
+            invState.extBestXpSlug = String(melhor.slug);
+            emitirRoutinesState(true);
+          }
+        } catch {}
+      }).catch(() => {});
+    } catch {}
+  }
 
   function extrairIdsLista(val) {
     const out = new Set();
@@ -992,6 +1031,20 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     }
     if (m?.t === 'welcome') {
       registrarCatalogoItens(m);
+      if (Array.isArray(m.hunts) && m.hunts.length) {
+        try {
+          const huntsCompact = m.hunts
+            .filter((h) => h && h.slug)
+            .map((h) => ({
+              slug: String(h.slug),
+              nome: String(h.nome || h.slug),
+              area: String(h.area || ''),
+              regiao: String(h.regiao || h.area || ''),
+              nivel: Number(h.nivel) || 1,
+            }));
+          postToPreload('hunts-catalog', { hunts: huntsCompact, ts: Date.now() });
+        } catch {}
+      }
       if (m.mercado && typeof m.mercado === 'object') {
         invState.mercado = Object.assign({}, m.mercado);
       }
@@ -1114,9 +1167,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       Object.prototype.hasOwnProperty.call(resto, 'loja') ||
       Object.prototype.hasOwnProperty.call(resto, 'passe') ||
       Object.prototype.hasOwnProperty.call(resto, 'huntSlug') ||
+      Object.prototype.hasOwnProperty.call(resto, 'evento') ||
+      Object.prototype.hasOwnProperty.call(resto, 'torre') ||
+      Object.prototype.hasOwnProperty.call(resto, 'noCentro') ||
       Object.prototype.hasOwnProperty.call(resto, 'twitch') ||
       Object.prototype.hasOwnProperty.call(resto, 'kick');
     emitirRoutinesState(mudouRotina);
+    agendarCalculoMelhorXpHunt();
     if (
       m.t === 'welcome' ||
       !!cheio ||
@@ -1706,6 +1763,23 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
       Object.assign(pkt, patch);
       activeSocket.send(JSON.stringify(pkt));
+    } else if (cmd === 'select-hunt') {
+      if (!activeSocket || activeSocket.readyState !== 1) {
+        postToPreload('hunt-select-sent', { ok: false, error: 'WebSocket desconectado.', slug: args?.slug || '' });
+        return;
+      }
+      const c = invState.campos || {};
+      if (c.torre || c.safari?.dentro || c.boss?.arena || c.mistico) {
+        postToPreload('hunt-select-sent', { ok: false, error: 'Conta em Torre/Boss/Safari — troca adiada.', slug: args?.slug || '' });
+        return;
+      }
+      const slug = String(args?.slug || '').trim();
+      if (!slug) return;
+      const now = Date.now();
+      if (now - invState.lastHuntSelectAt < 8000) return;
+      invState.lastHuntSelectAt = now;
+      activeSocket.send(JSON.stringify({ t: 'hunt.select', slug }));
+      postToPreload('hunt-select-sent', { ok: true, slug, ts: now });
     }
   });
 })();

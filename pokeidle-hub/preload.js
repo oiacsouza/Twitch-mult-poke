@@ -85,6 +85,14 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
     return () => ipcRenderer.removeListener('hub:house-state', fn);
   },
   houseSellerAction: (payload) => ipcRenderer.invoke('hub:house-action', payload),
+  // Evento XP (Alts C2–C4: alternar XP em eventos bons e manter Farm em eventos mistos)
+  getEventXpState: () => ipcRenderer.invoke('hub:event-xp-get-state'),
+  onEventXpState: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on('hub:event-xp-state', fn);
+    return () => ipcRenderer.removeListener('hub:event-xp-state', fn);
+  },
+  eventXpAction: (payload) => ipcRenderer.invoke('hub:event-xp-action', payload),
   // Agente PvP Top 500 (0-token local + troca de modelos com memória compartilhada)
   pvpAgentGetState: () => ipcRenderer.invoke('hub:pvp-agent-get-state'),
   pvpAgentAction: (payload) => ipcRenderer.invoke('hub:pvp-agent-action', payload),

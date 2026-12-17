@@ -91,6 +91,25 @@
       aoeSec.style.display = 'none';
     }
 
+    const evXp = snap.eventXp || null;
+    const evXpSec = $('#hud-evxp-sec');
+    if (evXpSec && evXp && (evXp.evento?.active || Object.values(evXp.accounts || {}).some((a) => a.swappedToXp))) {
+      evXpSec.style.display = 'flex';
+      const ev = evXp.evento || {};
+      const alts = Object.values(evXp.accounts || {});
+      const emXp = alts.filter((a) => a.connected && (a.swappedToXp || a.targetMode === 'xp')).length;
+      const evPill = emXp > 0 ? `${emXp} em XP` : 'No Farm';
+      $('#hud-evxp-pill').textContent = ev.active ? `${ev.label} (${evPill})` : evPill;
+      $('#hud-evxp-body').innerHTML = `
+        <div class="hud-row">
+          <span>${alts.map((a) => `<b>${esc(a.accountId.toUpperCase())}</b>:${a.swappedToXp ? 'XP' : 'Farm'}`).join(' · ')}</span>
+          <span class="st-pill ${emXp > 0 ? 'st-concluido' : 'st-atencao'}">${evXp.config?.enabled ? esc(evXp.config.ruleMode || 'auto') : 'Pausado'}</span>
+        </div>
+      `;
+    } else if (evXpSec) {
+      evXpSec.style.display = 'none';
+    }
+
     const pvp = snap.pvpMonitor || null;
     const pvpBody = $('#hud-pvp-body');
     const pvpBadge = $('#hud-pvp-badge');

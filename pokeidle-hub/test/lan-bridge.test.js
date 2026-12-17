@@ -40,6 +40,12 @@ async function run() {
         accounts: [{ id: 'c1', connected: true, wsReady: true, health: { state: 'healthy', status: 'concluido', needsAttention: false } }],
       }),
       handleRoutines: (b) => ({ ok: true, action: b.action, accountId: b.accountId }),
+      getEventXp: () => ({
+        ok: true,
+        config: { enabled: true, ruleMode: 'xp_gt_farm' },
+        accounts: { c2: { currentHuntSlug: 'snorlax' } },
+      }),
+      handleEventXp: (b) => ({ ok: true, action: b.action, state: { config: b.config || {} } }),
     },
   });
 
@@ -88,7 +94,15 @@ async function run() {
     assert.strictEqual(rtPost.ok, true);
     assert.strictEqual(rtPost.action, 'set-automation');
 
-    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, connect/disconnect/snapshot/autosell/routines/command=OK)`);
+    const evGet = await lan.callLanApi(endpoint, secret, '/api/event-xp', 'GET');
+    assert.strictEqual(evGet.ok, true);
+    assert.strictEqual(evGet.accounts.c2.currentHuntSlug, 'snorlax');
+
+    const evPost = await lan.callLanApi(endpoint, secret, '/api/event-xp', 'POST', { action: 'sync-config', config: { enabled: true, ruleMode: 'xp_only' } });
+    assert.strictEqual(evPost.ok, true);
+    assert.strictEqual(evPost.state.config.ruleMode, 'xp_only');
+
+    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, connect/disconnect/snapshot/autosell/routines/event-xp/command=OK)`);
   } finally {
     srv.close();
   }

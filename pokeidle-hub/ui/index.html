@@ -303,6 +303,66 @@
             <div id="tower-log-list" class="feed-list" style="margin-top:6px;"></div>
           </div>
 
+          <div class="card radar-hero">
+            <div class="card-head">
+              <span class="card-title">Evento XP · Alts (C2–C4)</span>
+              <span class="st-pill pendente" id="evxp-status-pill">Pausado</span>
+            </div>
+            <div class="muted" style="margin-bottom:6px;">
+              Alterna C2–C4 para Farm de XP em eventos bons (sobe nível e libera Tiers Outland) e mantém no Farm Padrão quando o bônus de Farm empatar/vencer.
+            </div>
+            <div id="evxp-event-box" class="verdict-box muted" style="margin-bottom:7px;">Aguardando conexão para ler eventos do servidor...</div>
+            <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
+              <button id="btn-evxp-toggle" class="sm primary" style="flex:1;">Ativar Auto Evento XP</button>
+              <button id="btn-evxp-ov-auto" class="sm active" title="Seguir regra automática">Auto</button>
+              <button id="btn-evxp-ov-xp" class="sm" title="Forçar C2–C4 para Farm de XP agora">Forçar XP</button>
+              <button id="btn-evxp-ov-farm" class="sm" title="Manter/voltar C2–C4 no Farm Padrão agora">Só Farm</button>
+            </div>
+            <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0; margin-bottom:7px;">
+              <label class="field full">
+                <span>Regra para Eventos Mistos (XP vs Farm)</span>
+                <select id="sel-evxp-rule">
+                  <option value="xp_gt_farm">XP &gt; Farm (pula 50% XP / 50% Farm)</option>
+                  <option value="xp_only">Só XP puro (ignora se Farm &gt; 0%)</option>
+                  <option value="custom">Personalizado (XP mín. e Farm máx.)</option>
+                  <option value="any_xp">Sempre que XP &gt;= mínimo</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>XP mínimo (%)</span>
+                <input id="inp-evxp-minxp" type="number" min="0" max="1000" value="20">
+              </label>
+              <label class="field">
+                <span>Farm máx. p/ XP (%)</span>
+                <input id="inp-evxp-maxfarm" type="number" min="0" max="1000" value="0" title="Usado no modo Personalizado">
+              </label>
+              <label class="field full">
+                <span>Métrica de XP do evento</span>
+                <select id="sel-evxp-metric">
+                  <option value="trainer">XP de Treinador (subir nível/Tier Outland)</option>
+                  <option value="pokemon">XP de Pokémon</option>
+                  <option value="max">Maior entre Treinador e Pokémon</option>
+                </select>
+              </label>
+            </div>
+            <div id="evxp-accounts-list" class="feed-list" style="margin-bottom:6px;"></div>
+            <details class="card-fold" id="fold-evxp-details">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Configurar Hunts de XP / Padrão (C2–C4)</span>
+                <span class="muted" id="evxp-catalog-tag">0 hunts</span>
+              </summary>
+              <div class="fold-body">
+                <datalist id="evxp-hunts-list"></datalist>
+                <div id="evxp-acc-config-list" class="feed-list"></div>
+                <div class="row between" style="margin-top:6px;">
+                  <span class="muted">Últimas trocas</span>
+                  <button id="btn-evxp-clear-log" class="sm ghost">Limpar log</button>
+                </div>
+                <div id="evxp-log-list" class="feed-list"></div>
+              </div>
+            </details>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <span class="card-title">Modo Leve · Itens Dropados (Outland)</span>
@@ -1063,6 +1123,7 @@
   <script src="../shared/routines.js"></script>
   <script src="../shared/house-seller.js"></script>
   <script src="../shared/aoe-goal.js"></script>
+  <script src="../shared/event-xp-farm.js"></script>
   <script src="../shared/pvp-optimizer.js"></script>
   <script src="app.js"></script>
 </body>

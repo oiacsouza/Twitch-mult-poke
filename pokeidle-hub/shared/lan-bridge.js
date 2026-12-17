@@ -154,6 +154,23 @@ function createLanServer({ port = 4789, host = '0.0.0.0', token, handlers }) {
         return sendJson(res, r?.ok === false ? 400 : 200, { ok: r?.ok !== false, ...r });
       }
 
+      if (req.method === 'GET' && pathname === '/api/event-xp') {
+        if (!handlers.getEventXp) {
+          return sendJson(res, 404, { ok: false, error: 'Evento XP indisponível neste host' });
+        }
+        const data = await handlers.getEventXp();
+        return sendJson(res, 200, { ok: true, ...data });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/event-xp') {
+        if (!handlers.handleEventXp) {
+          return sendJson(res, 404, { ok: false, error: 'Evento XP indisponível neste host' });
+        }
+        const body = await readJsonBody(req);
+        const r = await handlers.handleEventXp(body);
+        return sendJson(res, r?.ok === false ? 400 : 200, { ok: r?.ok !== false, ...r });
+      }
+
       return sendJson(res, 404, { ok: false, error: 'Endpoint não encontrado' });
     } catch (e) {
       return sendJson(res, 500, { ok: false, error: e?.message || 'Erro interno' });
