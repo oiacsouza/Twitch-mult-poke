@@ -1657,14 +1657,18 @@
       toggleBtn.classList.toggle('active', !!cfg.enabled);
     }
     if (swapBtn) swapBtn.disabled = !st.inTower;
+    if ($('#chk-tower-rot')) $('#chk-tower-rot').checked = cfg.rotationEnabled !== false;
     if ($('#chk-tower-def')) $('#chk-tower-def').checked = cfg.prioritizeDefense !== false;
+    if ($('#inp-tower-retreat') && document.activeElement !== $('#inp-tower-retreat')) {
+      $('#inp-tower-retreat').value = String(cfg.retreatHpPct ?? 22);
+    }
     if ($('#inp-tower-minlv') && document.activeElement !== $('#inp-tower-minlv')) {
       $('#inp-tower-minlv').value = String(cfg.minLevel || 0);
     }
 
     if (liveBox) {
       if (!st.inTower) {
-        liveBox.innerHTML = `<div class="muted">${cfg.enabled ? 'Auto-Troca armada: assim que você entrar em uma Torre, o melhor counter da sua Equipe assume automaticamente.' : 'Entre em uma Torre e clique em "Ativar Auto-Troca" para alternar automaticamente entre os 5 Pokémon da sua Equipe.'}</div>`;
+        liveBox.innerHTML = `<div class="muted">${cfg.enabled ? 'Auto-Rotação armada: ao entrar em uma Torre, alterna entre os 5 da Equipe usando cooldown de golpes 600/Z-Move, fraquezas e recuo por HP.' : 'Entre em uma Torre e clique em "Ativar Auto-Troca" para rotacionar os 5 Pokémon da Equipe por cooldown e fraqueza.'}</div>`;
       } else if (!st.enemyInfo) {
         liveBox.innerHTML = '<div class="muted">Dentro da Torre — aguardando próximo inimigo aparecer no andar...</div>';
       } else {
@@ -1673,11 +1677,19 @@
         const hpPct = e.hp != null && e.maxHp > 0 ? `${Math.round((e.hp / e.maxHp) * 100)}% HP` : '';
         const topHtml = (st.topCandidates || []).slice(0, 5).map((c, idx) => {
           const isAct = st.activeEval && st.activeEval.id === c.id;
-          const slotLabel = c.slot != null ? `Slot ${Number(c.slot) + 1}` : 'Equipe';
+          const slotLabel = c.slot != null ? `S${Number(c.slot) + 1}` : 'Eq';
+          const burstTag = c.readyBurstMoves > 0
+            ? `<span class="badge on" title="${escHtml(c.bestReadyMove?.name || 'Burst pronto')}">${c.bestReadyMove?.isZMove ? 'Z-Move' : `${c.readyBurstMoves}×600`}</span>`
+            : (c.nextBurstReadyMs > 0
+              ? `<span class="badge" title="Próximo golpe 600/Z-Move">CD ${Math.ceil(c.nextBurstReadyMs / 1000)}s</span>`
+              : '');
+          const hpTag = c.hpPct != null
+            ? `<span class="${c.hpPct <= (cfg.retreatHpPct ?? 22) ? 'neg' : 'muted'}">${c.hpPct}%</span>`
+            : '';
           return `
-            <div class="row between" style="margin-top:4px; font-size:11px;">
-              <span>${idx === 0 ? '★ ' : ''}${c.shiny ? '✨' : ''}<b>${escHtml(c.nome)}</b> Nv ${fmtNum(c.level)} <span class="badge">${slotLabel}</span>${isAct ? ' <span class="badge on">Ativo</span>' : ''}</span>
-              <span><span class="pos">${c.atkMult}× atq</span> · <span class="${c.defMult >= 2 ? 'neg' : 'muted'}">${c.defMult}× def</span></span>
+            <div class="row between" style="margin-top:4px; font-size:11px; gap:4px;">
+              <span>${idx === 0 ? '★ ' : ''}${c.shiny ? '✨' : ''}<b>${escHtml(c.nome)}</b> <span class="badge">${slotLabel}</span>${isAct ? ' <span class="badge on">Ativo</span>' : ''} ${burstTag}</span>
+              <span>${hpTag ? `${hpTag} · ` : ''}<span class="pos">${c.atkMult}×</span>/<span class="${c.defMult >= 2 ? 'neg' : 'muted'}">${c.defMult}×</span></span>
             </div>
           `;
         }).join('');
@@ -3824,13 +3836,15 @@
     $('#btn-pvp-mon-reset').onclick = () => hub.runRoutineAction({ action: 'reset-pvp-session' });
   }
 
-  // Auto-Counter da Torre (Somente Equipe · team.active)
+  // Auto-Counter e Rotação de Cooldown da Torre (Somente Equipe · team.active)
   const saveTowerConfigUi = (patch = {}) => hub.towerAction({
     action: 'set-config',
     accountId: activeAccountId,
     config: {
       enabled: !!towerState?.config?.enabled,
+      rotationEnabled: !!$('#chk-tower-rot')?.checked,
       prioritizeDefense: !!$('#chk-tower-def')?.checked,
+      retreatHpPct: Math.max(0, Math.min(60, Number($('#inp-tower-retreat')?.value ?? 22) || 0)),
       minLevel: Number($('#inp-tower-minlv')?.value) || 0,
       ...patch,
     },
@@ -3844,7 +3858,7 @@
   if ($('#btn-tower-clear-log')) {
     $('#btn-tower-clear-log').onclick = () => hub.towerAction({ action: 'clear-log', accountId: activeAccountId });
   }
-  ['#chk-tower-def', '#inp-tower-minlv'].forEach((sel) => {
+  ['#chk-tower-rot', '#chk-tower-def', '#inp-tower-retreat', '#inp-tower-minlv'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('change', () => saveTowerConfigUi({}));
   });

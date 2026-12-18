@@ -434,6 +434,162 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     lastTowerSig: '',
   };
 
+  const towerCdState = {
+    activeId: null,
+    syncedAt: 0,
+    byPokemon: {},
+    speciesAttacks: {},
+    speciesSpeed: {},
+    speciesLoading: false,
+    speciesLoaded: false,
+    dirty: false,
+  };
+
+  function cooldownComSpeedLocal(baseMs, baseSpeed, ivSpeed) {
+    const cd = Math.max(400, Number(baseMs) || 10000);
+    const spd = Math.max(0, Number(baseSpeed) || 0);
+    const pot = Math.min(7, spd <= 120 ? spd / 20 : 6 + (spd - 120) / 40);
+    const iv = Math.min(32, Math.max(1, Math.round(Number(ivSpeed) || 16)));
+    return Math.max(400, Math.round(cd * (1 - (pot * iv / 32) / 100)));
+  }
+
+  function decairRecargasTorre(now) {
+    if (!towerCdState.syncedAt) {
+      towerCdState.syncedAt = now;
+      return;
+    }
+    const elapsed = Math.max(0, now - towerCdState.syncedAt);
+    if (elapsed <= 0) return;
+    const next = {};
+    for (const pkId of Object.keys(towerCdState.byPokemon)) {
+      const mMap = towerCdState.byPokemon[pkId];
+      if (!mMap || typeof mMap !== 'object') continue;
+      const out = {};
+      let hasAny = false;
+      for (const mv of Object.keys(mMap)) {
+        const left = Math.max(0, (Number(mMap[mv]) || 0) - elapsed);
+        if (left > 0) {
+          out[mv] = Math.round(left);
+          hasAny = true;
+        }
+      }
+      if (hasAny) next[pkId] = out;
+    }
+    towerCdState.byPokemon = next;
+    towerCdState.syncedAt = now;
+  }
+
+  function aplicarRecargasTorre(ev) {
+    if (!ev || typeof ev !== 'object') return;
+    const now = Date.now();
+    const next = {};
+    const de = ev.de != null ? String(ev.de) : (invState.campos?.activeId != null ? String(invState.campos.activeId) : null);
+    if (de && ev.ativo && typeof ev.ativo === 'object') {
+      const out = {};
+      for (const mv of Object.keys(ev.ativo)) {
+        const ms = Number(ev.ativo[mv]) || 0;
+        if (ms > 0) out[mv] = Math.round(ms);
+      }
+      next[de] = out;
+    }
+    if (ev.banco && typeof ev.banco === 'object') {
+      for (const pkId of Object.keys(ev.banco)) {
+        const saldo = ev.banco[pkId];
+        if (!saldo || typeof saldo !== 'object') continue;
+        const out = {};
+        for (const mv of Object.keys(saldo)) {
+          const ms = Number(saldo[mv]) || 0;
+          if (ms > 0) out[mv] = Math.round(ms);
+        }
+        next[String(pkId)] = out;
+      }
+    }
+    towerCdState.activeId = de;
+    towerCdState.byPokemon = next;
+    towerCdState.syncedAt = now;
+    towerCdState.dirty = true;
+  }
+
+  function registrarAtaqueJogadorTorre(moveName) {
+    if (!moveName || !invState.campos?.torre || invState.campos?.noCentro) return;
+    const activeId = invState.campos?.activeId;
+    if (activeId == null) return;
+    const now = Date.now();
+    decairRecargasTorre(now);
+    const key = String(activeId);
+    const pk = invState.pokemons.get(key);
+    const spId = pk ? Number(pk.speciesId) || 0 : 0;
+    const spMoves = spId ? towerCdState.speciesAttacks[spId] : null;
+    const spSpeed = spId ? (Number(towerCdState.speciesSpeed[spId]) || 60) : 60;
+    const ivSpd = pk?.ivs?.speed ?? 16;
+    const mvLower = String(moveName).toLowerCase();
+    let baseCd = 0;
+    if (Array.isArray(spMoves)) {
+      const found = spMoves.find((a) => a && String(a.name || '').toLowerCase() === mvLower);
+      if (found && Number(found.cooldownMs) > 0) baseCd = Number(found.cooldownMs);
+    }
+    if (!baseCd) {
+      if (mvLower.indexOf('z-move') >= 0 || mvLower.indexOf('zmove') >= 0) {
+        baseCd = pk?.zmoveInicial === true ? 42000 : 60000;
+      } else if (mvLower === 'investida' || mvLower === 'tackle') {
+        baseCd = 2000;
+      } else {
+        // Fallback conservador para golpes 600/comuns antes de creatures.json terminar de carregar
+        const nomes600 = ['petal bloom', 'cyclonic tide', 'ignition point', 'massive hurricane', 'hive crush', 'toxic deluge', 'static overload', 'crossing fissure', 'meteor fists', 'mental singularity', 'crumbling rain', 'untold nightmare', 'ice time', 'endless hollow', 'alloy breaker', 'eternal dragon', 'starlight charm', 'ultimate force', 'giga impact', 'blast burn', 'hydro cannon', 'frenzy plant', 'bolt strike', 'glacial lance', 'meteor assault', 'gunk shot', 'precipice blades', 'sky attack', 'prismatic laser', 'megahorn', 'rock wrecker', 'astral barrage', 'roar of time', 'wicked blow', 'steel beam', 'light of ruin'];
+        baseCd = nomes600.indexOf(mvLower) >= 0 ? 60000 : 28000;
+      }
+    }
+    const cdMs = mvLower === 'investida' ? Math.max(400, 2000 - (Number(ivSpd) || 16) * 10) : cooldownComSpeedLocal(baseCd, spSpeed, ivSpd);
+    if (!towerCdState.byPokemon[key]) towerCdState.byPokemon[key] = {};
+    towerCdState.byPokemon[key][String(moveName)] = cdMs;
+    towerCdState.activeId = key;
+    towerCdState.dirty = true;
+  }
+
+  function carregarGolpesEspeciesTorre() {
+    if (towerCdState.speciesLoaded || towerCdState.speciesLoading) return;
+    towerCdState.speciesLoading = true;
+    const urls = [
+      '/assets/creatures.json',
+      '/assets/creatures-novos.json',
+      '/assets/creatures-outland-novos.json',
+      '/assets/creatures-formas.json',
+    ];
+    Promise.all(urls.map((u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null)))
+      .then((results) => {
+        for (const data of results) {
+          if (!data) continue;
+          const list = Array.isArray(data) ? data : (Array.isArray(data.creatures) ? data.creatures : []);
+          for (const c of list) {
+            if (!c) continue;
+            const id = Number(c.pokeId ?? c.id);
+            if (!id) continue;
+            if (Number(c.baseSpeed) > 0) towerCdState.speciesSpeed[id] = Number(c.baseSpeed);
+            if (Array.isArray(c.attacks) && c.attacks.length) {
+              towerCdState.speciesAttacks[id] = c.attacks
+                .filter((a) => a && a.name && Number(a.power) > 0)
+                .map((a) => ({
+                  name: String(a.name),
+                  power: Number(a.power) || 0,
+                  type: String(a.type || c.type1 || 'NORMAL').toUpperCase(),
+                  category: String(a.category || 'PHYSICAL').toUpperCase(),
+                  learnLevel: Number(a.learnLevel) || 1,
+                  cooldownMs: Number(a.cooldownMs) || 0,
+                }));
+            }
+          }
+        }
+        towerCdState.speciesLoaded = true;
+        towerCdState.speciesLoading = false;
+        if (invState.campos?.torre && !invState.campos?.noCentro) {
+          emitirTowerState(true);
+        }
+      })
+      .catch(() => {
+        towerCdState.speciesLoading = false;
+      });
+  }
+
   function aplicarCampoMensagem(m, isInit) {
     if (!m || typeof m !== 'object') return;
     if (isInit) {
@@ -518,11 +674,15 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function emitirTowerState(force) {
     if (!invState.initialized && !document.querySelector('#time .poke-linha[data-id]')) return;
     const now = Date.now();
-    if (!force && now - campoState.lastTowerEmitAt < 450) return;
+    const minInterval = towerCdState.dirty ? 320 : 450;
+    if (!force && now - campoState.lastTowerEmitAt < minInterval) return;
 
     const c = invState.campos || {};
     const torre = c.torre && typeof c.torre === 'object' ? c.torre : null;
     const inTower = !!torre && !c.noCentro;
+    if (inTower && !towerCdState.speciesLoaded && !towerCdState.speciesLoading) {
+      carregarGolpesEspeciesTorre();
+    }
 
     const mobs = [];
     if (inTower) {
@@ -562,6 +722,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           starter: !!pk.starter,
           slot: pk.slot ?? null,
           tmElemental: pk.tmElemental ?? pk.tm_elemental ?? null,
+          tmFisico: typeof pk.tmFisico === 'boolean' ? pk.tmFisico : null,
+          zmoveInicial: pk.zmoveInicial === true,
           tmAoe: !!(pk.tmAoe ?? pk.tm_aoe),
           ivs: pk.ivs || null,
           iv: pk.iv ?? pk.ivTotal ?? null,
@@ -593,6 +755,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
             starter: !!invPk.starter,
             slot: invPk.slot != null ? Number(invPk.slot) : d.slot,
             tmElemental: invPk.tmElemental ?? invPk.tm_elemental ?? null,
+            tmFisico: typeof invPk.tmFisico === 'boolean' ? invPk.tmFisico : null,
+            zmoveInicial: invPk.zmoveInicial === true,
             tmAoe: !!(invPk.tmAoe ?? invPk.tm_aoe),
             ivs: invPk.ivs || null,
             iv: invPk.iv ?? invPk.ivTotal ?? null,
@@ -612,6 +776,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
             starter: false,
             slot: d.slot,
             tmElemental: null,
+            tmFisico: null,
+            zmoveInicial: false,
             tmAoe: false,
             ivs: null,
             iv: null,
@@ -623,6 +789,23 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       pokemons.sort((a, b) => ((a.slot ?? 99) - (b.slot ?? 99)));
     }
 
+    // Cooldowns atuais e golpes apenas dos 5 Pokémon da equipe (payload compacto)
+    let cooldownsByPokemon = null;
+    let cooldownsSyncedAt = 0;
+    const attacksBySpecies = {};
+    if (inTower) {
+      decairRecargasTorre(now);
+      cooldownsSyncedAt = towerCdState.syncedAt || now;
+      cooldownsByPokemon = {};
+      for (const p of pokemons) {
+        const key = String(p.id);
+        cooldownsByPokemon[key] = Object.assign({}, towerCdState.byPokemon[key] || {});
+        if (p.speciesId && towerCdState.speciesAttacks[p.speciesId]) {
+          attacksBySpecies[p.speciesId] = towerCdState.speciesAttacks[p.speciesId];
+        }
+      }
+    }
+
     const sig = JSON.stringify([
       inTower,
       !!c.noCentro,
@@ -631,11 +814,12 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       c.activeId ?? null,
       campoState.alvo ?? null,
       mobs.map((x) => String(x.slot) + ':' + x.nome + ':' + (x.chefeTorre ? 1 : 0) + ':' + (x.hp != null && x.maxHp ? Math.round((x.hp / x.maxHp) * 10) : -1)),
-      pokemons.map((p) => String(p.id) + ':' + String(p.slot ?? '-') + ':' + (p.hp != null && p.hp <= 0 ? 0 : 1)),
+      pokemons.map((p) => String(p.id) + ':' + String(p.slot ?? '-') + ':' + (p.hp != null && p.maxHp ? Math.round((p.hp / p.maxHp) * 20) : (p.hp != null && p.hp <= 0 ? 0 : -1))),
     ]);
-    if (!force && sig === campoState.lastTowerSig) return;
+    if (!force && !towerCdState.dirty && sig === campoState.lastTowerSig) return;
     campoState.lastTowerSig = sig;
     campoState.lastTowerEmitAt = now;
+    towerCdState.dirty = false;
 
     postToPreload('tower-state', {
       inTower,
@@ -651,6 +835,9 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       alvoSlot: campoState.alvo,
       mobs,
       pokemons,
+      cooldownsByPokemon,
+      cooldownsSyncedAt,
+      attacksBySpecies,
     });
   }
 
@@ -898,8 +1085,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     pvpIds: new Set(),
     pvpTimeIds: [],
     pvpCasas: {},
+    pvpInQueue: false,
     lastPvpSaveAt: 0,
     pendingPvpSave: false,
+    pendingPvpSavePayload: null,
     postoIds: new Set(),
     mercado: {},
     serverOffsetMs: 0,
@@ -1453,8 +1642,41 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         if (timeList || casasRaw) {
           emitirInventorySync(true);
         }
+        if (m.fila && typeof m.fila.na === 'boolean') {
+          invState.pvpInQueue = !!m.fila.na;
+        }
         if (invState.pendingPvpSave && (m.timeSalvo !== undefined || m.casasSalvas !== undefined || m.recusa)) {
+          const ctx = invState.pendingPvpSavePayload;
+          if (m.recusa && ctx && !ctx.retriedOutOfQueue && invState.pvpInQueue && activeSocket && activeSocket.readyState === 1) {
+            ctx.retriedOutOfQueue = true;
+            activeSocket.send(JSON.stringify({ t: 'pvp.fila.sair' }));
+            setTimeout(() => {
+              if (!activeSocket || activeSocket.readyState !== 1) return;
+              activeSocket.send(JSON.stringify({ t: 'pvp.time.salvar', pokemonIds: ctx.pokemonIds, casas: ctx.casas }));
+              setTimeout(() => {
+                if (activeSocket && activeSocket.readyState === 1) {
+                  activeSocket.send(JSON.stringify({ t: 'pvp.fila.entrar' }));
+                }
+              }, 450);
+            }, 320);
+            postToPreload('pvp-packet', {
+              rank: m.rank || null,
+              posicao: m.posicao ?? null,
+              posicaoFinal: m.posicaoFinal ?? null,
+              corteFinal: m.corteFinal ?? null,
+              totalClassificados: m.totalClassificados ?? null,
+              fila: m.fila || null,
+              timeIds: [...invState.pvpTimeIds],
+              casas: { ...invState.pvpCasas },
+              pvpAutoFila: typeof invState.campos?.automation?.pvpAutoFila === 'boolean' ? invState.campos.automation.pvpAutoFila : null,
+              historico: Array.isArray(m.historico) ? m.historico.slice(0, 10) : null,
+              partida: null,
+              recusa: m.recusa || null,
+            });
+            return;
+          }
           invState.pendingPvpSave = false;
+          invState.pendingPvpSavePayload = null;
           postToPreload('pvp-save-result', {
             ok: !m.recusa,
             casas: { ...invState.pvpCasas },
@@ -1494,6 +1716,20 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         if (uteis.length) postToPreload('battle-events', uteis);
         const allDrops = extrairDropsEventosBatalha(m.ev);
         if (allDrops.length) postToPreload('item-drops', allDrops);
+        let mudouRecargaTorre = false;
+        for (const e of m.ev) {
+          if (!e || typeof e !== 'object') continue;
+          if (e.k === 'recargas') {
+            aplicarRecargasTorre(e);
+            mudouRecargaTorre = true;
+          } else if (e.k === 'ataque' && e.por === 'jogador' && e.golpe) {
+            registrarAtaqueJogadorTorre(e.golpe);
+            mudouRecargaTorre = true;
+          }
+        }
+        if (mudouRecargaTorre && invState.campos?.torre && !invState.campos?.noCentro) {
+          emitirTowerState(false);
+        }
       } else if (m.t === 'passe') {
         if (pendingPassClaim) {
           clearTimeout(pendingPassClaim.timer);
@@ -1726,10 +1962,12 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         }
         invState.lastPvpSaveAt = now;
         invState.pendingPvpSave = true;
+        invState.pendingPvpSavePayload = { pokemonIds: [...invState.pvpTimeIds], casas: cleanCasas, retriedOutOfQueue: false };
         activeSocket.send(JSON.stringify({ t: 'pvp.time.salvar', pokemonIds: [...invState.pvpTimeIds], casas: cleanCasas }));
         postToPreload('pvp-save-sent', { casas: cleanCasas, timeIds: [...invState.pvpTimeIds], ts: now });
       } catch (e) {
         invState.pendingPvpSave = false;
+        invState.pendingPvpSavePayload = null;
         postToPreload('pvp-save-result', { ok: false, error: e?.message || 'Falha ao enviar posicionamento PvP.', ts: Date.now() });
       }
     } else if (cmd === 'tower-swap') {

@@ -279,27 +279,36 @@
 
           <div class="card radar-hero">
             <div class="card-head">
-              <span class="card-title">Torre · Auto-Counter (Equipe)</span>
+              <span class="card-title">Torre · Auto-Rotação &amp; Counter (Equipe)</span>
               <span class="st-pill pendente" id="tower-status-pill">Fora da Torre</span>
             </div>
             <div class="muted" style="margin-bottom:7px;">
-              Ao entrar em uma Torre, detecta o inimigo/chefe atual e alterna automaticamente entre os 5 Pokémon da sua Equipe pelo melhor counter em fraqueza, defesa e poder real (sem mexer no Depot).
+              Alterna entre os 5 Pokémon da Equipe combinando fraqueza, <b>rotação de cooldown</b> (Z-Move e golpes 600 recarregando no banco) e <b>recuo por HP crítico</b> (sem Auto-Revive na Torre).
             </div>
             <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
               <button id="btn-tower-toggle" class="sm primary" style="flex:1;">Ativar Auto-Troca</button>
               <button id="btn-tower-swap-now" class="sm cyan" title="Executar a melhor troca na equipe agora manualmente">Trocar Agora</button>
             </div>
-            <div class="row between" style="margin-bottom:7px;">
+            <div class="row between" style="margin-bottom:5px; gap:6px; flex-wrap:wrap;">
+              <label class="chk" title="Alterna quando golpes 600/Z-Move entram em cooldown e retorna quando recarregam no banco">
+                <input type="checkbox" id="chk-tower-rot" checked> Rotação CD (Burst)
+              </label>
               <label class="chk" title="Evita Pokémon que tomam 2× ou 4× do inimigo atual">
                 <input type="checkbox" id="chk-tower-def" checked> Priorizar defesa
               </label>
+            </div>
+            <div class="row between" style="margin-bottom:7px; gap:6px;">
+              <label class="row" title="Recua automaticamente o ativo quando o HP cair abaixo desse % para evitar morte permanente na Torre (0 = desligado)">
+                <span class="muted">Recuo HP%</span>
+                <input id="inp-tower-retreat" type="number" min="0" max="60" value="22" style="width:52px;">
+              </label>
               <label class="row">
-                <span class="muted">Nível mín.</span>
-                <input id="inp-tower-minlv" type="number" min="0" max="99999" value="0" style="width:68px;" title="0 = automático">
+                <span class="muted">Nv mín.</span>
+                <input id="inp-tower-minlv" type="number" min="0" max="99999" value="0" style="width:62px;" title="0 = automático">
               </label>
               <button id="btn-tower-clear-log" class="sm ghost">Limpar</button>
             </div>
-            <div id="tower-live-box" class="verdict-box muted">Entre em uma Torre no jogo para ver o inimigo atual e o ranking dos Pokémon da sua Equipe.</div>
+            <div id="tower-live-box" class="verdict-box muted">Entre em uma Torre no jogo para ver o inimigo atual, cooldown dos golpes 600/Z-Move e o ranking da Equipe.</div>
             <div id="tower-log-list" class="feed-list" style="margin-top:6px;"></div>
           </div>
 

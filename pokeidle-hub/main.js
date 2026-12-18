@@ -511,12 +511,37 @@ function createEmptyTowerRuntime() {
     alvoSlot: null,
     mobs: [],
     pokemons: [],
+    cooldownsByPokemon: null,
+    cooldownsSyncedAt: 0,
+    attacksBySpecies: {},
+    tickTimer: null,
     lastPlan: null,
     lastSwapAt: 0,
     busyUntil: 0,
     log: [],
     updatedAt: 0,
   };
+}
+
+function atualizarTimerRotacaoTorre(accId) {
+  const rt = getTowerRuntime(accId);
+  const precisaTick = !!(rt.inTower && !rt.noCentro && towerConfig.enabled && towerConfig.rotationEnabled !== false);
+  if (!precisaTick) {
+    if (rt.tickTimer) {
+      clearInterval(rt.tickTimer);
+      rt.tickTimer = null;
+    }
+    return;
+  }
+  if (rt.tickTimer) return;
+  rt.tickTimer = setInterval(() => {
+    const cur = getTowerRuntime(accId);
+    if (!cur.inTower || cur.noCentro || !towerConfig.enabled || towerConfig.rotationEnabled === false) {
+      atualizarTimerRotacaoTorre(accId);
+      return;
+    }
+    avaliarEExecutarTrocaTorre(accId, false);
+  }, 900);
 }
 
 function getTowerRuntime(accId) {
@@ -560,6 +585,16 @@ function broadcastTowerState(accId = activeAccountId) {
   enviarParaOverlay();
 }
 
+function formatarMotivoTrocaTorre(plan) {
+  const r = String(plan?.reason || '');
+  if (r === 'active_fainted') return 'Desmaiou';
+  if (r === 'low_hp_retreat') return `Recuo HP ${plan?.activeEval?.hpPct ?? '?'}%`;
+  if (r === 'escape_weakness') return `Fraqueza ${plan?.activeEval?.defMult ?? '?'}×`;
+  if (r === 'burst_return') return 'Retorno Burst';
+  if (r === 'cooldown_rotation') return 'Rotação CD';
+  return 'Counter';
+}
+
 function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
   const rt = getTowerRuntime(accId);
   const acc = accounts.get(accId);
@@ -579,6 +614,9 @@ function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
     livingMobsCount: rt.mobs.length,
     towerAoeIds: rt.torre?.aoe || [],
     pokedexMap: getPokedexMap(),
+    attacksBySpecies: rt.attacksBySpecies,
+    cooldownsByPokemon: rt.cooldownsByPokemon,
+    cooldownsSyncedAt: rt.cooldownsSyncedAt,
     config: forceManual ? { ...towerConfig, minGainPct: 5 } : towerConfig,
     nowMs: now,
     lastSwapAt: forceManual ? 0 : rt.lastSwapAt,
@@ -588,14 +626,16 @@ function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
   const shouldExec = plan.shouldSwap && plan.action && (forceManual || (towerConfig.enabled && now >= (rt.busyUntil || 0)));
   if (shouldExec) {
     rt.lastSwapAt = now;
-    rt.busyUntil = now + 1800;
+    rt.busyUntil = now + 1600;
     acc.view.webContents.send('game:command', 'tower-swap', plan.action);
     const andarTxt = rt.torre?.andar ? `Andar ${rt.torre.andar}` : 'Torre';
     const eName = plan.enemyInfo?.nome || 'Inimigo';
     const eTypes = (plan.enemyInfo?.tipos || []).join('/');
     const b = plan.best;
     const slotTxt = b.slot != null ? `Slot ${Number(b.slot) + 1}` : 'Equipe';
-    appendTowerLog(accId, `${andarTxt} · ${eName} (${eTypes}) → ${b.nome} Nv${b.level} (${b.atkMult}× atq, ${b.defMult}× def · ${slotTxt})`);
+    const motivoTxt = formatarMotivoTrocaTorre(plan);
+    const burstTxt = b.bestReadyMove ? ` · ${b.bestReadyMove.name} (${b.bestReadyMove.power})` : '';
+    appendTowerLog(accId, `${andarTxt} [${motivoTxt}] · ${eName} (${eTypes}) → ${b.nome} Nv${b.level} (${b.atkMult}× atq, ${b.defMult}× def${burstTxt} · ${slotTxt})`);
   }
   broadcastTowerState(accId);
   return { ok: true, swapped: !!shouldExec, plan, state: buildTowerSnapshot(accId) };
@@ -3717,7 +3757,18 @@ ipcMain.on('game:event', (ev, payload) => {
     } else if (!rt.inTower) {
       rt.pokemons = [];
     }
+    if (evData.cooldownsByPokemon && typeof evData.cooldownsByPokemon === 'object') {
+      rt.cooldownsByPokemon = evData.cooldownsByPokemon;
+      rt.cooldownsSyncedAt = Number(evData.cooldownsSyncedAt) || Date.now();
+    } else if (!rt.inTower) {
+      rt.cooldownsByPokemon = null;
+      rt.cooldownsSyncedAt = 0;
+    }
+    if (evData.attacksBySpecies && typeof evData.attacksBySpecies === 'object') {
+      rt.attacksBySpecies = { ...rt.attacksBySpecies, ...evData.attacksBySpecies };
+    }
     rt.updatedAt = Date.now();
+    atualizarTimerRotacaoTorre(acc.id);
     avaliarEExecutarTrocaTorre(acc.id, false);
   }
 
@@ -4098,6 +4149,7 @@ ipcMain.handle('hub:tower-action', (_ev, body = {}) => {
     if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
       acc.view.webContents.send('game:command', 'sync-tower-state', {});
     }
+    atualizarTimerRotacaoTorre(accId);
     if (towerConfig.enabled) avaliarEExecutarTrocaTorre(accId, false);
     else broadcastTowerState(accId);
     return { ok: true, state: buildTowerSnapshot(accId) };
