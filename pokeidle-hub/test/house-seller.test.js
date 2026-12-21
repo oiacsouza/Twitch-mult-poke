@@ -211,4 +211,68 @@ test('Nunca edita anúncio Shiny mesmo se aparecer no mercado', () => {
   assert.strictEqual(plan.action, null);
 });
 
+test('Backoff exponencial impede loop infinito a cada 45s quando o servidor recusa anúncio', () => {
+  const t0 = 1_700_000_000_000;
+  const snover = { id: 'pk-snover', speciesId: 459, nome: 'Snover', level: 1000, shiny: false, slot: null, quality: 1.0, potencia: 1 };
+  const st = hs.createEmptyHouseSellerState();
+  st.readyQueue['pk-snover'] = {
+    pokemonId: 'pk-snover',
+    nome: 'Snover',
+    speciesId: 459,
+    level: 1000,
+    houseId: 1703,
+    signature: hs.assinaturaPokemonCasa(snover),
+    queuedAt: t0,
+    nextPrice: 300_000_000,
+    lastDropAt: t0,
+    cyclesDone: 0,
+  };
+  const cfg = hs.normalizarConfigCasaVenda({ enabled: true, houseId: 1703, targetLevel: 1000, startPrice: 300_000_000 });
+
+  // 1º erro -> pausa por 2 min (não tenta 45s depois!)
+  hs.registrarErroAcaoCasa(st, { kind: 'create', pokemonId: 'pk-snover', error: 'Ação exige verificação 2FA', serverNow: t0 });
+  const after45s = hs.planejarCasaAutoVenda({
+    config: cfg,
+    state: st,
+    houses: [{ id: 1703, rar: 'comum', emUso: true, postos: [null] }],
+    pokemons: [snover],
+    myListings: [],
+    myListingsSynced: true,
+    gold: 50_000_000,
+    serverNow: t0 + 45_000,
+  });
+  assert.strictEqual(after45s.action, null, 'Não deve re-tentar após 45s');
+  assert.ok(after45s.actionBlockedReason && after45s.actionBlockedReason.includes('2FA'));
+
+  // 2º e 3º erro -> pausa definitivamente até ação manual (limparBackoffCasa)
+  hs.registrarErroAcaoCasa(st, { kind: 'create', pokemonId: 'pk-snover', error: '2FA', serverNow: t0 + 130_000 });
+  hs.registrarErroAcaoCasa(st, { kind: 'create', pokemonId: 'pk-snover', error: '2FA', serverNow: t0 + 500_000 });
+  assert.strictEqual(st.readyQueue['pk-snover'].pausedAfterErrors, true);
+  const after1h = hs.planejarCasaAutoVenda({
+    config: cfg,
+    state: st,
+    houses: [{ id: 1703, rar: 'comum', emUso: true, postos: [null] }],
+    pokemons: [snover],
+    myListings: [],
+    myListingsSynced: true,
+    gold: 50_000_000,
+    serverNow: t0 + 3_600_000,
+  });
+  assert.strictEqual(after1h.action, null, 'Deve permanecer pausado após 3 erros');
+
+  // Após ação manual (Sincronizar / 1x Agora) limpa backoff e libera novamente
+  hs.limparBackoffCasa(st);
+  const afterReset = hs.planejarCasaAutoVenda({
+    config: cfg,
+    state: st,
+    houses: [{ id: 1703, rar: 'comum', emUso: true, postos: [null] }],
+    pokemons: [snover],
+    myListings: [],
+    myListingsSynced: true,
+    gold: 50_000_000,
+    serverNow: t0 + 3_600_000,
+  });
+  assert.ok(afterReset.action && afterReset.action.kind === 'create');
+});
+
 console.log(`PASS (${passed} testes de Casa XP → Auto-Venda Lv 1000)`);

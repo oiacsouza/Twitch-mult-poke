@@ -218,7 +218,7 @@
     if (!pk) return false;
     if (pk.legendary === true || pk.mythical === true || pk.lendario === true) return true;
     const sp = resolverEspeciePokedex(pk.speciesId, pokedexMap);
-    return !!(sp && (sp.legendary || sp.mythical));
+    return !!(sp && (sp.lendario || sp.legendary || sp.mythical));
   }
 
   function resolverNomePokemon(pk, pokedexMap) {
@@ -320,6 +320,12 @@
     if (pk.skinVestida) {
       return { eligible: false, reason: 'skin', isOutland, speciesInfo };
     }
+    if (pk.tmElemental || pk.tmAoe) {
+      return { eligible: false, reason: 'tm_protected', isOutland, speciesInfo };
+    }
+    if (pk.refino && typeof pk.refino === 'object' && Object.values(pk.refino).some((v) => Number(v) > 0)) {
+      return { eligible: false, reason: 'refined_protected', isOutland, speciesInfo };
+    }
     if (r.excludeEquipped && (Number(pk.heldItemId) > 0 || pk.xpShareHeld)) {
       return { eligible: false, reason: 'equipped', isOutland, speciesInfo };
     }
@@ -392,7 +398,7 @@
       if (a.isOutland !== b.isOutland) return a.isOutland ? -1 : 1;
       const lvlDiff = (Number(a.pk.level) || 0) - (Number(b.pk.level) || 0);
       if (lvlDiff !== 0) return lvlDiff;
-      const notaDiff = (Number(a.pk.nota) || 0) - (Number(b.pk.nota) || 0);
+      const notaDiff = (Number(a.nota ?? a.pk.nota) || 0) - (Number(b.nota ?? b.pk.nota) || 0);
       if (notaDiff !== 0) return notaDiff;
       return String(a.pk.id).localeCompare(String(b.pk.id));
     });

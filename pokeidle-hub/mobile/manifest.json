@@ -1,0 +1,15 @@
+{
+  "name": "PokéDeck Mobile",
+  "short_name": "PokéDeck",
+  "start_url": "/mobile",
+  "display": "standalone",
+  "background_color": "#090c14",
+  "theme_color": "#090c14",
+  "icons": [
+    {
+      "src": "/mobile/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

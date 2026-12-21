@@ -46,6 +46,12 @@ async function run() {
         accounts: { c2: { currentHuntSlug: 'snorlax' } },
       }),
       handleEventXp: (b) => ({ ok: true, action: b.action, state: { config: b.config || {} } }),
+      getMobileState: () => ({
+        hostMode: 'mini',
+        miniPc: { available: true, statusLabel: 'Mini-PC ativo' },
+        accounts: [{ id: 'c1', progressStatus: 'nao_confirmado' }],
+      }),
+      returnToMini: (accountId) => ({ ok: true, accountId, duplicate: false }),
     },
   });
 
@@ -102,7 +108,40 @@ async function run() {
     assert.strictEqual(evPost.ok, true);
     assert.strictEqual(evPost.state.config.ruleMode, 'xp_only');
 
-    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, connect/disconnect/snapshot/autosell/routines/event-xp/command=OK)`);
+    // Painel móvel estático (shell HTML/CSS/JS sem token; API exige 401 sem token).
+    const htmlRes = await fetch(`http://${endpoint}/mobile`);
+    assert.strictEqual(htmlRes.status, 200);
+    const htmlText = await htmlRes.text();
+    assert(htmlText.includes('PokéDeck Mobile'));
+    assert(!htmlText.includes(secret), 'Token nunca pode vazar no HTML estático');
+
+    const rootRes = await fetch(`http://${endpoint}/`, { redirect: 'manual' });
+    assert.strictEqual(rootRes.status, 302);
+    assert.strictEqual(rootRes.headers.get('location'), '/mobile');
+
+    const cssRes = await fetch(`http://${endpoint}/mobile/mobile.css`);
+    assert.strictEqual(cssRes.status, 200);
+    const jsRes = await fetch(`http://${endpoint}/mobile/mobile.js`);
+    assert.strictEqual(jsRes.status, 200);
+
+    const mobUnauth = await lan.callLanApi(endpoint, 'wrong-token', '/api/mobile/state', 'GET');
+    assert.strictEqual(mobUnauth.ok, false);
+
+    const mobRetUnauth = await lan.callLanApi(endpoint, 'wrong-token', '/api/mobile/return-to-mini', 'POST', { accountId: 'c1' });
+    assert.strictEqual(mobRetUnauth.ok, false);
+
+    const mobState = await lan.callLanApi(endpoint, secret, '/api/mobile/state', 'GET');
+    assert.strictEqual(mobState.ok, true);
+    assert.strictEqual(mobState.miniPc.available, true);
+
+    const mobBadAcc = await lan.callLanApi(endpoint, secret, '/api/mobile/return-to-mini', 'POST', { accountId: 'c9' });
+    assert.strictEqual(mobBadAcc.ok, false);
+
+    const mobRet = await lan.callLanApi(endpoint, secret, '/api/mobile/return-to-mini', 'POST', { accountId: 'c2' });
+    assert.strictEqual(mobRet.ok, true);
+    assert.strictEqual(mobRet.accountId, 'c2');
+
+    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, mobileShell+API=OK, connect/disconnect/snapshot/autosell/routines/event-xp/command=OK)`);
   } finally {
     srv.close();
   }

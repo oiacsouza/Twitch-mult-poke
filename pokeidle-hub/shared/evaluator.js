@@ -28,6 +28,16 @@
   }
 
   function resolverIvs(pk) {
+    if (pk && Array.isArray(pk.ivs) && pk.ivs.length >= 6) {
+      return {
+        hp: Number(pk.ivs[0]) || 1,
+        atk: Number(pk.ivs[1]) || 1,
+        def: Number(pk.ivs[2]) || 1,
+        spAtk: Number(pk.ivs[3]) || 1,
+        spDef: Number(pk.ivs[4]) || 1,
+        speed: Number(pk.ivs[5]) || 1,
+      };
+    }
     if (pk && pk.ivs && typeof pk.ivs === 'object') {
       return {
         hp: Number(pk.ivs.hp) || 1,
@@ -35,7 +45,7 @@
         def: Number(pk.ivs.def) || 1,
         spAtk: Number(pk.ivs.spAtk) || 1,
         spDef: Number(pk.ivs.spDef) || 1,
-        speed: Number(pk.ivs.speed) || 1,
+        speed: Number(pk.ivs.speed ?? pk.ivs.spd) || 1,
       };
     }
     const total = Math.max(6, Math.min(192, Math.round(Number(pk?.iv ?? pk?.ivTotal) || 96)));
@@ -538,7 +548,7 @@
     } else if (takeFire >= 2) {
       contras.push(`Toma ${takeFire}× de Fogo`);
       score -= 18;
-    } else if (espFinal.t2 === 'ICE' && espFinal.t1 === 'WATER') {
+    } else if ((espFinal.t1 === 'WATER' && espFinal.t2 === 'ICE') || (espFinal.t1 === 'ICE' && espFinal.t2 === 'WATER')) {
       contras.push('ICE anula resistência a Fogo (toma 1× neutro) e já tem Abomasnow ICE');
       score -= 14;
     }

@@ -30,6 +30,8 @@
   const TAXA_VENDA_GOLD = 0.15;
   const TAXA_DIARIA_PADRAO = 100_000;
   const PENDING_TTL_MS = 45_000;
+  const ERROR_BACKOFF_STEPS_MS = [120_000, 300_000, 900_000];
+  const MAX_CONSECUTIVE_ERRORS = 3;
 
   const DEFAULT_HOUSE_SELLER_CONFIG = Object.freeze({
     enabled: false,
@@ -186,7 +188,7 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     const startPrice = clampInt(parsearValorGold(src.startPrice, DEFAULT_HOUSE_SELLER_CONFIG.startPrice), 2, 100_000_000_000, DEFAULT_HOUSE_SELLER_CONFIG.startPrice);
     const floorPrice = clampInt(parsearValorGold(src.floorPrice, DEFAULT_HOUSE_SELLER_CONFIG.floorPrice), 2, startPrice, Math.min(startPrice, DEFAULT_HOUSE_SELLER_CONFIG.floorPrice));
-    const dropStep = clampInt(parsearValorGold(src.dropStep, DEFAULT_HOUSE_SELLER_CONFIG.dropStep), 1, startPrice, Math.min(startPrice, DEFAULT_HOUSE_SELLER_CONFIG.dropStep));
+    const dropStep = clampInt(parsearValorGold(src.dropStep, DEFAULT_HOUSE_SELLER_CONFIG.dropStep), 0, startPrice, Math.min(startPrice, DEFAULT_HOUSE_SELLER_CONFIG.dropStep));
     const parsedHouse = parsearNumeroCasa(src.houseId != null ? src.houseId : DEFAULT_HOUSE_SELLER_CONFIG.houseId);
     return {
       enabled: !!src.enabled,
@@ -198,6 +200,7 @@
       floorPrice,
       dropIntervalHours: clampInt(src.dropIntervalHours, 1, 168, DEFAULT_HOUSE_SELLER_CONFIG.dropIntervalHours),
       listingDays: clampInt(src.listingDays, 1, 30, DEFAULT_HOUSE_SELLER_CONFIG.listingDays),
+      maxRelistCycles: clampInt(src.maxRelistCycles ?? 3, 0, 20, 3),
     };
   }
 
@@ -205,9 +208,25 @@
    * Filtro inviolável de proteção:
    * NUNCA mexe em Shiny, Pokémon da Equipe (slot != null / activeId), Starter, Time PvP ou Equipados.
    */
-  function checarProtecaoPokemonCasa(pk, { activeId = null, pvpIds = [] } = {}) {
+  function checarProtecaoPokemonCasa(pk, { activeId = null, pvpIds = [], pokedexMap = null } = {}) {
     if (!pk || pk.id == null) return { ok: false, reason: 'invalido', label: 'Pokémon inválido' };
     if (pk.shiny === true) return { ok: false, reason: 'shiny_protegido', label: 'Shiny protegido' };
+    if (pk.legendary === true || pk.mythical === true || pk.lendario === true) {
+      return { ok: false, reason: 'lendario_protegido', label: 'Lendário protegido' };
+    }
+    if (pokedexMap) {
+      const sid = Number(pk.speciesId) || 0;
+      const sp = (pokedexMap instanceof Map ? pokedexMap.get(sid) : (pokedexMap[sid] || pokedexMap[String(sid)])) || null;
+      if (sp && (sp.lendario || sp.legendary || sp.mythical)) {
+        return { ok: false, reason: 'lendario_protegido', label: 'Lendário protegido' };
+      }
+    }
+    const pot = Number(String(pk.potencia ?? pk.pot ?? 1).replace(/^P/i, '')) || 1;
+    if (pot >= 5) return { ok: false, reason: 'p5_protegido', label: 'P5 protegido' };
+    if (pk.tmElemental || pk.tmAoe) return { ok: false, reason: 'tm_protegido', label: 'Com TM/Z-Move (protegido)' };
+    if (pk.refino && typeof pk.refino === 'object' && Object.values(pk.refino).some((v) => Number(v) > 0)) {
+      return { ok: false, reason: 'refino_protegido', label: 'Com Refino (protegido)' };
+    }
     if (pk.slot != null) return { ok: false, reason: 'na_equipe', label: 'Na Equipe (protegido)' };
     if (activeId != null && String(pk.id) === String(activeId)) {
       return { ok: false, reason: 'pokemon_ativo', label: 'Pokémon Ativo (protegido)' };
@@ -238,11 +257,66 @@
 
   function createEmptyHouseSellerState() {
     return {
-      readyQueue: {}, // pokemonId -> { pokemonId, nome, speciesId, level, houseId, signature, queuedAt, nextPrice, cyclesDone }
+      readyQueue: {}, // pokemonId -> { pokemonId, nome, speciesId, level, houseId, signature, queuedAt, nextPrice, cyclesDone, failCount, backoffUntil, lastFailMsg, pausedAfterErrors }
       trackedListings: {}, // adId -> { adId, pokemonId, nome, speciesId, level, signature, price, lastDropAt, nextDropAt, cyclesDone, houseId }
       pending: {}, // key -> { kind, at }
       log: [],
     };
+  }
+
+  /**
+   * Registra erro do servidor ao tentar anunciar/editar/retirar da Casa e aplica backoff exponencial
+   * (2m -> 5m -> 15m -> pausa item após 3 falhas seguidas) para evitar loop infinito a cada 45s.
+   */
+  function registrarErroAcaoCasa(state, { kind = 'create', pokemonId = null, adId = null, error = '', serverNow = Date.now() } = {}) {
+    if (!state || typeof state !== 'object') return state;
+    const msg = String(error || 'Erro ao executar ação da Casa').slice(0, 180);
+    if (state.pending && typeof state.pending === 'object') {
+      if (pokemonId != null) delete state.pending[`${kind}:${pokemonId}`];
+      if (adId != null) delete state.pending[`${kind}:${adId}`];
+    }
+    if (kind === 'create' && pokemonId != null && state.readyQueue?.[String(pokemonId)]) {
+      const q = state.readyQueue[String(pokemonId)];
+      const fails = Math.max(0, Number(q.failCount) || 0) + 1;
+      const stepIdx = Math.min(ERROR_BACKOFF_STEPS_MS.length - 1, fails - 1);
+      q.failCount = fails;
+      q.lastFailMsg = msg;
+      q.lastFailAt = serverNow;
+      if (fails >= MAX_CONSECUTIVE_ERRORS) {
+        q.pausedAfterErrors = true;
+        q.backoffUntil = serverNow + 24 * 3_600_000;
+      } else {
+        q.backoffUntil = serverNow + ERROR_BACKOFF_STEPS_MS[stepIdx];
+      }
+    } else if (kind === 'edit' && adId != null && state.trackedListings?.[String(adId)]) {
+      const tr = state.trackedListings[String(adId)];
+      const fails = Math.max(0, Number(tr.failCount) || 0) + 1;
+      const stepIdx = Math.min(ERROR_BACKOFF_STEPS_MS.length - 1, fails - 1);
+      tr.failCount = fails;
+      tr.lastFailMsg = msg;
+      tr.backoffUntil = serverNow + ERROR_BACKOFF_STEPS_MS[stepIdx];
+    }
+    return state;
+  }
+
+  function limparBackoffCasa(state) {
+    if (!state || typeof state !== 'object') return state;
+    for (const q of Object.values(state.readyQueue || {})) {
+      if (q && typeof q === 'object') {
+        q.failCount = 0;
+        q.backoffUntil = 0;
+        q.pausedAfterErrors = false;
+        q.lastFailMsg = null;
+      }
+    }
+    for (const tr of Object.values(state.trackedListings || {})) {
+      if (tr && typeof tr === 'object') {
+        tr.failCount = 0;
+        tr.backoffUntil = 0;
+        tr.lastFailMsg = null;
+      }
+    }
+    return state;
   }
 
   /**
@@ -267,7 +341,7 @@
     const cfg = normalizarConfigCasaVenda(config);
     const intervalMs = cfg.dropIntervalHours * 3_600_000;
     const taxaDiaria = Math.max(0, Number(mercadoMeta?.taxaDiaria) || TAXA_DIARIA_PADRAO);
-    const maxSlotsServer = Math.max(0, Number(mercadoMeta?.maxAnuncios) || 20);
+    const maxSlotsServer = Math.max(0, Number(mercadoMeta?.maxAnunciosPokemon ?? mercadoMeta?.maxAnuncios) || 20);
     const pkMap = new Map((Array.isArray(pokemons) ? pokemons : []).filter((p) => p && p.id != null).map((p) => [String(p.id), p]));
     const pvpSet = new Set((Array.isArray(pvpIds) ? pvpIds : [...(pvpIds || [])]).map(String));
     const postoSet = new Set((Array.isArray(postoIds) ? postoIds : [...(postoIds || [])]).map(String));
@@ -341,8 +415,9 @@
         if (activeAdMap.has(adIdStr)) continue;
         const pkBack = tr.pokemonId != null ? pkMap.get(String(tr.pokemonId)) : null;
         if (pkBack) {
-          const guard = checarProtecaoPokemonCasa(pkBack, { activeId, pvpIds: pvpSet });
-          if (guard.ok && !postoSet.has(String(pkBack.id))) {
+          const guard = checarProtecaoPokemonCasa(pkBack, { activeId, pvpIds: pvpSet, pokedexMap });
+          const nextCycles = (Number(tr.cyclesDone) || 0) + 1;
+          if (guard.ok && !postoSet.has(String(pkBack.id)) && nextCycles <= cfg.maxRelistCycles) {
             const nextPrice = Math.max(cfg.floorPrice, (Number(tr.price) || cfg.startPrice) - cfg.dropStep);
             readyQueue[String(pkBack.id)] = {
               pokemonId: pkBack.id,
@@ -354,7 +429,7 @@
               queuedAt: serverNow,
               nextPrice,
               lastDropAt: serverNow,
-              cyclesDone: (Number(tr.cyclesDone) || 0) + 1,
+              cyclesDone: nextCycles,
               relistAfterExpire: true,
             };
           }
@@ -417,6 +492,7 @@
         const curPrice = Number(ad.preco) || Number(tr.price) || cfg.startPrice;
         if (curPrice <= cfg.floorPrice) continue;
         if (pending[`edit:${adIdStr}`]) continue;
+        if (Number(tr.backoffUntil) > serverNow) continue;
 
         const editavelEm = Number(ad.editavelEm) || 0;
         if (editavelEm > serverNow) continue;
@@ -454,6 +530,15 @@
       const listingFee = taxaDiaria * cfg.listingDays;
       for (const [qId, qItem] of Object.entries(readyQueue)) {
         if (pending[`create:${qId}`]) continue;
+        if (qItem.pausedAfterErrors) {
+          actionBlockedReason = `${qItem.nome || '#' + qId} pausado após ${qItem.failCount || MAX_CONSECUTIVE_ERRORS} erros (${qItem.lastFailMsg || 'recusado pelo servidor'}). Clique "Sincronizar" ou "1x Agora" para tentar novamente.`;
+          continue;
+        }
+        if (Number(qItem.backoffUntil) > serverNow) {
+          const waitMin = Math.max(1, Math.ceil((Number(qItem.backoffUntil) - serverNow) / 60_000));
+          actionBlockedReason = `${qItem.nome || '#' + qId} em pausa (${waitMin}m) após erro: ${qItem.lastFailMsg || 'aguardando servidor'}.`;
+          continue;
+        }
         const pk = pkMap.get(qId);
         if (!pk) continue;
         if (postoSet.has(qId)) continue; // ainda dentro da casa
@@ -561,6 +646,8 @@
     resolverNomePokemon,
     assinaturaPokemonCasa,
     createEmptyHouseSellerState,
+    registrarErroAcaoCasa,
+    limparBackoffCasa,
     planejarCasaAutoVenda,
   };
 });

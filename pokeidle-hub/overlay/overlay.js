@@ -5,6 +5,14 @@
 
   let collapsed = false;
   let lowPower = false;
+  const htmlSigCache = new WeakMap();
+
+  function setHtmlIfChanged(el, html) {
+    if (!el) return;
+    if (htmlSigCache.get(el) === html) return;
+    htmlSigCache.set(el, html);
+    el.innerHTML = html;
+  }
 
   function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({
@@ -14,6 +22,8 @@
 
   function fmtCompact(n) {
     const v = Number(n || 0);
+    if (!Number.isFinite(v)) return '0';
+    if (Math.abs(v) >= 1e9) return (v / 1e9).toFixed(2) + 'B';
     if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1) + 'M';
     if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + 'k';
     return String(Math.round(v));
@@ -45,18 +55,18 @@
     $('#hud-dot').className = 'hud-dot' + (hasErr ? ' err' : hasWarn ? ' warn' : '');
     $('#hud-title-txt').textContent = collapsed
       ? `HUD · ${activeAccs.length} contas · ${alerts.length ? `${alerts.length} alerta(s)` : 'OK'}`
-      : 'PokeIdle HUD';
+      : 'PokéDeck HUD';
 
     const alertsSec = $('#hud-alerts-sec');
     if (alerts.length) {
       alertsSec.style.display = 'flex';
       $('#hud-alerts-cnt').textContent = String(alerts.length);
-      $('#hud-alerts-list').innerHTML = alerts.slice(0, 4).map((a) => `
+      setHtmlIfChanged($('#hud-alerts-list'), alerts.slice(0, 4).map((a) => `
         <div class="hud-alert ${esc(a.status)}">
           <b>${esc(a.scope)}</b>
           <span>${esc(a.text)}</span>
         </div>
-      `).join('');
+      `).join(''));
     } else {
       alertsSec.style.display = 'none';
     }
@@ -68,9 +78,9 @@
       $('#hud-tower-floor').textContent = twr.torre ? `Andar ${twr.torre.andar}/${twr.torre.alvo}` : 'Ativa';
       const e = twr.enemyInfo;
       const b = twr.best;
-      $('#hud-tower-body').innerHTML = e
+      setHtmlIfChanged($('#hud-tower-body'), e
         ? `<div class="hud-row"><span>${e.chefeTorre ? '👑 ' : ''}<b>${esc(e.nome)}</b> (${esc((e.tipos || []).join('/'))})</span><span class="st-pill st-concluido">${b ? `${esc(b.nome)} ${b.atkMult}×` : '--'}</span></div>`
-        : '<div class="hud-muted">Aguardando próximo inimigo...</div>';
+        : '<div class="hud-muted">Aguardando próximo inimigo...</div>');
     } else if (twrSec) {
       twrSec.style.display = 'none';
     }
@@ -79,14 +89,28 @@
     const aoeSec = $('#hud-aoe-sec');
     if (aoeSec && aoe && aoe.targetPieces) {
       aoeSec.style.display = 'flex';
-      $('#hud-aoe-pill').textContent = `${aoe.ownedPieces}/${aoe.targetPieces} (${aoe.totalAoeEquiv.toFixed(1)} eq.)`;
+      const titleSpan = aoeSec.querySelector('.hud-sec-title > span:first-child');
+      if (titleSpan && aoe.config?.label) titleSpan.textContent = aoe.config.label;
+      const totalEq = Number.isFinite(Number(aoe.totalAoeEquiv)) ? Number(aoe.totalAoeEquiv) : 0;
+      const dropsEq = Number.isFinite(Number(aoe.dropsAoeEquiv)) ? Number(aoe.dropsAoeEquiv) : 0;
+      const wOwned = Math.min(100, Number(aoe.pctOwned) || 0);
+      const wGold = Math.min(100 - wOwned, Number(aoe.pctGold) || 0);
+      const wOrbs = Math.min(100 - wOwned - wGold, Number(aoe.pctOrbs) || 0);
+      const wDrops = Math.min(100 - wOwned - wGold - wOrbs, Number(aoe.pctDrops) || 0);
+      $('#hud-aoe-pill').textContent = `${aoe.ownedPieces || 0}/${aoe.targetPieces} (${totalEq.toFixed(1)} eq.)`;
       const etaTxt = aoe.etaDays === 0 ? 'Pronto!' : (aoe.etaDays != null ? `~${aoe.etaDays}d` : '--');
-      $('#hud-aoe-body').innerHTML = `
+      setHtmlIfChanged($('#hud-aoe-body'), `
         <div class="hud-row">
-          <span>🪙 ${fmtCompact(aoe.totalGold)} · 💎 ${aoe.totalOrbs} · 📦 +${aoe.dropsAoeEquiv.toFixed(2)}</span>
-          <span class="st-pill ${aoe.missingAfterAll <= 0 ? 'st-concluido' : 'st-pendente'}">ETA ${esc(etaTxt)}</span>
+          <span>Gold ${fmtCompact(aoe.totalGold)} · Gem ${aoe.totalOrbs || 0} · +${dropsEq.toFixed(2)} eq</span>
+          <span class="st-pill ${(aoe.missingAfterAll ?? 1) <= 0 ? 'st-concluido' : 'st-pendente'}">ETA ${esc(etaTxt)}</span>
         </div>
-      `;
+        <div class="hud-bar-wrap">
+          <div style="width:${wOwned}%;background:#10b981;"></div>
+          <div style="width:${wGold}%;background:#facc15;"></div>
+          <div style="width:${wOrbs}%;background:#f472b6;"></div>
+          <div style="width:${wDrops}%;background:#38bdf8;"></div>
+        </div>
+      `);
     } else if (aoeSec) {
       aoeSec.style.display = 'none';
     }
@@ -130,25 +154,26 @@
           ? `<div class="hud-muted">Agente: ${ag.enabled ? (ag.autoApply ? 'Auto ON' : 'Monitor ON') : 'OFF'} · Fila ${ag.pvpAutoFila ? 'ON' : 'OFF'}${esc(agTokTxt)}</div>`
           : '';
         pvpBadge.textContent = pvp.emFila ? 'Na fila' : (pvp.tierNome || 'Ativo');
-        pvpBody.innerHTML = `
+        const posCls = dPos == null ? 'st-pendente' : (dPos >= 0 ? 'st-concluido' : 'st-falha');
+        setHtmlIfChanged(pvpBody, `
           <div class="hud-row">
             <span><b>#${pvp.posicao}${esc(dPosTxt)}</b> · ${Number(pvp.pontos || 0).toLocaleString('pt-BR')} PR${esc(dPrTxt)}</span>
-            <span class="st-pill ${dPos >= 0 ? 'st-concluido' : 'st-falha'}">WR ${wrTxt}</span>
+            <span class="st-pill ${posCls}">WR ${wrTxt}</span>
           </div>
           <div class="hud-muted">${esc(pvp.nick || '')}${esc(sessTxt)}</div>
           ${agTxt}
-        `;
+        `);
       } else {
         pvpBadge.textContent = '--';
-        pvpBody.innerHTML = `<div class="hud-muted">${esc(pvp?.error || 'Aguardando dados do ranking...')}</div>`;
+        setHtmlIfChanged(pvpBody, `<div class="hud-muted">${esc(pvp?.error || 'Aguardando dados do ranking...')}</div>`);
       }
     }
 
     const accHost = $('#hud-acc-list');
     if (!accs.length) {
-      accHost.innerHTML = '<div class="hud-muted">Nenhuma conta conectada.</div>';
+      setHtmlIfChanged(accHost, '<div class="hud-muted">Nenhuma conta conectada.</div>');
     } else {
-      accHost.innerHTML = accs.map((a) => {
+      setHtmlIfChanged(accHost, accs.map((a) => {
         const hostTag = a.source === 'mini-pc' ? 'Mini' : (a.connected ? 'PC' : 'Off');
         const h = a.health;
         const hAlert = a.connected && h && h.state !== 'healthy'
@@ -165,30 +190,30 @@
             <span><span class="hud-muted">${esc(rate)}</span> <span class="st-pill ${vipCls}">${vipTxt}</span></span>
           </div>
         `;
-      }).join('');
+      }).join(''));
     }
 
     const drops = Array.isArray(snap.recentDrops) ? snap.recentDrops : [];
     $('#hud-drops-cnt').textContent = String(drops.length);
-    $('#hud-drops-list').innerHTML = drops.length
+    setHtmlIfChanged($('#hud-drops-list'), drops.length
       ? drops.slice(0, 5).map((d) => `
           <div class="hud-row">
             <span><b>${esc(String(d.accountId || '').toUpperCase())}</b> ${esc(d.nome)}</span>
             <span class="st-pill st-concluido">+${d.qtd}${d.qtdInventario != null ? ` (${fmtCompact(d.qtdInventario)})` : ''}</span>
           </div>
         `).join('')
-      : '<div class="hud-muted">Sem drops recentes nesta sessão.</div>';
+      : '<div class="hud-muted">Sem drops recentes nesta sessão.</div>');
 
     const pend = Array.isArray(snap.pendingItems) ? snap.pendingItems : [];
     $('#hud-pend-cnt').textContent = `${pend.length} pend.`;
-    $('#hud-pend-list').innerHTML = pend.length
+    setHtmlIfChanged($('#hud-pend-list'), pend.length
       ? pend.slice(0, 5).map((p) => `
           <div class="hud-row">
             <span><b>${esc(p.scope)}</b> ${esc(p.label)}</span>
             <span class="st-pill st-${esc(p.status || 'pendente')}">${esc(p.statusLabel || 'Pendente')}</span>
           </div>
         `).join('')
-      : '<div class="hud-muted">Passe, IdleHub e bônus em dia.</div>';
+      : '<div class="hud-muted">Passe, IdleHub e bônus em dia.</div>');
   }
 
   $('#btn-hud-min').onclick = async () => {

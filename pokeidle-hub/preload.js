@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
   openTrackerWeb: (nick) => ipcRenderer.send('hub:open-tracker-web', nick),
   setGameBounds: (bounds) => ipcRenderer.send('hub:set-game-bounds', bounds),
   sendGameCommand: (cmd, args, accountId) => ipcRenderer.send('hub:game-command', cmd, args, accountId),
+  openMarketDeal: (deal) => ipcRenderer.invoke('hub:open-market-deal', deal),
   onGameEvent: (cb) => {
     const fn = (_ev, payload) => cb(payload);
     ipcRenderer.on('hub:game-event', fn);
@@ -105,6 +106,21 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
   overlayAction: (payload) => ipcRenderer.invoke('hub:overlay-action', payload),
   loadPokedex: () => ipcRenderer.invoke('hub:load-pokedex'),
   openGameDevTools: () => ipcRenderer.invoke('hub:open-devtools'),
+  getFlipState: () => ipcRenderer.invoke('hub:flip-get-state'),
+  onFlipState: (cb) => {
+    const h = (_e, data) => cb(data);
+    ipcRenderer.on('hub:flip-state', h);
+    return () => ipcRenderer.removeListener('hub:flip-state', h);
+  },
+  flipAction: (payload) => ipcRenderer.invoke('hub:flip-action', payload),
+  // Estratégia Unificada (Objetivos, Otimizador XP, Planejador Outland e Radar de Compras)
+  getStrategyState: () => ipcRenderer.invoke('hub:strategy-get-state'),
+  onStrategyState: (cb) => {
+    const h = (_e, data) => cb(data);
+    ipcRenderer.on('hub:strategy-state', h);
+    return () => ipcRenderer.removeListener('hub:strategy-state', h);
+  },
+  strategyAction: (payload) => ipcRenderer.invoke('hub:strategy-action', payload),
   notifyDeal: (payload) => ipcRenderer.send('hub:notify-deal', payload),
   copyText: (txt) => clipboard.writeText(String(txt || '')),
   readText: () => clipboard.readText(),

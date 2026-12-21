@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090c14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>PokéDeck Mobile · Monitor C1–C4</title>
+  <link rel="icon" href="/mobile/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/mobile/manifest.json">
+  <link rel="stylesheet" href="/mobile/mobile.css">
+</head>
+<body>
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="/mobile/icon.svg" alt="PokéDeck" class="brand-icon-lg">
+        <div>
+          <h1>PokéDeck Mobile</h1>
+          <p class="muted">Monitoramento C1–C4 e retorno seguro ao Mini-PC</p>
+        </div>
+      </div>
+      <form id="auth-form" class="auth-form">
+        <label class="field">
+          <span>Token LAN do Hub</span>
+          <input id="inp-token" type="password" autocomplete="off" spellcheck="false" placeholder="Cole o token exibido no Deck ou Mini-PC" required>
+        </label>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button type="submit" class="btn primary full">Entrar no Painel</button>
+      </form>
+      <p class="auth-hint">
+        O token fica salvo somente neste navegador e nunca aparece na URL.
+        Fora de casa, use VPN privada (ex.: Tailscale/WireGuard).
+      </p>
+    </div>
+  </div>
+
+  <div id="app-screen" class="app-screen hidden">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <img src="/mobile/icon.svg" alt="PokéDeck" class="brand-icon">
+          <div>
+            <div class="brand-title">PokéDeck Mobile</div>
+            <div class="brand-sub" id="host-sub">Conectando...</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-refresh" class="icon-btn" type="button" title="Atualizar agora" aria-label="Atualizar">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+          <button id="btn-logout" class="icon-btn" type="button" title="Trocar token" aria-label="Sair">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="mini-banner" class="mini-banner pending">
+        <div class="mini-dot" aria-hidden="true"></div>
+        <div class="mini-banner-text">
+          <strong id="mini-status-label">Mini-PC: verificando...</strong>
+          <span id="mini-status-meta" class="muted">Aguardando leitura inicial</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="summary-strip" id="summary-strip" aria-label="Resumo geral">
+        <div class="sum-chip ok"><span id="sum-confirmed">0/4</span><small>Confirmadas</small></div>
+        <div class="sum-chip wait"><span id="sum-awaiting">0</span><small>Aguardando</small></div>
+        <div class="sum-chip bad"><span id="sum-unconfirmed">0</span><small>Não conf.</small></div>
+        <div class="sum-chip info"><span id="sum-mini">0</span><small>No Mini-PC</small></div>
+      </section>
+
+      <div id="global-toast" class="toast hidden" role="status"></div>
+
+      <section id="accounts-grid" class="accounts-grid" aria-label="Contas C1 a C4"></section>
+
+      <details class="travel-note">
+        <summary>Como usar em viagem &amp; segurança</summary>
+        <ul>
+          <li>O farm continua rodando normalmente no Mini-PC quando você fecha esta aba no celular.</li>
+          <li><strong>Farm confirmado</strong> só aparece com progresso real recente (XP, Gold, abate ou drop nos últimos 90s).</li>
+          <li>Retornar uma conta ao Mini-PC nunca altera sua equipe PvP nem o posicionamento no tabuleiro.</li>
+          <li>Na mesma rede Wi-Fi, abra o IP local direto. Fora de casa, use VPN privada (Tailscale ou WireGuard) — nunca exponha a porta 4789 direto na internet pública.</li>
+        </ul>
+      </details>
+
+      <footer class="footer">
+        <span id="last-sync-txt">Última leitura: --</span>
+        <span id="poll-txt">Atualização automática: 4s</span>
+      </footer>
+    </main>
+  </div>
+
+  <script src="/mobile/mobile.js"></script>
+</body>
+</html>

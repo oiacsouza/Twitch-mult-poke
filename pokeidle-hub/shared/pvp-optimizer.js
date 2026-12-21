@@ -349,6 +349,7 @@
     byRange.forEach((x) => scoreMap.set(x.casa, (scoreMap.get(x.casa) || 0) + x.score * 0.45));
 
     const ranked = [...scoreMap.entries()]
+      .filter(([casa]) => !(member.alc >= 3 && Number(casa) <= 13))
       .sort((a, b) => b[1] - a[1])
       .map(([casa, score]) => ({ casa: Number(casa), score: Number(score.toFixed(2)) }));
 
@@ -357,7 +358,7 @@
     for (const c of fallbackOrder) {
       if (!ordered.includes(c)) ordered.push(c);
     }
-    return { ranked, ordered, exactTop: exact.slice(0, 4) };
+    return { ranked, ordered, exactTop: exact.filter((x) => !(member.alc >= 3 && x.casa <= 13)).slice(0, 4) };
   }
 
   function atribuirSemConflito(members, rankedListsByMember) {
@@ -443,7 +444,17 @@
       'Separa frontline nas pontas/flancos (0/5 ou 1/4) e espalha backline para reduzir dano em área.',
     );
 
-    // 4. Proteção de Carry / Reação a 0-dano ou baixa sobrevivência
+    // 4. Spread Diamante Anti-AoE + Proteção (separa todo o time para evitar wipes e protege alc >= 3)
+    const spreadDiamond = gerarVarianteSpreadDiamante(members, telemetryBySpecies);
+    addCandidate(
+      'spread-diamante',
+      'Spread Anti-AoE + Proteção',
+      'heuristic-spread',
+      spreadDiamond,
+      'Espalha os 5 sem vizinhos colados (reduz 0 dano por AoE) e mantém alc>=3 na retaguarda.',
+    );
+
+    // 5. Proteção de Carry / Reação a 0-dano ou baixa sobrevivência
     const protectCarry = gerarVarianteProtecao(members, telemetryBySpecies, currentCasas);
     addCandidate(
       'protect-low-surv',
@@ -453,7 +464,7 @@
       'Recua Pokémon com baixa sobrevivência/golpes e usa isca defensiva para absorver foco.',
     );
 
-    // 5. Padrão clássico equilibrado por alcance
+    // 6. Padrão clássico equilibrado por alcance
     const classic = {};
     const classicOrder = new Map();
     for (const m of members) classicOrder.set(m.idStr, PRIORIDADE_POR_ALCANCE[m.alc] || PRIORIDADE_POR_ALCANCE[1]);
@@ -474,11 +485,15 @@
     const usedCasas = new Set();
     const out = {};
 
-    // Primeiro casa exata por espécie/família, depois por menor distância de alcance
-    const orderedMembers = [...members].sort((a, b) => a.slot - b.slot);
+    // Primeiro casa exata por espécie/família (sem jogar alc>=3 na frente), depois por menor distância de alcance
+    const orderedMembers = [...members].sort((a, b) => (b.alc - a.alc) || (a.slot - b.slot));
     const unmatched = [];
     for (const m of orderedMembers) {
-      const idx = remaining.findIndex((t) => t.familyId === m.familyId && !usedCasas.has(t.casa));
+      const idx = remaining.findIndex((t) =>
+        t.familyId === m.familyId &&
+        !usedCasas.has(t.casa) &&
+        !(m.alc >= 3 && t.casa <= 13)
+      );
       if (idx >= 0) {
         const chosen = remaining.splice(idx, 1)[0];
         out[m.idStr] = chosen.casa;
@@ -489,7 +504,7 @@
     }
     for (const m of unmatched) {
       remaining.sort((a, b) => Math.abs(a.alcance - m.alc) - Math.abs(b.alcance - m.alc));
-      const next = remaining.find((t) => !usedCasas.has(t.casa));
+      const next = remaining.find((t) => !usedCasas.has(t.casa) && !(m.alc >= 3 && t.casa <= 13));
       if (next) {
         out[m.idStr] = next.casa;
         usedCasas.add(next.casa);
@@ -532,6 +547,83 @@
       if (distanciaManhattanCasas(casa, u) <= 1) return true;
     }
     return false;
+  }
+
+  function contarParesAdjacentes(members = [], casas = {}) {
+    const coords = members.map((m) => casaValida(casas?.[m.idStr])).filter((c) => c != null);
+    let pairs = 0;
+    for (let i = 0; i < coords.length; i++) {
+      for (let j = i + 1; j < coords.length; j++) {
+        if (distanciaManhattanCasas(coords[i], coords[j]) <= 1) pairs++;
+      }
+    }
+    return pairs;
+  }
+
+  function avaliarQualidadeLayout(members = [], casas = {}) {
+    const adjPairs = contarParesAdjacentes(members, casas);
+    let rangedInFront = 0;
+    for (const m of members) {
+      const c = casaValida(casas?.[m.idStr]);
+      if (c != null && m.alc >= 3 && c <= 13) rangedInFront++;
+    }
+    return { adjPairs, rangedInFront };
+  }
+
+  function gerarVarianteSpreadDiamante(members, telemetryBySpecies = {}) {
+    const out = {};
+    const used = new Set();
+    const rangeds = members.filter((m) => m.alc >= 3);
+    const mids = members.filter((m) => m.alc === 2);
+    const melees = members.filter((m) => m.alc === 1);
+
+    // Snipers (alc>=3) sempre no fundo/lateral longe de AoE
+    const rangedSlots = [27, 20, 28, 25, 22, 15, 23, 24];
+    for (const m of rangeds) {
+      const chosen = rangedSlots.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? rangedSlots.find((c) => !used.has(c));
+      if (chosen != null) {
+        out[m.idStr] = chosen;
+        used.add(chosen);
+      }
+    }
+
+    for (const m of mids) {
+      const pool = [15, 20, 7, 12, 22, 25];
+      const chosen = pool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? pool.find((c) => !used.has(c));
+      if (chosen != null) {
+        out[m.idStr] = chosen;
+        used.add(chosen);
+      }
+    }
+
+    // Ordena melees por maior sobrevivência (mais resistentes abrem em flancos opostos da frente; quem dá mais 0-dano fica nos flancos protegidos)
+    const sortedMelees = [...melees].sort((a, b) => {
+      const ta = telemetryBySpecies[String(a.speciesId)] || telemetryBySpecies[a.nome];
+      const tb = telemetryBySpecies[String(b.speciesId)] || telemetryBySpecies[b.nome];
+      const sa = ta && ta.entries > 0 ? (ta.survSum / ta.entries) - (ta.zeroDmg / ta.entries) * 0.8 : 0.5;
+      const sb = tb && tb.entries > 0 ? (tb.survSum / tb.entries) - (tb.zeroDmg / tb.entries) * 0.8 : 0.5;
+      return sb - sa;
+    });
+
+    const meleePools = [
+      [1, 0, 7, 15, 4, 5],    // Melee #1 mais resistente: flanco esquerdo F0
+      [17, 16, 19, 4, 5, 12], // Melee #2 resistente: meio/flanco oposto sem colar
+      [22, 25, 14, 21, 7, 12],// Melee #3: fundo flanco protegido
+      [25, 22, 5, 0, 13, 6],  // Melee #4 mais frágil/0-dano: ponta/fundo oposto
+    ];
+    sortedMelees.forEach((m, idx) => {
+      const pool = meleePools[idx] || [6, 13, 21, 14, 29, 26];
+      const chosen = pool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? pool.find((c) => !used.has(c));
+      if (chosen != null) {
+        out[m.idStr] = chosen;
+        used.add(chosen);
+      }
+    });
+
+    return normalizarCasasParaTime(members, out);
   }
 
   function gerarVarianteProtecao(members, telemetryBySpecies = {}, currentCasas = {}) {
@@ -634,17 +726,22 @@
       const m = p.stats.matches || 0;
       const wr = m > 0 ? (p.stats.wins || 0) / m : 0.54;
       const avgDelta = m > 0 ? (p.stats.prDeltaSum || 0) / m : 0;
-      // Bônus leve para Top 200 consensus/template ou sugestões da IA antes de serem testadas
+      const q = avaliarQualidadeLayout(members, p.casas);
+      // Bônus leve para Top 200 consensus/template, Spread anti-AoE ou sugestões da IA antes de serem testadas
       const priorBonus = m === 0
-        ? (p.source === 'top200-consensus' ? 0.24 : p.source.startsWith('ai-') ? 0.28 : p.source === 'top200-template' ? 0.2 : 0.14)
+        ? (p.source === 'heuristic-spread' ? 0.27 : p.source === 'top200-consensus' ? 0.24 : p.source.startsWith('ai-') ? 0.26 : p.source === 'top200-template' ? 0.18 : 0.14)
         : 0;
       const exploreTerm = m > 0 ? 0.35 * Math.sqrt(Math.log(Math.max(2, totalMatches + 1)) / m) : 0.45;
-      const penalty = (p.stats.streakLosses || 0) >= cfg.lossStreakTrigger ? -0.18 : 0;
-      const ucbScore = wr + Math.max(-0.15, Math.min(0.15, avgDelta / 40)) + priorBonus + exploreTerm + penalty;
+      const streakPenalty = (p.stats.streakLosses || 0) >= cfg.lossStreakTrigger ? -0.18 : 0;
+      const rangePenalty = q.rangedInFront * -0.25;
+      const clumpPenalty = Math.max(0, q.adjPairs - 1) * -0.04;
+      const staleCeilingPenalty = m >= 15 && wr < 0.54 ? -0.05 : 0;
+      const ucbScore = wr + Math.max(-0.15, Math.min(0.15, avgDelta / 40)) + priorBonus + exploreTerm + streakPenalty + rangePenalty + clumpPenalty + staleCeilingPenalty;
       return {
         ...p,
         wr,
         avgDelta,
+        layoutQuality: q,
         ucbScore: Number(ucbScore.toFixed(4)),
       };
     }).sort((a, b) => b.ucbScore - a.ucbScore);
@@ -728,6 +825,7 @@
     resolverMembrosTime,
     analisarMetaTop200,
     preferenciaCasasParaMembro,
+    avaliarQualidadeLayout,
     gerarFormacoesCandidatas,
     decidirProximoPosicionamento,
   };

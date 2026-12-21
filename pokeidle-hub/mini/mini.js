@@ -7,6 +7,20 @@
   let state = { activeAccountId: 'c2', ultraLightEnabled: true, accounts: [] };
   let appInfo = null;
   let lastRenderAt = 0;
+  let lastBoundsSig = '';
+  let lastCardsSig = '';
+  let lastBannerSig = '';
+  const btnTimers = new Map();
+
+  function setTempLabel(el, text, fallback, ms = 1600) {
+    if (!el) return;
+    if (btnTimers.has(el)) clearTimeout(btnTimers.get(el));
+    el.textContent = text;
+    btnTimers.set(el, setTimeout(() => {
+      btnTimers.delete(el);
+      el.textContent = fallback;
+    }, ms));
+  }
 
   function fmtCompact(n) {
     const v = Number(n || 0);
@@ -42,21 +56,28 @@
     return (state.accounts || []).some((a) => a.connected && a.id === state.activeAccountId && a.videoMode === 'normal');
   }
 
-  function syncBounds() {
+  function syncBounds(force = false) {
     const show = hasVisibleGame();
     const pane = $('#game-pane');
     const idle = $('#idle-note');
     if (pane) pane.classList.toggle('show', show);
     if (idle) idle.style.display = show ? 'none' : 'flex';
-    if (!show || !pane) return;
+    if (!show || !pane) {
+      lastBoundsSig = 'hidden';
+      return;
+    }
     const r = pane.getBoundingClientRect();
     if (r.width >= 100 && r.height >= 100) {
-      hub.setGameBounds({
+      const bounds = {
         x: Math.round(r.left),
         y: Math.round(r.top),
         width: Math.round(r.width),
         height: Math.round(r.height),
-      });
+      };
+      const sig = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+      if (!force && sig === lastBoundsSig) return;
+      lastBoundsSig = sig;
+      hub.setGameBounds(bounds);
     }
   }
 
@@ -90,13 +111,19 @@
     if (!banEl) return;
     const target = broken[0] || warnPvp[0];
     if (!target) {
-      banEl.style.display = 'none';
-      banEl.innerHTML = '';
+      if (lastBannerSig !== 'none') {
+        lastBannerSig = 'none';
+        banEl.style.display = 'none';
+        banEl.innerHTML = '';
+      }
       return;
     }
     const h = target.health || {};
     const code = target.id.toUpperCase();
     const isWarnOnly = h.state === 'pvp_auto_off' || h.state === 'stalled';
+    const bSig = `${target.id}:${h.state}:${h.badge || ''}:${h.detail || ''}`;
+    if (bSig === lastBannerSig) return;
+    lastBannerSig = bSig;
     banEl.className = 'alert-strip' + (isWarnOnly ? ' warn' : '');
     banEl.style.display = 'flex';
     const fixBtn = h.state === 'need_login' || h.state === 'captcha_required'
@@ -128,8 +155,8 @@
     renderHealthBanner(accs);
     const host = $('#cards');
     if (!host) return;
-    host.innerHTML = '';
 
+    const parts = [];
     for (const acc of accs) {
       const t = acc.telemetry || {};
       const p = t.player || {};
@@ -137,28 +164,26 @@
       const h = acc.health || {};
       const code = acc.id.toUpperCase();
       const isErr = acc.connected && (h.status === 'falha' || h.state === 'stalled');
-      const card = document.createElement('div');
-      card.className = 'card'
+      const visibleNow = acc.connected && acc.id === state.activeAccountId && acc.videoMode === 'normal';
+      const cls = 'card'
         + (!acc.connected ? ' off' : '')
         + (isErr ? ' err' : '')
-        + (acc.connected && acc.id === state.activeAccountId && acc.videoMode === 'normal' ? ' active' : '');
+        + (visibleNow ? ' active' : '');
 
       const goldH = fs.goldH !== null && fs.goldH !== undefined ? `${fs.goldH >= 0 ? '+' : ''}${fmtCompact(fs.goldH)}` : '--';
       const xpH = fs.xpH !== null && fs.xpH !== undefined ? fmtCompact(fs.xpH) : '--';
-      const visibleNow = acc.connected && acc.id === state.activeAccountId && acc.videoMode === 'normal';
-
       const c1PvpBtn = acc.connected && acc.id === 'c1' && t.wsReady
-        ? `<button class="act ${t.pvpAutoFila ? 'on' : ''}" data-a="pvp-auto" title="Ligar/desligar Fila Automática PvP">${t.pvpAutoFila ? '⚔️ PvP ON' : '⚔️ PvP OFF'}</button>`
+        ? `<button class="act ${t.pvpAutoFila ? 'on' : ''}" data-id="${acc.id}" data-a="pvp-auto" title="Ligar/desligar Fila Automática PvP">${t.pvpAutoFila ? '⚔️ PvP ON' : '⚔️ PvP OFF'}</button>`
         : '';
 
       const btns = !acc.connected
-        ? `<button class="on act" data-a="conn">+ Conectar (Sem Vídeo)</button>`
+        ? `<button class="on act" data-id="${acc.id}" data-a="conn">+ Conectar (Sem Vídeo)</button>`
         : `
           ${c1PvpBtn}
-          <button class="act ${visibleNow ? 'on' : ''}" data-a="peek">${visibleNow ? '🙈 Ocultar' : '👁️ Ver'}</button>
-          <button class="act ${t.ecoActive ? 'on' : ''}" data-a="eco">${t.ecoActive ? '⚡ Ultra' : '🎮 Eco'}</button>
-          <button class="act" data-a="reload" title="Recarregar">🔄</button>
-          <button class="act danger" data-a="disc" title="Desconectar">✕</button>
+          <button class="act ${visibleNow ? 'on' : ''}" data-id="${acc.id}" data-a="peek">${visibleNow ? '🙈 Ocultar' : '👁️ Ver'}</button>
+          <button class="act ${t.ecoActive ? 'on' : ''}" data-id="${acc.id}" data-a="eco">${t.ecoActive ? '⚡ Ultra' : '🎮 Eco'}</button>
+          <button class="act" data-id="${acc.id}" data-a="reload" title="Recarregar">🔄</button>
+          <button class="act danger" data-id="${acc.id}" data-a="disc" title="Desconectar">✕</button>
         `;
 
       const zoneTxt = t.noCentro ? 'Centro' : (t.inTower ? 'Torre' : (t.zone || ''));
@@ -177,46 +202,24 @@
           })()
         : 'Desconectada · pronto para ativar pelo Mini-PC ou pelo PC Principal via LAN';
 
-      card.innerHTML = `
-        <div class="row" style="justify-content:space-between;">
-          <span class="row" style="gap:5px;">${dot} <b>${code}</b> ${esc(p.nick || acc.label)} ${healthPill}</span>
-          <div class="row">${btns}</div>
+      parts.push(`
+        <div class="${cls}">
+          <div class="row" style="justify-content:space-between;">
+            <span class="row" style="gap:5px;">${dot} <b>${code}</b> ${esc(p.nick || acc.label)} ${healthPill}</span>
+            <div class="row">${btns}</div>
+          </div>
+          <div class="muted">${rateStr}</div>
         </div>
-        <div class="muted">${rateStr}</div>
-      `;
-
-      card.querySelectorAll('.act').forEach((btn) => {
-        btn.onclick = async () => {
-          const a = btn.dataset.a;
-          if (a === 'conn') {
-            state = await hub.connectAccount(acc.id, { videoMode: 'headless', muted: true, makeActive: false });
-          } else if (a === 'peek') {
-            if (visibleNow) {
-              await hub.setPerfMode({ accountId: acc.id, videoMode: 'headless', muted: true });
-            } else {
-              await hub.switchAccount(acc.id);
-              await hub.setPerfMode({ accountId: acc.id, videoMode: 'normal', muted: true });
-            }
-            state = await hub.getAccountsState();
-          } else if (a === 'pvp-auto') {
-            await hub.runRoutineAction({ action: 'set-automation', accountId: acc.id, patch: { pvpAutoFila: !(t.pvpAutoFila === true) } });
-            setTimeout(async () => { state = await hub.getAccountsState(); render(); }, 450);
-          } else if (a === 'eco') {
-            hub.sendGameCommand('toggle-game-eco', {}, acc.id);
-          } else if (a === 'reload') {
-            await hub.reloadGame(acc.id);
-          } else if (a === 'disc') {
-            state = await hub.disconnectAccount(acc.id);
-          }
-          render();
-          requestAnimationFrame(syncBounds);
-        };
-      });
-
-      host.appendChild(card);
+      `);
     }
 
-    requestAnimationFrame(syncBounds);
+    const html = parts.join('');
+    if (html !== lastCardsSig) {
+      lastCardsSig = html;
+      host.innerHTML = html;
+    }
+
+    requestAnimationFrame(() => syncBounds(false));
   }
 
   function renderLanBanner() {
@@ -247,13 +250,49 @@
 
     hub.onGameEvent(async () => {
       const now = Date.now();
-      if (now - lastRenderAt < 2000) return;
+      if (now - lastRenderAt < 3000) return;
       lastRenderAt = now;
       state = await hub.getAccountsState();
       render();
     });
 
-    window.addEventListener('resize', syncBounds);
+    const cardsHost = $('#cards');
+    if (cardsHost) {
+      cardsHost.addEventListener('click', async (ev) => {
+        const btn = ev.target.closest?.('.act');
+        if (!btn) return;
+        const accId = btn.dataset.id;
+        const a = btn.dataset.a;
+        const acc = (state.accounts || []).find((x) => x.id === accId);
+        if (!acc) return;
+        const t = acc.telemetry || {};
+        const visibleNow = acc.connected && acc.id === state.activeAccountId && acc.videoMode === 'normal';
+        if (a === 'conn') {
+          state = await hub.connectAccount(acc.id, { videoMode: 'headless', muted: true, makeActive: false });
+        } else if (a === 'peek') {
+          if (visibleNow) {
+            await hub.setPerfMode({ accountId: acc.id, videoMode: 'headless', muted: true });
+          } else {
+            await hub.switchAccount(acc.id);
+            await hub.setPerfMode({ accountId: acc.id, videoMode: 'normal', muted: true });
+          }
+          state = await hub.getAccountsState();
+        } else if (a === 'pvp-auto') {
+          await hub.runRoutineAction({ action: 'set-automation', accountId: acc.id, patch: { pvpAutoFila: !(t.pvpAutoFila === true) } });
+          setTimeout(async () => { state = await hub.getAccountsState(); render(); }, 450);
+        } else if (a === 'eco') {
+          hub.sendGameCommand('toggle-game-eco', {}, acc.id);
+        } else if (a === 'reload') {
+          await hub.reloadGame(acc.id);
+        } else if (a === 'disc') {
+          state = await hub.disconnectAccount(acc.id);
+        }
+        render();
+        requestAnimationFrame(() => syncBounds(false));
+      });
+    }
+
+    window.addEventListener('resize', () => syncBounds(true));
 
     $('#btn-ultra').onclick = async () => {
       await hub.setPerfMode({ ultraLight: !state.ultraLightEnabled });
@@ -273,8 +312,7 @@
         const cpuStr = m.sysCpuPct != null ? `${m.sysCpuPct}%` : `${m.cpuPct}%`;
         const tempStr = m.tempC != null ? ` · 🌡️ ${m.tempC}°C` : '';
         $('#m-metrics').textContent = `RAM: ${m.ramMb} MB · CPU: ${cpuStr}${tempStr}`;
-        $('#btn-clean-cache').textContent = '✓ RAM OK';
-        setTimeout(() => { $('#btn-clean-cache').textContent = '🧹 RAM'; }, 1600);
+        setTempLabel($('#btn-clean-cache'), '✓ RAM OK', '🧹 RAM');
       };
     }
     if ($('#btn-reload-stalled')) {
@@ -286,8 +324,7 @@
             count++;
           }
         }
-        $('#btn-reload-stalled').textContent = count ? `✓ ${count} recarregada(s)` : '✓ Tudo OK';
-        setTimeout(() => { $('#btn-reload-stalled').textContent = '🩺 Destravar'; }, 1800);
+        setTempLabel($('#btn-reload-stalled'), count ? `✓ ${count} recarregada(s)` : '✓ Tudo OK', '🩺 Destravar', 1800);
       };
     }
     $('#chk-hunt').onchange = async () => {
@@ -303,18 +340,24 @@
       const port = appInfo?.lanServer?.port || 4789;
       const txt = `${ip}:${port} | ${appInfo?.lanToken || ''}`;
       hub.copyText(txt);
-      $('#btn-copy-lan').textContent = '✓ Copiado!';
-      setTimeout(() => { $('#btn-copy-lan').textContent = '📋 Copiar IP + Token'; }, 1500);
+      setTempLabel($('#btn-copy-lan'), '✓ Copiado!', '📋 Copiar IP + Token', 1500);
     };
 
-    setInterval(async () => {
+    const refreshMetricsAndState = async () => {
       const m = await hub.getMetrics();
       const cpuStr = m.sysCpuPct != null ? `${m.sysCpuPct}%` : `${m.cpuPct}%`;
       const tempStr = m.tempC != null ? ` · 🌡️ ${m.tempC}°C` : '';
       $('#m-metrics').textContent = `RAM: ${m.ramMb} MB · CPU: ${cpuStr}${tempStr}`;
       state = await hub.getAccountsState();
       render();
-    }, 5000);
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshMetricsAndState().catch(() => {});
+    });
+    setInterval(() => {
+      if (document.hidden) return;
+      refreshMetricsAndState().catch(() => {});
+    }, 6000);
   }
 
   boot();

@@ -11,6 +11,10 @@ const houseSeller = require('./shared/house-seller');
 const aoeGoal = require('./shared/aoe-goal');
 const eventXpFarm = require('./shared/event-xp-farm');
 const { PvpAgentService } = require('./shared/pvp-agent-service');
+const flipPlanner = require('./shared/flip-planner');
+const { FlipService } = require('./shared/flip-service');
+const mobileStatus = require('./shared/mobile-status');
+const strategyPlanner = require('./shared/strategy-planner');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -47,6 +51,9 @@ if (!IS_MINI) {
   app.commandLine.appendSwitch('mute-audio');
   app.commandLine.appendSwitch('enable-low-end-device-mode');
   app.commandLine.appendSwitch('js-flags', '--max-old-space-size=224');
+  app.commandLine.appendSwitch('disk-cache-size', '16777216');
+  app.commandLine.appendSwitch('media-cache-size', '1048576');
+  app.commandLine.appendSwitch('disable-background-networking');
 }
 app.commandLine.appendSwitch('log-level', '3');
 
@@ -89,6 +96,7 @@ const MINI_BLOCKED_HOSTS = new Set([
   'connect.facebook.net',
   'www.facebook.com',
 ]);
+const MINI_BLOCKED_URL_PATTERNS = [...MINI_BLOCKED_HOSTS].map((h) => `*://${h}/*`);
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('PokeIdle.Hub');
@@ -193,6 +201,8 @@ let miniCacheTrimTimer = null;
 const miniTransferVerifyByAccount = {};
 const miniTransferTimersByAccount = {};
 const miniHealthAlertCooldown = {};
+const mobileReturnInFlightByAccount = new Set();
+const pendingMarketDealByAccount = new Map();
 
 function createEmptyRoutineRuntime() {
   return {
@@ -211,6 +221,9 @@ function createEmptyRoutineRuntime() {
     itemCatalog: [],
     partyPokemons: [],
     pokeXpBaselines: {},
+    bicicleta: null,
+    guildBonusPct: 0,
+    extBestXpSlug: '',
     twitch: null,
     kick: null,
     voteData: null,
@@ -241,6 +254,9 @@ let routineTickBusy = false;
 // ── Auto-Counter da Torre (Somente Equipe · team.active) ─────────────────────
 let towerConfig = towerCounter.normalizarConfigTorre(towerCounter.DEFAULT_TOWER_CONFIG);
 let aoeGoalConfig = aoeGoal.normalizarConfigMetaAoe(aoeGoal.DEFAULT_AOE_GOAL_CONFIG);
+let strategyConfig = strategyPlanner.normalizarConfigEstrategia(strategyPlanner.DEFAULT_STRATEGY_CONFIG);
+let strategyScanTimer = null;
+let strategyScanStatus = { running: false, progress: '', lastAt: 0 };
 
 // ── Automação Evento XP (Contas Alternativas C2–C4) ─────────────────────────
 let eventXpConfig = eventXpFarm.normalizarConfigEventoXp(eventXpFarm.DEFAULT_EVENT_XP_CONFIG);
@@ -515,12 +531,27 @@ function createEmptyTowerRuntime() {
     cooldownsSyncedAt: 0,
     attacksBySpecies: {},
     tickTimer: null,
+    choiceTimer: null,
+    choicePendingKey: '',
+    choiceSentKey: '',
+    choiceSentAt: 0,
+    choiceRetryCount: 0,
+    lastChoicePlan: null,
     lastPlan: null,
     lastSwapAt: 0,
+    lastOutAtById: {},
     busyUntil: 0,
     log: [],
     updatedAt: 0,
   };
+}
+
+function limparTimerEscolhaTorre(rt) {
+  if (rt?.choiceTimer) {
+    clearTimeout(rt.choiceTimer);
+    rt.choiceTimer = null;
+  }
+  if (rt) rt.choicePendingKey = '';
 }
 
 function atualizarTimerRotacaoTorre(accId) {
@@ -541,7 +572,7 @@ function atualizarTimerRotacaoTorre(accId) {
       return;
     }
     avaliarEExecutarTrocaTorre(accId, false);
-  }, 900);
+  }, 600);
 }
 
 function getTowerRuntime(accId) {
@@ -576,6 +607,7 @@ function buildTowerSnapshot(accId = activeAccountId) {
     topCandidates: Array.isArray(plan.topCandidates) ? plan.topCandidates : [],
     reason: plan.reason || 'not_in_tower',
     canSwapNow: !!(plan.shouldSwap && plan.action),
+    choicePlan: rt.lastChoicePlan || null,
     log: rt.log || [],
   };
 }
@@ -595,6 +627,90 @@ function formatarMotivoTrocaTorre(plan) {
   return 'Counter';
 }
 
+function avaliarEExecutarEscolhaTorre(accId) {
+  const rt = getTowerRuntime(accId);
+  const acc = accounts.get(accId);
+  const esc = rt.inTower && !rt.noCentro ? rt.torre?.escolha : null;
+  if (!esc || !esc.tipo || !acc?.connected || !acc.view || acc.view.webContents.isDestroyed()) {
+    limparTimerEscolhaTorre(rt);
+    if (!esc) rt.lastChoicePlan = null;
+    return null;
+  }
+
+  const choiceKey = `${rt.torre?.andar || 0}:${esc.tipo}:${esc.ate || 0}`;
+  const choicePlan = towerCounter.planejarEscolhaTorre({
+    andar: rt.torre?.andar || 0,
+    alvo: rt.torre?.alvo || 30,
+    escolha: esc,
+    pokemons: rt.pokemons,
+    towerAoeIds: rt.torre?.aoe || [],
+    pokedexMap: getPokedexMap(),
+    config: towerConfig,
+  });
+  rt.lastChoicePlan = choicePlan;
+
+  if (!choicePlan.shouldChoose || !towerConfig.enabled) {
+    return choicePlan;
+  }
+  const now = Date.now();
+  // Se o timer já está armado para esta mesma escolha, mantém sem cancelar
+  if (rt.choiceTimer && rt.choicePendingKey === choiceKey) {
+    return choicePlan;
+  }
+  // Se já enviamos esta escolha, aguarda 4.5s; se continuar aberta com folga > 2.5s, permite 1 retry automático
+  if (rt.choiceSentKey === choiceKey) {
+    const timeLeft = (Number(esc.ate) || 0) - now;
+    const elapsedSinceSend = now - (Number(rt.choiceSentAt) || 0);
+    if (elapsedSinceSend < 4500 || rt.choiceRetryCount >= 1 || (Number(esc.ate) > 0 && timeLeft < 2500)) {
+      return choicePlan;
+    }
+    rt.choiceRetryCount = (Number(rt.choiceRetryCount) || 0) + 1;
+  } else {
+    rt.choiceRetryCount = 0;
+  }
+
+  limparTimerEscolhaTorre(rt);
+  rt.choicePendingKey = choiceKey;
+  const delayMs = rt.choiceRetryCount > 0 ? 500 : 1200;
+  rt.choiceTimer = setTimeout(() => {
+    rt.choiceTimer = null;
+    rt.choicePendingKey = '';
+    const curAcc = accounts.get(accId);
+    const curRt = getTowerRuntime(accId);
+    if (!curRt.inTower || curRt.noCentro || !curRt.torre?.escolha || !towerConfig.enabled || !curAcc?.view || curAcc.view.webContents.isDestroyed()) {
+      return;
+    }
+    const curEsc = curRt.torre.escolha;
+    const curKey = `${curRt.torre?.andar || 0}:${curEsc.tipo}:${curEsc.ate || 0}`;
+    if (curKey !== choiceKey) return;
+    const freshPlan = towerCounter.planejarEscolhaTorre({
+      andar: curRt.torre?.andar || 0,
+      alvo: curRt.torre?.alvo || 30,
+      escolha: curEsc,
+      pokemons: curRt.pokemons,
+      towerAoeIds: curRt.torre?.aoe || [],
+      pokedexMap: getPokedexMap(),
+      config: towerConfig,
+    });
+    curRt.lastChoicePlan = freshPlan;
+    if (!freshPlan.shouldChoose) return;
+    curRt.choiceSentKey = choiceKey;
+    curRt.choiceSentAt = Date.now();
+    curAcc.view.webContents.send('game:command', 'tower-choose', {
+      opcao: freshPlan.opcao,
+      pokemonId: freshPlan.pokemonId,
+    });
+    const labelMap = { aoe: 'AoE 3×3', cura: 'Cura +15%', reviver: 'Reviver 5%', dano: '+10% Dano', defesa: '-10% Dano' };
+    const opTxt = labelMap[freshPlan.opcao] || freshPlan.opcao;
+    const alvoTxt = freshPlan.pokemonName ? ` em ${freshPlan.pokemonName}` : '';
+    const retryTag = curRt.choiceRetryCount > 0 ? ' [retry]' : '';
+    appendTowerLog(accId, `Andar ${curRt.torre.andar} [Escolha${retryTag}] → ${opTxt}${alvoTxt} · ${freshPlan.reason}`);
+    broadcastTowerState(accId);
+  }, delayMs);
+
+  return choicePlan;
+}
+
 function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
   const rt = getTowerRuntime(accId);
   const acc = accounts.get(accId);
@@ -611,8 +727,10 @@ function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
     pokemons: rt.pokemons,
     postoIds: rt.postoIds,
     enemy,
+    mobs: rt.mobs,
     livingMobsCount: rt.mobs.length,
     towerAoeIds: rt.torre?.aoe || [],
+    andar: Number(rt.torre?.andar) || 0,
     pokedexMap: getPokedexMap(),
     attacksBySpecies: rt.attacksBySpecies,
     cooldownsByPokemon: rt.cooldownsByPokemon,
@@ -620,13 +738,19 @@ function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
     config: forceManual ? { ...towerConfig, minGainPct: 5 } : towerConfig,
     nowMs: now,
     lastSwapAt: forceManual ? 0 : rt.lastSwapAt,
+    lastOutAtById: forceManual ? null : rt.lastOutAtById,
   });
   rt.lastPlan = plan;
 
-  const shouldExec = plan.shouldSwap && plan.action && (forceManual || (towerConfig.enabled && now >= (rt.busyUntil || 0)));
+  const isFaintedEmergency = plan.reason === 'active_fainted';
+  const shouldExec = plan.shouldSwap && plan.action && (forceManual || (towerConfig.enabled && (isFaintedEmergency || now >= (rt.busyUntil || 0))));
   if (shouldExec) {
+    if (rt.activeId != null && String(rt.activeId) !== String(plan.action.targetId)) {
+      rt.lastOutAtById = rt.lastOutAtById && typeof rt.lastOutAtById === 'object' ? rt.lastOutAtById : {};
+      rt.lastOutAtById[String(rt.activeId)] = now;
+    }
     rt.lastSwapAt = now;
-    rt.busyUntil = now + 1600;
+    rt.busyUntil = now + 1200;
     acc.view.webContents.send('game:command', 'tower-swap', plan.action);
     const andarTxt = rt.torre?.andar ? `Andar ${rt.torre.andar}` : 'Torre';
     const eName = plan.enemyInfo?.nome || 'Inimigo';
@@ -635,8 +759,10 @@ function avaliarEExecutarTrocaTorre(accId, forceManual = false) {
     const slotTxt = b.slot != null ? `Slot ${Number(b.slot) + 1}` : 'Equipe';
     const motivoTxt = formatarMotivoTrocaTorre(plan);
     const burstTxt = b.bestReadyMove ? ` · ${b.bestReadyMove.name} (${b.bestReadyMove.power})` : '';
-    appendTowerLog(accId, `${andarTxt} [${motivoTxt}] · ${eName} (${eTypes}) → ${b.nome} Nv${b.level} (${b.atkMult}× atq, ${b.defMult}× def${burstTxt} · ${slotTxt})`);
+    const aoeTxt = b.temAoe ? ' · 🌀AoE' : '';
+    appendTowerLog(accId, `${andarTxt} [${motivoTxt}] · ${eName} (${eTypes}) → ${b.nome} Nv${b.level} (${b.atkMult}× atq, ${b.defMult}× def${burstTxt}${aoeTxt} · ${slotTxt})`);
   }
+  avaliarEExecutarEscolhaTorre(accId);
   broadcastTowerState(accId);
   return { ok: true, swapped: !!shouldExec, plan, state: buildTowerSnapshot(accId) };
 }
@@ -691,6 +817,92 @@ let houseSellerConfig = houseSeller.normalizarConfigCasaVenda(houseSeller.DEFAUL
 let houseSellerState = houseSeller.createEmptyHouseSellerState();
 let houseSellerTickTimer = null;
 let lastHouseMarketSyncAt = 0;
+
+let flipConfig = flipPlanner.normalizarConfigFlip({});
+let flipServiceInstance = null;
+let flipPollTimer = null;
+let flipBroadcastTimer = null;
+
+function broadcastFlipStateNow() {
+  if (!mainWindow || mainWindow.isDestroyed() || !flipServiceInstance) return;
+  try {
+    enviarParaUI('hub:flip-state', flipServiceInstance.getSnapshot());
+  } catch {}
+}
+
+function scheduleFlipBroadcast() {
+  if (IS_SMOKE || IS_MINI || flipBroadcastTimer) return;
+  flipBroadcastTimer = setTimeout(() => {
+    flipBroadcastTimer = null;
+    broadcastFlipStateNow();
+  }, 240);
+}
+
+function getFlipService() {
+  if (flipServiceInstance) return flipServiceInstance;
+  flipServiceInstance = new FlipService({
+    cachePath: path.join(app.getPath('userData'), 'flip-market-cache.json'),
+    getPokedexMap,
+    getAccountRuntime: () => {
+      const accId = 'c1';
+      const acc = accounts.get(accId);
+      const hrt = getHouseRuntime(accId);
+      const rrt = getRoutineRuntime(accId);
+      const items = (rrt?.items && Object.keys(rrt.items).length) ? rrt.items : (hrt.items || {});
+      const targetHouse = (Array.isArray(hrt.houses) ? hrt.houses : []).find((h) => Number(h.id) === Number(houseSellerConfig.houseId)) || (hrt.houses || [])[0] || null;
+      const pkById = new Map((Array.isArray(hrt.pokemons) ? hrt.pokemons : []).map((p) => [String(p.id), p]));
+
+      const stockIds = new Set();
+      for (const rawPid of Array.isArray(targetHouse?.postos) ? targetHouse.postos : []) {
+        if (rawPid == null) continue;
+        const pk = pkById.get(String(rawPid));
+        if (pk && !pk.shiny && !pk.starter && pk.slot == null && !flipPlanner.ehOutlandSpeciesId(pk.speciesId)) {
+          stockIds.add(String(pk.id));
+        }
+      }
+      for (const pid of Object.keys(houseSellerState.readyQueue || {})) stockIds.add(String(pid));
+      for (const tr of Object.values(houseSellerState.trackedListings || {})) {
+        if (tr?.pokemonId != null) stockIds.add(String(tr.pokemonId));
+      }
+      const recentPendingAt = Date.now() - 10 * 60_000;
+      for (const b of flipServiceInstance?.cache?.boughtHistory || []) {
+        if (b?.pokemonId != null && pkById.has(String(b.pokemonId))) {
+          const pk = pkById.get(String(b.pokemonId));
+          if (pk && !pk.shiny && !pk.starter && pk.slot == null) stockIds.add(String(pk.id));
+        } else if (b?.boughtAt >= recentPendingAt && b?.anuncioId != null) {
+          stockIds.add(`ad:${b.anuncioId}`);
+        }
+      }
+
+      return {
+        connected: !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed(),
+        wsReady: !!acc?.telemetry?.wsReady,
+        nick: String(acc?.telemetry?.player?.nick || rrt?.nick || ''),
+        gold: Number(acc?.telemetry?.player?.gold ?? hrt.gold ?? 0),
+        serverOffsetMs: Number(hrt.serverOffsetMs ?? rrt?.serverOffsetMs ?? 0),
+        pokemons: Array.isArray(hrt.pokemons) ? hrt.pokemons : [],
+        houses: Array.isArray(hrt.houses) ? hrt.houses : [],
+        items,
+        activeId: hrt.activeId ?? null,
+        pvpIds: Array.isArray(hrt.pvpIds) ? hrt.pvpIds : [],
+        postoIds: Array.isArray(hrt.postoIds) ? hrt.postoIds : [],
+        huntXpPerHour: computeLiveHuntXpPerHour(acc),
+        houseRarity: targetHouse?.rar || 'comum',
+        currentFlipStockCount: stockIds.size,
+      };
+    },
+    sendGameCommand: (cmd, args) => {
+      const acc = accounts.get('c1');
+      if (!acc?.connected || !acc.view || acc.view.webContents.isDestroyed()) return false;
+      acc.view.webContents.send('game:command', cmd, args || {});
+      return true;
+    },
+    onStateChanged: () => scheduleFlipBroadcast(),
+    isBlocked: () => IS_MINI || IS_SMOKE,
+  });
+  flipServiceInstance.setConfig(flipConfig);
+  return flipServiceInstance;
+}
 
 function createEmptyHouseRuntime() {
   return {
@@ -934,7 +1146,7 @@ function avaliarEExecutarCasaVenda(accId, forceStep = false) {
         dias: a.dias,
         minLevel: houseSellerConfig.targetLevel,
       });
-      appendHouseLog(`Anunciado ${a.nome} Nv${a.level} por ${houseSeller.formatarGoldCurto(a.preco)} Gold (${a.dias}d)`);
+      appendHouseLog(`Enviando anúncio: ${a.nome} Nv${a.level} por ${houseSeller.formatarGoldCurto(a.preco)} Gold (${a.dias}d)...`);
       executed = a;
       setTimeout(() => sendHouseSyncToGame(targetAccId), 2200);
     } else if (a.kind === 'edit') {
@@ -1181,6 +1393,7 @@ function getAllAutoSellSnapshot(targetAccId = null) {
 }
 
 function broadcastAutoSellState() {
+  if (IS_MINI) return;
   enviarParaUI('hub:autosell-state', getAllAutoSellSnapshot());
 }
 
@@ -1509,6 +1722,8 @@ function createEmptyTelemetry() {
     connectedAt: 0,
     lastWsMsgAt: 0,
     lastProgressAt: 0,
+    lastProgressKind: '',
+    recentEvents: [],
     loginRequired: false,
     captchaRequired: false,
     pageUrl: '',
@@ -1520,6 +1735,17 @@ function createEmptyTelemetry() {
     player: { nick: '', level: 0, gold: 0, orbs: 0, diamonds: 0, xp: 0, xpNivel: 0, xpProximo: 0 },
     farmSession: { anchored: false, startAt: 0, startXp: 0, startGold: 0, startLevel: 0, shinies: 0, bosses: 0, tokens: 0 },
   };
+}
+
+function registrarEventoRecenteConta(acc, tipo, texto, ts = Date.now()) {
+  if (!acc?.telemetry) return;
+  const msg = String(texto || '').trim().slice(0, 140);
+  if (!msg) return;
+  if (!Array.isArray(acc.telemetry.recentEvents)) acc.telemetry.recentEvents = [];
+  const head = acc.telemetry.recentEvents[0];
+  if (head && head.texto === msg && Math.abs(ts - (head.ts || 0)) < 15_000) return;
+  acc.telemetry.recentEvents.unshift({ ts, tipo: String(tipo || 'info'), texto: msg });
+  if (acc.telemetry.recentEvents.length > 12) acc.telemetry.recentEvents.length = 12;
 }
 
 const configuredPartitions = new Set();
@@ -1800,14 +2026,8 @@ async function configurarSessaoParticao(particao) {
     });
 
     if (IS_MINI) {
-      ses.webRequest.onBeforeRequest((details, callback) => {
-        try {
-          const host = new URL(details.url).hostname.toLowerCase();
-          if (MINI_BLOCKED_HOSTS.has(host)) {
-            return callback({ cancel: true });
-          }
-        } catch {}
-        callback({});
+      ses.webRequest.onBeforeRequest({ urls: MINI_BLOCKED_URL_PATTERNS }, (_details, callback) => {
+        callback({ cancel: true });
       });
     }
   }
@@ -1944,6 +2164,7 @@ function persistirEstadoContasConfig() {
     routineSettings,
     towerConfig,
     aoeGoalConfig,
+    strategyConfig,
     eventXpConfig,
     eventXpRememberedHome,
     huntsCatalogCache,
@@ -1955,6 +2176,7 @@ function persistirEstadoContasConfig() {
     },
     pvpAgentConfig: pvpAgentInstance ? pvpAgentInstance.config : (atual.pvpAgentConfig || undefined),
     pvpAgentApiKeys: pvpAgentInstance ? pvpAgentInstance.apiKeys : (atual.pvpAgentApiKeys || undefined),
+    flipConfig: flipServiceInstance ? flipServiceInstance.config : flipConfig,
     overlayPrefs,
     redeemLedger,
   });
@@ -2049,7 +2271,18 @@ function buildLocalAccountRoutineView(accId) {
     isOutland: routines.ehContaOuZonaOutland(accId, rt.zone),
     gold: Number(acc?.telemetry?.player?.gold || 0),
     orbs: Number(acc?.telemetry?.player?.orbs || 0),
+    xp: acc?.telemetry?.player?.xp != null ? Number(acc.telemetry.player.xp) : null,
+    xpNivel: acc?.telemetry?.player?.xpNivel != null ? Number(acc.telemetry.player.xpNivel) : null,
+    xpProximo: acc?.telemetry?.player?.xpProximo != null ? Number(acc.telemetry.player.xpProximo) : null,
+    connectedAt: Number(acc?.telemetry?.connectedAt || 0),
+    lastWsMsgAt: Number(acc?.telemetry?.lastWsMsgAt || 0),
+    lastProgressAt: Number(acc?.telemetry?.lastProgressAt || 0),
+    lastProgressKind: String(acc?.telemetry?.lastProgressKind || ''),
+    recentEvents: Array.isArray(acc?.telemetry?.recentEvents) ? acc.telemetry.recentEvents.slice(0, 8) : [],
     aoeItems: aoeGoal.extrairItensMetaAoe(rt.items),
+    bicicleta: rt.bicicleta || null,
+    guildBonusPct: Number(rt.guildBonusPct) || 0,
+    extBestXpSlug: String(rt.extBestXpSlug || ''),
     goldH: acc ? calcularTaxasConta(acc).farmSession.goldH : null,
     xpH: acc ? calcularTaxasConta(acc).farmSession.xpH : null,
     partyProgress,
@@ -2233,10 +2466,18 @@ function buildCombinedRoutinesSnapshot() {
     }
   }
 
+  const localMetrics = getMetricsSnapshot();
   return {
     updatedAt: Date.now(),
     isMini: IS_MINI,
     lowPowerMode,
+    miniMetrics: IS_MINI ? {
+      hostname: os.hostname(),
+      mode: 'mini',
+      ramMb: localMetrics.ramMb ?? null,
+      cpuPct: localMetrics.cpuPct ?? null,
+      lowPower: true,
+    } : null,
     remoteMiniOnline: !IS_MINI ? !!remoteMiniOnline : null,
     remoteMiniLastSyncAt: !IS_MINI ? remoteMiniLastSyncAt : null,
     miniTransferVerifications,
@@ -2246,7 +2487,11 @@ function buildCombinedRoutinesSnapshot() {
       recent: recentCombined,
       totalsByAccount: mergedTotals,
     },
-    aoeGoal: aoeGoal.avaliarMetaAoe({ accounts: mergedAccounts, config: aoeGoalConfig }),
+    aoeGoal: IS_MINI ? null : aoeGoal.avaliarMetaAoe({
+      accounts: mergedAccounts,
+      config: aoeGoalConfig,
+      marketItemPrices: flipServiceInstance ? flipServiceInstance.getMarketItemPrices() : null,
+    }),
     pvpMonitor: buildPvpMonitorSnapshot(),
     alerts: alerts.slice(0, 6),
   };
@@ -2377,23 +2622,170 @@ function buildOverlaySnapshot() {
   };
 }
 
+let strategyBroadcastTimer = null;
+function buildStrategySnapshot(routinesSnapOverride = null) {
+  if (IS_MINI) return null;
+  const rout = routinesSnapOverride || buildCombinedRoutinesSnapshot();
+  const svc = flipServiceInstance || getFlipService();
+  const marketItemPrices = svc ? svc.getMarketItemPrices() : {};
+  const itemListingsByItemId = svc ? svc.getItemListingsMap() : {};
+  const shinyListings = svc ? svc.getShinyListings() : [];
+  const salesBySpecies = svc?.cache?.salesBySpecies || {};
+  const pdx = getPokedexMap();
+  const localEv = getLatestServerEventFromLocal();
+  const evento = localEv?.active ? localEv : (remoteMiniEventXp?.evento?.active ? remoteMiniEventXp.evento : localEv);
+  const nowMs = Date.now();
+  const catalog = huntsCatalogCache.length >= (remoteMiniEventXp?.huntsCatalog?.length || 0)
+    ? huntsCatalogCache
+    : (remoteMiniEventXp?.huntsCatalog || []);
+
+  const goals = strategyPlanner.avaliarObjetivosEstrategicos({
+    accounts: rout.accounts,
+    marketItemPrices,
+    salesBySpecies,
+    config: strategyConfig,
+    nowMs,
+  });
+  const xpOptimizer = strategyPlanner.avaliarOtimizadorXp({
+    accounts: rout.accounts,
+    huntsCatalog: catalog,
+    config: strategyConfig,
+    nowMs,
+  });
+  const outland = strategyPlanner.avaliarPlanejadorOutland({
+    accounts: rout.accounts,
+    evento,
+    huntsCatalog: catalog,
+    marketItemPrices,
+    config: strategyConfig,
+    nowMs,
+  });
+  const buyRadar = strategyPlanner.avaliarRadarCompras({
+    accounts: rout.accounts,
+    marketItemPrices,
+    itemListingsByItemId,
+    shinyListings,
+    salesBySpecies,
+    pokedexMap: pdx,
+    config: strategyConfig,
+    nowMs,
+  });
+
+  return {
+    updatedAt: nowMs,
+    config: strategyPlanner.normalizarConfigEstrategia(strategyConfig),
+    itemsSyncedAt: svc?.runtime?.itemsSyncedAt || null,
+    scanStatus: { ...strategyScanStatus },
+    goals,
+    xpOptimizer,
+    outland,
+    buyRadar,
+  };
+}
+
+function broadcastStrategyState(immediate = false, routinesSnapOverride = null) {
+  if (IS_MINI || !mainWindow || mainWindow.isDestroyed()) return;
+  if (immediate) {
+    if (strategyBroadcastTimer) {
+      clearTimeout(strategyBroadcastTimer);
+      strategyBroadcastTimer = null;
+    }
+    enviarParaUI('hub:strategy-state', buildStrategySnapshot(routinesSnapOverride));
+    return;
+  }
+  if (strategyBroadcastTimer) return;
+  strategyBroadcastTimer = setTimeout(() => {
+    strategyBroadcastTimer = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      enviarParaUI('hub:strategy-state', buildStrategySnapshot());
+    }
+  }, 450);
+}
+
+function iniciarScanShinyEstrategico() {
+  if (IS_MINI || IS_SMOKE) return { ok: false, error: 'Indisponível neste modo.' };
+  const c1 = accounts.get('c1');
+  if (!c1?.connected || !c1?.telemetry?.wsReady || !c1.view || c1.view.webContents.isDestroyed()) {
+    return { ok: false, error: 'Conecte a Conta 1 (C1) no Deck para varrer ofertas Shiny ao vivo.' };
+  }
+  if (strategyScanTimer) {
+    clearTimeout(strategyScanTimer);
+    strategyScanTimer = null;
+  }
+  const queue = [];
+  for (const line of strategyPlanner.SHINY_FARMER_LINES) {
+    queue.push({ speciesId: line.finalId, nome: line.finalName, moeda: 'orb' });
+    if (strategyConfig.buyRadar.shinyIncludePreEvo && line.preEvoIds[0]) {
+      queue.push({ speciesId: line.preEvoIds[0], nome: line.preEvoNames[0], moeda: 'orb' });
+    }
+  }
+  let idx = 0;
+  strategyScanStatus = { running: true, progress: `0/${queue.length}`, lastAt: Date.now() };
+  broadcastStrategyState(true);
+
+  const step = () => {
+    const acc = accounts.get('c1');
+    if (!acc?.connected || !acc?.telemetry?.wsReady || !acc.view || acc.view.webContents.isDestroyed() || idx >= queue.length) {
+      strategyScanTimer = null;
+      strategyScanStatus = { running: false, progress: `${idx}/${queue.length}`, lastAt: Date.now() };
+      broadcastStrategyState(true);
+      return;
+    }
+    const item = queue[idx++];
+    strategyScanStatus = { running: true, progress: `${idx}/${queue.length} (${item.nome})`, lastAt: Date.now() };
+    acc.view.webContents.send('game:command', 'flip-fetch-listings', {
+      busca: '',
+      especieId: item.speciesId,
+      moeda: item.moeda,
+      ordem: 'baratos',
+      soShiny: true,
+      soP5: false,
+      pausarSeAberto: true,
+      minGapMs: 3200,
+    });
+    broadcastStrategyState(false);
+    strategyScanTimer = setTimeout(step, 3700);
+  };
+  step();
+  return { ok: true, queued: queue.length };
+}
+
 function broadcastRoutinesState() {
+  if (IS_MINI) return;
   const snap = buildCombinedRoutinesSnapshot();
   enviarParaUI('hub:routines-state', snap);
+  broadcastStrategyState(false, snap);
   enviarParaOverlay();
 }
 
 function broadcastBonusState() {
+  if (IS_MINI) return;
   const snap = buildBonusSnapshot();
   enviarParaUI('hub:bonus-state', snap);
   enviarParaOverlay();
 }
 
-function enviarParaOverlay() {
+let overlayPushTimer = null;
+function enviarParaOverlay(immediate = false) {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
-  try {
-    overlayWindow.webContents.send('hub:overlay-snapshot', buildOverlaySnapshot());
-  } catch {}
+  if (immediate) {
+    if (overlayPushTimer) {
+      clearTimeout(overlayPushTimer);
+      overlayPushTimer = null;
+    }
+    try {
+      overlayWindow.webContents.send('hub:overlay-snapshot', buildOverlaySnapshot());
+    } catch {}
+    return;
+  }
+  if (overlayPushTimer) return;
+  overlayPushTimer = setTimeout(() => {
+    overlayPushTimer = null;
+    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    try {
+      overlayWindow.webContents.send('hub:overlay-snapshot', buildOverlaySnapshot());
+    } catch {}
+  }, 500);
 }
 
 function criarOuMostrarOverlay() {
@@ -3277,7 +3669,7 @@ function sincronizarVisibilidadeContas() {
         slot.view.webContents.setBackgroundThrottling(false);
         slot.view.webContents.setFrameRate(showSlot ? (lowPowerMode ? 6 : 15) : 1);
         slot.view.webContents.setAudioMuted(!showSlot);
-        slot.view.setBounds(showSlot ? lastGameBounds : { x: 0, y: 0, width: 1024, height: 640 });
+        slot.view.setBounds(showSlot ? lastGameBounds : { x: 0, y: 0, width: 320, height: 240 });
       } catch {}
     }
   }
@@ -3398,9 +3790,172 @@ async function conectarConta(accountId, opts = {}) {
   return acc;
 }
 
+function limparPendingMarketDeal(accountId) {
+  const pending = pendingMarketDealByAccount.get(accountId);
+  if (pending?.timer) clearTimeout(pending.timer);
+  pendingMarketDealByAccount.delete(accountId);
+}
+
+function flushPendingMarketDeal(acc) {
+  if (!acc || !acc.view || acc.view.webContents.isDestroyed()) return false;
+  const pending = pendingMarketDealByAccount.get(acc.id);
+  if (!pending) return false;
+  if (acc.telemetry?.captchaRequired || acc.telemetry?.loginRequired) {
+    limparPendingMarketDeal(acc.id);
+    enviarParaUI('hub:game-event', {
+      accountId: acc.id,
+      type: 'open-market-deal-result',
+      payload: {
+        ok: false,
+        anuncioId: pending.deal.anuncioId,
+        nome: pending.deal.nome,
+        error: acc.telemetry.captchaRequired
+          ? `Conta ${acc.id.toUpperCase()} exige CAPTCHA no PokeIdle. Resolva na tela exibida e clique em Ver novamente.`
+          : `Faça login na conta ${acc.id.toUpperCase()} no PokeIdle exibido para abrir o achadinho.`,
+        ts: Date.now(),
+      },
+    });
+    return false;
+  }
+  if (!acc.telemetry?.wsReady || !acc.telemetry?.player?.nick) return false;
+  limparPendingMarketDeal(acc.id);
+  setTimeout(() => {
+    if (acc.view && !acc.view.webContents.isDestroyed()) {
+      acc.view.webContents.send('game:command', 'open-market-deal', pending.deal);
+    }
+  }, 600);
+  return true;
+}
+
+async function abrirAnuncioNoMercadoMain(rawDeal = {}) {
+  const deal = {
+    anuncioId: Number(rawDeal?.anuncioId) || 0,
+    nome: String(rawDeal?.nome || '').trim(),
+    speciesId: Number(rawDeal?.speciesId) || 0,
+    tipo: String(rawDeal?.tipo || 'pokemon').toLowerCase(),
+    itemId: Number(rawDeal?.itemId) || 0,
+    sourceAccountId: String(rawDeal?.sourceAccountId || 'c1').toLowerCase(),
+  };
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+
+  const preferredId = accounts.has(deal.sourceAccountId) ? deal.sourceAccountId : 'c1';
+  let targetAcc = accounts.get(preferredId);
+  let note = '';
+
+  const isLocalConnected = (a) => !!(a && a.connected && a.view && !a.view.webContents.isDestroyed());
+  if (!isLocalConnected(targetAcc)) {
+    const runningOnMini = !IS_MINI && Array.isArray(remoteMiniRoutines?.accounts)
+      && remoteMiniRoutines.accounts.some((a) => a.id === preferredId && a.connected);
+
+    if (runningOnMini) {
+      // Mercado é global: usa outra conta já aberta localmente se existir, sem derrubar o farm no Mini-PC
+      const localAlt = [...accounts.values()].find((a) => isLocalConnected(a) && a.telemetry?.wsReady)
+        || [...accounts.values()].find((a) => isLocalConnected(a));
+      if (localAlt) {
+        targetAcc = localAlt;
+        note = `${preferredId.toUpperCase()} está no Mini-PC — exibindo o achadinho no Mercado pela conta ${localAlt.id.toUpperCase()}.`;
+      } else {
+        return {
+          ok: false,
+          reason: 'on_mini_pc',
+          error: `${preferredId.toUpperCase()} está farmando no Mini-PC e não há nenhuma conta aberta neste PC. Puxe uma conta para o Deck ou conecte outra aba para abrir o PokeIdle.`,
+        };
+      }
+    } else {
+      // Conta está desconectada nos 2 PCs -> conecta automaticamente em Vídeo Normal no Deck
+      await conectarConta(preferredId, { makeActive: true, videoMode: 'normal', muted: false });
+      persistirEstadoContasConfig();
+      targetAcc = accounts.get(preferredId);
+      note = `Conectando PokeIdle na conta ${preferredId.toUpperCase()} para abrir ${deal.nome || (deal.anuncioId ? `#${deal.anuncioId}` : 'o anúncio')}...`;
+    }
+  }
+
+  if (!isLocalConnected(targetAcc)) {
+    return { ok: false, error: 'Não foi possível abrir a janela do PokeIdle para esta conta.' };
+  }
+
+  kickVisibleSlot = null;
+  activeAccountId = targetAcc.id;
+  targetAcc.videoMode = 'normal';
+  sincronizarVisibilidadeContas();
+  broadcastAccountsState();
+
+  const accountsState = {
+    activeAccountId,
+    ultraLightEnabled,
+    lowPowerMode,
+    accounts: getAccountsSnapshot(),
+  };
+
+  if (targetAcc.telemetry?.captchaRequired) {
+    return {
+      ok: false,
+      shownGame: true,
+      accountId: targetAcc.id,
+      accountsState,
+      error: `PokeIdle exibido em ${targetAcc.id.toUpperCase()}, mas há um CAPTCHA pendente. Resolva na tela e clique em Ver novamente.`,
+    };
+  }
+  if (targetAcc.telemetry?.loginRequired) {
+    return {
+      ok: false,
+      shownGame: true,
+      accountId: targetAcc.id,
+      accountsState,
+      error: `PokeIdle exibido em ${targetAcc.id.toUpperCase()}, mas a conta está na tela de login. Entre primeiro para abrir o achadinho.`,
+    };
+  }
+
+  if (targetAcc.telemetry?.wsReady && targetAcc.telemetry?.player?.nick) {
+    limparPendingMarketDeal(targetAcc.id);
+    targetAcc.view.webContents.send('game:command', 'open-market-deal', deal);
+    return {
+      ok: true,
+      dispatched: true,
+      accountId: targetAcc.id,
+      note,
+      accountsState,
+    };
+  }
+
+  // Ainda carregando / reconectando WebSocket -> enfileira abertura automática assim que conectar
+  limparPendingMarketDeal(targetAcc.id);
+  const timer = setTimeout(() => {
+    const cur = pendingMarketDealByAccount.get(targetAcc.id);
+    if (!cur) return;
+    pendingMarketDealByAccount.delete(targetAcc.id);
+    enviarParaUI('hub:game-event', {
+      accountId: targetAcc.id,
+      type: 'open-market-deal-result',
+      payload: {
+        ok: false,
+        anuncioId: deal.anuncioId,
+        nome: deal.nome,
+        error: `PokeIdle aberto em ${targetAcc.id.toUpperCase()}, mas o servidor não respondeu em 20s. Verifique o login e clique em Ver novamente.`,
+        ts: Date.now(),
+      },
+    });
+  }, 20_000);
+  pendingMarketDealByAccount.set(targetAcc.id, { deal, createdAt: Date.now(), timer });
+
+  return {
+    ok: true,
+    queued: true,
+    accountId: targetAcc.id,
+    note: note || `PokeIdle exibido em ${targetAcc.id.toUpperCase()} — abrindo ${deal.nome || 'anúncio'} assim que o jogo conectar...`,
+    accountsState,
+  };
+}
+
 function desconectarConta(accountId) {
   const acc = accounts.get(accountId);
   if (!acc) return false;
+  limparPendingMarketDeal(accountId);
   if (acc.view) {
     try {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -3421,6 +3976,12 @@ function desconectarConta(accountId) {
   acc.lastAutoEcoAt = 0;
   acc.telemetry = createEmptyTelemetry();
   routineRuntimeByAccount[accountId] = createEmptyRoutineRuntime();
+  const prevTower = towerRuntimeByAccount[accountId];
+  if (prevTower?.tickTimer) {
+    clearInterval(prevTower.tickTimer);
+    prevTower.tickTimer = null;
+  }
+  limparTimerEscolhaTorre(prevTower);
   towerRuntimeByAccount[accountId] = createEmptyTowerRuntime();
   if (autoSellRuntime[accountId]) {
     autoSellRuntime[accountId] = { inventory: null, myListings: [], myListingsSynced: false, lastSyncAt: 0, busyUntil: 0, error: null };
@@ -3461,8 +4022,14 @@ function atualizarTelemetriaConta(acc, type, payload) {
       if (payload[k] !== undefined && payload[k] !== null) t.player[k] = payload[k];
     }
     t.lastWsMsgAt = now;
-    if ((Number(t.player.xp) || 0) > oldXp || (Number(t.player.gold) || 0) !== oldGold) {
+    const newXp = Number(t.player.xp) || 0;
+    const newGold = Number(t.player.gold) || 0;
+    if (newXp > oldXp) {
       t.lastProgressAt = now;
+      t.lastProgressKind = 'xp';
+    } else if (newGold > oldGold) {
+      t.lastProgressAt = now;
+      t.lastProgressKind = 'gold';
     }
     if (t.player.nick) {
       t.loginRequired = false;
@@ -3493,16 +4060,28 @@ function atualizarTelemetriaConta(acc, type, payload) {
   } else if (type === 'battle-events' && Array.isArray(payload)) {
     t.lastWsMsgAt = now;
     t.lastProgressAt = now;
+    t.lastProgressKind = 'batalha';
     for (const e of payload) {
       const tipo = e.tipo || e.ev;
-      if (tipo === 'capturado' && e.pokemon?.shiny) t.farmSession.shinies++;
-      else if (tipo === 'bossMorto') t.farmSession.bosses++;
-      else if (tipo === 'morte' && Array.isArray(e.drops)) {
+      if (tipo === 'capturado') {
+        if (e.pokemon?.shiny) {
+          t.farmSession.shinies++;
+          registrarEventoRecenteConta(acc, 'shiny', `✨ Shiny capturado: ${e.pokemon?.nome || 'Pokémon'}`, now);
+        } else if (e.pokemon?.nome) {
+          registrarEventoRecenteConta(acc, 'captura', `Capturou ${e.pokemon.nome}`, now);
+        }
+      } else if (tipo === 'bossMorto') {
+        t.farmSession.bosses++;
+        registrarEventoRecenteConta(acc, 'boss', `Boss derrotado${e.nome ? `: ${e.nome}` : ''}`, now);
+      } else if (tipo === 'morte' && Array.isArray(e.drops)) {
         for (const d of e.drops) {
           if (Number(d.itemId) === 70000 || /token|fragmento|osso|shiny/i.test(String(d.nome || ''))) {
             t.farmSession.tokens += Number(d.qtd || 1);
+            registrarEventoRecenteConta(acc, 'drop', `+${Number(d.qtd || 1)}x ${d.nome || 'Drop raro'}`, now);
           }
         }
+      } else if (tipo === 'desmaiou' || tipo === 'revive') {
+        registrarEventoRecenteConta(acc, tipo, tipo === 'revive' ? 'Auto-revive acionado' : 'Pokémon desmaiou', now);
       }
     }
   }
@@ -3598,6 +4177,9 @@ ipcMain.on('game:event', (ev, payload) => {
       level: Number(evData.level) || rt.level,
       nick: String(evData.nick || rt.nick || ''),
       serverOffsetMs: Number(evData.serverOffsetMs) || 0,
+      guildBonusPct: Number(evData.guildBonusPct) || 0,
+      bicicleta: evData.bicicleta && typeof evData.bicicleta === 'object' ? evData.bicicleta : rt.bicicleta,
+      extBestXpSlug: evData.extBestXpSlug ? String(evData.extBestXpSlug) : rt.extBestXpSlug,
       vip: evData.vip || null,
       passe: evData.passe || null,
       automation: evData.automation || null,
@@ -3646,7 +4228,6 @@ ipcMain.on('game:event', (ev, payload) => {
     broadcastRoutinesState();
     if (eventXpFarm.ALT_ACCOUNT_IDS.includes(acc.id) || evData.evento) {
       tickEventXpFarmMain();
-      broadcastEventXpState();
     }
     if (!IS_MINI && acc.id === 'c1' && evData.kick) {
       broadcastBonusState();
@@ -3659,6 +4240,12 @@ ipcMain.on('game:event', (ev, payload) => {
     }
   } else if (evType === 'item-drops' && Array.isArray(evData) && evData.length) {
     const rt = getRoutineRuntime(acc.id);
+    acc.telemetry.lastProgressAt = Date.now();
+    acc.telemetry.lastProgressKind = 'drop';
+    const firstDrop = evData[0];
+    if (firstDrop && (firstDrop.nome || firstDrop.itemId)) {
+      registrarEventoRecenteConta(acc, 'drop', `+${Number(firstDrop.qtd || 1)}x ${firstDrop.nome || `Item #${firstDrop.itemId}`}`);
+    }
     dropsStore = routines.registrarDropsItens(dropsStore, evData, {
       accountId: acc.id,
       accountLabel: rt.nick || acc.telemetry?.player?.nick || acc.label,
@@ -3764,12 +4351,33 @@ ipcMain.on('game:event', (ev, payload) => {
       rt.cooldownsByPokemon = null;
       rt.cooldownsSyncedAt = 0;
     }
+    if (!rt.inTower || rt.noCentro) {
+      rt.lastOutAtById = {};
+      rt.choiceSentKey = '';
+      rt.choiceRetryCount = 0;
+      limparTimerEscolhaTorre(rt);
+    }
     if (evData.attacksBySpecies && typeof evData.attacksBySpecies === 'object') {
       rt.attacksBySpecies = { ...rt.attacksBySpecies, ...evData.attacksBySpecies };
     }
     rt.updatedAt = Date.now();
     atualizarTimerRotacaoTorre(acc.id);
     avaliarEExecutarTrocaTorre(acc.id, false);
+  } else if (evType === 'tower-choice-applied' && evData && typeof evData === 'object') {
+    const rt = getTowerRuntime(acc.id);
+    limparTimerEscolhaTorre(rt);
+    rt.lastChoicePlan = null;
+    rt.choiceRetryCount = 0;
+    const op = String(evData.opcao || '');
+    const map = { aoe: '🌀 AoE 3×3', cura: '💚 Cura +15%', reviver: '✨ Reviver 5%', dano: '⚔️ +10% Dano', defesa: '🛡️ -10% Dano' };
+    const pkMatch = evData.pokemonId != null ? rt.pokemons.find((p) => String(p.id) === String(evData.pokemonId)) : null;
+    const alvoStr = pkMatch ? ` (${pkMatch.nome})` : '';
+    appendTowerLog(acc.id, `Andar ${evData.andar || rt.torre?.andar || '?'} confirmado: ${map[op] || op}${alvoStr}${evData.padrao ? ' [padrão]' : ''}`);
+    broadcastTowerState(acc.id);
+  } else if (evType === 'tower-choice-error' && evData && typeof evData === 'object') {
+    const rt = getTowerRuntime(acc.id);
+    appendTowerLog(acc.id, `Aviso escolha Torre: ${evData.msg || evData.chave || 'recusada pelo servidor'}`);
+    broadcastTowerState(acc.id);
   }
 
   if (!IS_MINI && acc.id === 'c1') {
@@ -3796,8 +4404,8 @@ ipcMain.on('game:event', (ev, payload) => {
       });
     }
   }
-  // Casa XP → Auto-Venda Lv 1000 (Gold) — acompanha casas, inventário e anúncios da conta configurada
-  {
+  // Casa XP → Auto-Venda Lv 1000 (Gold) — acompanha casas, inventário e anúncios da conta configurada (apenas PC principal)
+  if (!IS_MINI) {
     const hrt = getHouseRuntime(acc.id);
     if (evType === 'ws-status') {
       if (evData?.readyState === 1) {
@@ -3812,6 +4420,7 @@ ipcMain.on('game:event', (ev, payload) => {
     } else if (evType === 'inventory-sync' && evData && typeof evData === 'object') {
       if (Array.isArray(evData.casas)) hrt.houses = evData.casas;
       if (Array.isArray(evData.pokemons)) hrt.pokemons = evData.pokemons;
+      if (evData.items && typeof evData.items === 'object') hrt.items = evData.items;
       hrt.gold = Number(evData.gold ?? hrt.gold ?? 0);
       hrt.activeId = evData.activeId ?? null;
       hrt.pvpIds = Array.isArray(evData.pvpIds) ? evData.pvpIds : [];
@@ -3834,11 +4443,50 @@ ipcMain.on('game:event', (ev, payload) => {
         avaliarEExecutarCasaVenda(acc.id, false);
       }
     } else if (evType === 'market-created' && acc.id === houseSellerConfig.accountId) {
+      hrt.lastError = null;
+      houseSeller.limparBackoffCasa(houseSellerState);
+      appendHouseLog(`Confirmado anúncio no Mercado${evData?.id ? ` (#${evData.id})` : ''}!`);
       setTimeout(() => sendHouseSyncToGame(acc.id), 1200);
+      broadcastHouseSellerState();
     } else if (evType === 'house-ws-error' && acc.id === houseSellerConfig.accountId) {
       hrt.lastError = String(evData?.msg || evData?.chave || 'Erro na Auto-Venda da Casa');
-      appendHouseLog(`Bloqueio/erro: ${hrt.lastError}`);
+      const srvNow = Date.now() - (Number(hrt.serverOffsetMs) || 0);
+      houseSeller.registrarErroAcaoCasa(houseSellerState, {
+        kind: evData?.kind || 'create',
+        pokemonId: evData?.pokemonId ?? null,
+        adId: evData?.adId ?? null,
+        error: hrt.lastError,
+        serverNow: srvNow,
+      });
+      persistirEstadoContasConfig();
+      appendHouseLog(`Bloqueio/erro (pausa automática aplicada): ${hrt.lastError}`);
       broadcastHouseSellerState();
+    }
+  }
+  if (!IS_MINI && flipServiceInstance) {
+    if (evType === 'market-packet' && evData) {
+      flipServiceInstance.onMarketPacket(evData);
+      broadcastStrategyState(false);
+    } else if (evType === 'flip-market-data' && evData) {
+      flipServiceInstance.onMarketData(evData);
+      broadcastStrategyState(false);
+    } else if (evType === 'strategy-item-offers' && evData) {
+      flipServiceInstance.onItemOffers(evData);
+      broadcastStrategyState(false);
+    } else if (evType === 'flip-buy-result' && evData && acc.id === 'c1') {
+      flipServiceInstance.onBuyResult(evData);
+    } else if (evType === 'flip-rate-limit' && evData && acc.id === 'c1') {
+      flipServiceInstance.onRateLimit(evData);
+    } else if (evType === 'flip-evolve-result' && evData && acc.id === 'c1') {
+      if (evData.ok) {
+        flipServiceInstance.appendLog('evolve', `Evolução enviada (#${evData.pokemonId} -> #${evData.alvoId}).`);
+        setTimeout(() => sendHouseSyncToGame('c1'), 1000);
+      } else if (evData.error) {
+        flipServiceInstance.appendLog('error', `Evolução falhou (#${evData.pokemonId}): ${evData.error}`);
+      }
+      scheduleFlipBroadcast();
+    } else if ((evType === 'inventory-sync' || evType === 'ws-status' || evType === 'routines-state') && acc.id === 'c1') {
+      scheduleFlipBroadcast();
     }
   }
   if (autosell.ehContaPermitidaAutoVenda(acc.id)) {
@@ -3906,8 +4554,18 @@ ipcMain.on('game:event', (ev, payload) => {
   if (payload?.type === 'player-state' || (payload?.type === 'player-delta' && !prevNick && acc.telemetry.player.nick)) {
     agendarFlushSessao(5000);
   }
-  enviarParaUI('hub:game-event', { accountId: acc.id, ...payload });
+  if (
+    pendingMarketDealByAccount.has(acc.id)
+    && (payload?.type === 'ws-status' || payload?.type === 'player-state' || payload?.type === 'page-health')
+  ) {
+    flushPendingMarketDeal(acc);
+  }
+  if (!IS_MINI || payload?.type === 'ws-status' || payload?.type === 'player-state' || payload?.type === 'player-delta' || payload?.type === 'open-market-deal-result') {
+    enviarParaUI('hub:game-event', { accountId: acc.id, ...payload });
+  }
 });
+
+ipcMain.handle('hub:open-market-deal', (_ev, deal) => abrirAnuncioNoMercadoMain(deal));
 
 ipcMain.on('hub:game-command', (_ev, cmd, args, targetAccountId) => {
   const acc = getAccount(targetAccountId || activeAccountId);
@@ -3937,6 +4595,12 @@ ipcMain.on('hub:set-game-bounds', (_ev, bounds) => {
   const y = Math.max(0, Math.round(Number(bounds.y) || 0));
   const width = Math.max(100, Math.round(Number(bounds.width) || 800));
   const height = Math.max(100, Math.round(Number(bounds.height) || 600));
+  if (
+    lastGameBounds.x === x &&
+    lastGameBounds.y === y &&
+    lastGameBounds.width === width &&
+    lastGameBounds.height === height
+  ) return;
   lastGameBounds = { x, y, width, height };
   sincronizarVisibilidadeContas();
 });
@@ -4167,6 +4831,35 @@ ipcMain.handle('hub:tower-action', (_ev, body = {}) => {
 
 ipcMain.handle('hub:house-get-state', () => buildHouseSellerSnapshot());
 
+ipcMain.handle('hub:flip-get-state', () => getFlipService().getSnapshot());
+
+ipcMain.handle('hub:flip-action', (_ev, body = {}) => {
+  const action = String(body?.action || '');
+  const svc = getFlipService();
+  if (action === 'set-config') {
+    flipConfig = svc.setConfig(body.config || {});
+    persistirEstadoContasConfig();
+    return { ok: true, state: svc.getSnapshot() };
+  }
+  if (action === 'sync-now') {
+    const r = svc.triggerSyncNow();
+    return { ...r, state: svc.getSnapshot() };
+  }
+  if (action === 'buy-now') {
+    const r = svc.buyOpportunityManual(body.anuncioId);
+    return { ...r, state: svc.getSnapshot() };
+  }
+  if (action === 'evolve-now') {
+    const r = svc.evolvePokemon(body.pokemonId, body.alvoId, body.stoneId, body.reqLevel);
+    return { ...r, state: svc.getSnapshot() };
+  }
+  if (action === 'clear-log') {
+    svc.clearDecisionLog();
+    return { ok: true, state: svc.getSnapshot() };
+  }
+  return { ok: false, error: 'Ação Flip inválida.' };
+});
+
 ipcMain.handle('hub:house-action', (_ev, body = {}) => {
   const action = String(body?.action || '');
   if (action === 'set-config') {
@@ -4178,11 +4871,14 @@ ipcMain.handle('hub:house-action', (_ev, body = {}) => {
     return { ok: true, state: buildHouseSellerSnapshot() };
   }
   if (action === 'sync') {
+    houseSeller.limparBackoffCasa(houseSellerState);
+    getHouseRuntime(houseSellerConfig.accountId).lastError = null;
     sendHouseSyncToGame(houseSellerConfig.accountId);
     broadcastHouseSellerState();
     return { ok: true, state: buildHouseSellerSnapshot() };
   }
   if (action === 'step-now') {
+    houseSeller.limparBackoffCasa(houseSellerState);
     return avaliarEExecutarCasaVenda(houseSellerConfig.accountId, true);
   }
   if (action === 'clear-log') {
@@ -4192,6 +4888,95 @@ ipcMain.handle('hub:house-action', (_ev, body = {}) => {
     return { ok: true, state: buildHouseSellerSnapshot() };
   }
   return { ok: false, error: 'Ação da Casa inválida.' };
+});
+
+ipcMain.handle('hub:strategy-get-state', () => {
+  if (IS_MINI) return null;
+  return buildStrategySnapshot();
+});
+
+ipcMain.handle('hub:strategy-action', async (_ev, body = {}) => {
+  if (IS_MINI) return { ok: false, error: 'Painel estratégico disponível no PC principal.' };
+  const action = String(body?.action || '');
+  if (action === 'set-config') {
+    const patch = body.config && typeof body.config === 'object' ? body.config : {};
+    strategyConfig = strategyPlanner.normalizarConfigEstrategia({
+      goals: {
+        ...strategyConfig.goals,
+        ...(patch.goals || {}),
+        zmove_tyra: { ...strategyConfig.goals.zmove_tyra, ...(patch.goals?.zmove_tyra || {}) },
+        bicicletas: { ...strategyConfig.goals.bicicletas, ...(patch.goals?.bicicletas || {}) },
+        xp_levels: {
+          ...strategyConfig.goals.xp_levels,
+          ...(patch.goals?.xp_levels || {}),
+          targets: { ...strategyConfig.goals.xp_levels.targets, ...(patch.goals?.xp_levels?.targets || {}) },
+        },
+        shiny_farmers: { ...strategyConfig.goals.shiny_farmers, ...(patch.goals?.shiny_farmers || {}) },
+        mega_tyra: { ...strategyConfig.goals.mega_tyra, ...(patch.goals?.mega_tyra || {}) },
+      },
+      outland: {
+        ...strategyConfig.outland,
+        ...(patch.outland || {}),
+        accountMinFarmPct: { ...strategyConfig.outland.accountMinFarmPct, ...(patch.outland?.accountMinFarmPct || {}) },
+      },
+      buyRadar: {
+        ...strategyConfig.buyRadar,
+        ...(patch.buyRadar || {}),
+      },
+    });
+    persistirEstadoContasConfig();
+    const snap = buildStrategySnapshot();
+    broadcastStrategyState(true);
+    return { ok: true, state: snap };
+  }
+  if (action === 'sync-market-items') {
+    const c1 = accounts.get('c1');
+    if (!c1?.connected || !c1?.telemetry?.wsReady || !c1.view || c1.view.webContents.isDestroyed()) {
+      return { ok: false, error: 'Conecte a Conta 1 (C1) no Deck para sincronizar cotações ao vivo (market.itens).' };
+    }
+    const svc = getFlipService();
+    svc.runtime.itemsSyncedAt = 0;
+    c1.view.webContents.send('game:command', 'flip-fetch-items', { minGapMs: 2500 });
+    setTimeout(() => {
+      if (c1.view && !c1.view.webContents.isDestroyed()) {
+        c1.view.webContents.send('game:command', 'strategy-fetch-item-offers', { itemId: strategyPlanner.ITEM_IDS.ZMOVE_FRAG, moeda: 'orb' });
+      }
+    }, 3200);
+    setTimeout(() => {
+      if (c1.view && !c1.view.webContents.isDestroyed()) {
+        c1.view.webContents.send('game:command', 'strategy-fetch-item-offers', { itemId: strategyPlanner.ITEM_IDS.ZMOVE_FRAG, moeda: 'gold' });
+      }
+    }, 6400);
+    return { ok: true, state: buildStrategySnapshot() };
+  }
+  if (action === 'scan-shiny-farmers') {
+    const r = iniciarScanShinyEstrategico();
+    return { ...r, state: buildStrategySnapshot() };
+  }
+  if (action === 'apply-xp-zone') {
+    const accId = String(body.accountId || '').toLowerCase();
+    const slug = String(body.slug || '').trim();
+    if (!['c1', 'c2', 'c3', 'c4'].includes(accId) || !slug) {
+      return { ok: false, error: 'Conta ou zona inválida.' };
+    }
+    const acc = accounts.get(accId);
+    if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+      acc.view.webContents.send('game:command', 'select-hunt', { slug });
+      return { ok: true, dispatched: 'local', slug, state: buildStrategySnapshot() };
+    }
+    if (remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const r = await lanBridge.callLanApi(
+        remoteMiniConfig.endpoint,
+        remoteMiniConfig.token,
+        '/api/command',
+        'POST',
+        { accountId: accId, cmd: 'select-hunt', args: { slug } },
+      );
+      return { ok: !!r?.ok, dispatched: 'mini-pc', slug, error: r?.error || null, state: buildStrategySnapshot() };
+    }
+    return { ok: false, error: `Conta ${accId.toUpperCase()} está offline.` };
+  }
+  return { ok: false, error: 'Ação estratégica inválida.' };
 });
 
 ipcMain.handle('hub:pvp-agent-get-state', () => {
@@ -4660,6 +5445,20 @@ function getMetricsSnapshot() {
 
 ipcMain.handle('hub:get-metrics', () => getMetricsSnapshot());
 
+function getMobileAccessInfo() {
+  const ips = Array.isArray(lanServerInfo?.ips) && lanServerInfo.ips.length ? lanServerInfo.ips : lanBridge.getLanIps();
+  const port = Number(lanServerInfo?.port) || lanPort;
+  const primaryIp = ips[0] || '';
+  return {
+    enabled: !!lanEnabled,
+    running: !!lanServerInfo?.ok,
+    port,
+    ips,
+    url: lanServerInfo?.ok && primaryIp ? `http://${primaryIp}:${port}/mobile` : '',
+    maskedToken: lanToken ? `••••${lanToken.slice(-4)}` : '',
+  };
+}
+
 ipcMain.handle('hub:get-app-info', () => ({
   isMini: IS_MINI,
   noGpu: NO_GPU,
@@ -4674,81 +5473,93 @@ ipcMain.handle('hub:get-app-info', () => ({
   lanPort,
   lanToken,
   lanServer: lanServerInfo,
+  mobileAccess: getMobileAccessInfo(),
 }));
 
-async function capturarSnapshotConta(accountId) {
-  const acc = accounts.get(accountId);
-  if (!acc?.view || acc.view.webContents.isDestroyed()) {
-    return { ok: false, error: 'Conta não está conectada aqui.' };
-  }
-  const wc = acc.view.webContents;
-  const prevActive = activeAccountId;
-  const prevMode = acc.videoMode;
-  const precisaMostrarTemp = acc.id !== activeAccountId || acc.videoMode === 'headless';
-  try {
-    if (precisaMostrarTemp) {
-      activeAccountId = acc.id;
-      acc.videoMode = 'normal';
-      wc.setFrameRate(15);
-      acc.view.setVisible(true);
-      acc.view.setBounds({ x: 0, y: 0, width: 960, height: 600 });
-      await new Promise((r) => setTimeout(r, 280));
-    }
-    const img = await wc.capturePage();
-    const size = img.getSize();
-    const jpg = img.toJPEG(64);
-    return {
-      ok: true,
-      accountId: acc.id,
-      width: size.width,
-      height: size.height,
-      dataUrl: `data:image/jpeg;base64,${jpg.toString('base64')}`,
-    };
-  } catch (e) {
-    return { ok: false, error: e?.message || 'Falha ao capturar tela' };
-  } finally {
-    if (precisaMostrarTemp) {
-      activeAccountId = prevActive;
-      acc.videoMode = prevMode;
-      sincronizarVisibilidadeContas();
-    }
-  }
+let remoteCaptureLock = Promise.resolve();
+function withRemoteCaptureLock(fn) {
+  const next = remoteCaptureLock.then(fn, fn);
+  remoteCaptureLock = next.catch(() => {});
+  return next;
 }
 
-async function enviarInputConta({ accountId, x, y }) {
-  const acc = accounts.get(accountId);
-  if (!acc?.view || acc.view.webContents.isDestroyed()) {
-    return { ok: false, error: 'Conta não está conectada aqui.' };
-  }
-  const wc = acc.view.webContents;
-  const px = Math.max(0, Math.min(2000, Math.round(Number(x) || 0)));
-  const py = Math.max(0, Math.min(2000, Math.round(Number(y) || 0)));
-  const prevActive = activeAccountId;
-  const prevMode = acc.videoMode;
-  const precisaMostrarTemp = acc.id !== activeAccountId || acc.videoMode === 'headless';
-  try {
-    if (precisaMostrarTemp) {
-      activeAccountId = acc.id;
-      acc.videoMode = 'normal';
-      wc.setFrameRate(15);
-      acc.view.setVisible(true);
-      acc.view.setBounds({ x: 0, y: 0, width: 960, height: 600 });
-      await new Promise((r) => setTimeout(r, 120));
+function capturarSnapshotConta(accountId) {
+  return withRemoteCaptureLock(async () => {
+    const acc = accounts.get(accountId);
+    if (!acc?.view || acc.view.webContents.isDestroyed()) {
+      return { ok: false, error: 'Conta não está conectada aqui.' };
     }
-    wc.sendInputEvent({ type: 'mouseMove', x: px, y: py });
-    wc.sendInputEvent({ type: 'mouseDown', x: px, y: py, button: 'left', clickCount: 1 });
-    wc.sendInputEvent({ type: 'mouseUp', x: px, y: py, button: 'left', clickCount: 1 });
-    await new Promise((r) => setTimeout(r, 140));
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e?.message || 'Falha ao enviar clique' };
-  } finally {
-    if (precisaMostrarTemp) {
-      activeAccountId = prevActive;
-      acc.videoMode = prevMode;
-      sincronizarVisibilidadeContas();
+    const wc = acc.view.webContents;
+    const prevActive = activeAccountId;
+    const prevMode = acc.videoMode;
+    const precisaMostrarTemp = acc.id !== activeAccountId || acc.videoMode === 'headless';
+    try {
+      if (precisaMostrarTemp) {
+        activeAccountId = acc.id;
+        acc.videoMode = 'normal';
+        wc.setFrameRate(15);
+        acc.view.setVisible(true);
+        acc.view.setBounds({ x: 0, y: 0, width: 960, height: 600 });
+        await new Promise((r) => setTimeout(r, 280));
+      }
+      const img = await wc.capturePage();
+      const size = img.getSize();
+      const jpg = img.toJPEG(64);
+      return {
+        ok: true,
+        accountId: acc.id,
+        width: size.width,
+        height: size.height,
+        dataUrl: `data:image/jpeg;base64,${jpg.toString('base64')}`,
+      };
+    } catch (e) {
+      return { ok: false, error: e?.message || 'Falha ao capturar tela' };
+    } finally {
+      if (precisaMostrarTemp) {
+        activeAccountId = prevActive;
+        acc.videoMode = prevMode;
+        sincronizarVisibilidadeContas();
+      }
     }
-  }
+  });
+}
+
+function enviarInputConta({ accountId, x, y }) {
+  return withRemoteCaptureLock(async () => {
+    const acc = accounts.get(accountId);
+    if (!acc?.view || acc.view.webContents.isDestroyed()) {
+      return { ok: false, error: 'Conta não está conectada aqui.' };
+    }
+    const wc = acc.view.webContents;
+    const px = Math.max(0, Math.min(2000, Math.round(Number(x) || 0)));
+    const py = Math.max(0, Math.min(2000, Math.round(Number(y) || 0)));
+    const prevActive = activeAccountId;
+    const prevMode = acc.videoMode;
+    const precisaMostrarTemp = acc.id !== activeAccountId || acc.videoMode === 'headless';
+    try {
+      if (precisaMostrarTemp) {
+        activeAccountId = acc.id;
+        acc.videoMode = 'normal';
+        wc.setFrameRate(15);
+        acc.view.setVisible(true);
+        acc.view.setBounds({ x: 0, y: 0, width: 960, height: 600 });
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      wc.sendInputEvent({ type: 'mouseMove', x: px, y: py });
+      wc.sendInputEvent({ type: 'mouseDown', x: px, y: py, button: 'left', clickCount: 1 });
+      wc.sendInputEvent({ type: 'mouseUp', x: px, y: py, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 140));
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e?.message || 'Falha ao enviar clique' };
+    } finally {
+      if (precisaMostrarTemp) {
+        activeAccountId = prevActive;
+        acc.videoMode = prevMode;
+        sincronizarVisibilidadeContas();
+      }
+    }
+  });
 }
 
 async function iniciarOuPararLanServer(ativar, portaCustom) {
@@ -4873,6 +5684,8 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
       getRoutines: () => buildCombinedRoutinesSnapshot(),
       getEventXp: () => buildLocalEventXpSnapshot(),
       handleEventXp: (body) => handleEventXpAction(body || {}, true),
+      getMobileState: () => buildMobileState(),
+      returnToMini: (accountId) => executarRetornoFarmParaMini(accountId),
       handleRoutines: async (body = {}) => {
         const action = String(body?.action || '');
         const accId = String(body?.accountId || activeAccountId).toLowerCase();
@@ -4899,6 +5712,7 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
 
   const startRes = await lanServerHandle.start();
   lanServerInfo = { enabled: true, ...startRes };
+  lanServerInfo.mobileAccess = getMobileAccessInfo();
   return lanServerInfo;
 }
 
@@ -5008,21 +5822,134 @@ async function sincronizarMiniPcEmSegundoPlano() {
   }
 }
 
-function iniciarVerificacaoPosTransferencia(accountId, endpoint, token) {
+function buildMobileState() {
+  const combined = buildCombinedRoutinesSnapshot();
+  const localMetrics = getMetricsSnapshot();
+  const miniMetrics = IS_MINI ? {
+    hostname: os.hostname(),
+    mode: 'mini',
+    ramMb: localMetrics.ramMb ?? null,
+    cpuPct: localMetrics.cpuPct ?? null,
+    lowPower: true,
+  } : (remoteMiniRoutines?.miniMetrics || null);
+
+  return mobileStatus.montarEstadoMobile({
+    isMini: IS_MINI,
+    hostname: os.hostname(),
+    lowPowerMode,
+    miniPc: IS_MINI ? {
+      configured: true,
+      online: true,
+      lastSyncAt: Date.now(),
+      ...miniMetrics,
+    } : {
+      configured: !!(remoteMiniConfig.endpoint && remoteMiniConfig.token),
+      online: !!remoteMiniOnline,
+      lastSyncAt: remoteMiniLastSyncAt || 0,
+      hostname: miniMetrics?.hostname || '',
+      ramMb: miniMetrics?.ramMb ?? null,
+      cpuPct: miniMetrics?.cpuPct ?? null,
+      mode: miniMetrics?.mode || 'mini',
+      lowPower: miniMetrics?.lowPower ?? true,
+    },
+    accounts: combined.accounts,
+    transfers: miniTransferVerifyByAccount,
+    nowMs: Date.now(),
+  });
+}
+
+function iniciarVerificacaoLocalMini(accountId, baselineProgressAt = 0) {
   limparTimersTransferenciaConta(accountId);
   const code = String(accountId || '').toUpperCase();
+  const startedAt = Date.now();
   miniTransferVerifyByAccount[accountId] = {
     accountId,
-    startedAt: Date.now(),
+    target: 'mini-pc',
+    startedAt,
+    baselineProgressAt: Number(baselineProgressAt) || 0,
     verifiedAt: 0,
     checksDone: 0,
     status: 'pendente',
     phase: 'verificando',
-    detail: `Confirmando ${code} no Mini-PC (login + WebSocket${accountId === 'c1' ? ' + PvP' : ''})...`,
+    detail: `Confirmando ${code} no Mini-PC com progresso real (XP/Gold/batalha)...`,
   };
   broadcastRoutinesState();
 
-  const delays = [6000, 15000, 28000, 46000];
+  const delays = [6000, 15000, 28000, 46000, 70000];
+  miniTransferTimersByAccount[accountId] = delays.map((ms, idx) => setTimeout(() => {
+    const entry = miniTransferVerifyByAccount[accountId];
+    if (!entry || entry.status === 'concluido' || entry.status === 'falha') return;
+    entry.checksDone = idx + 1;
+    const acc = accounts.get(accountId);
+    const connected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+    const rt = getRoutineRuntime(accountId);
+    const h = avaliarSaudeSnapshotConta({ id: accountId }, acc, connected, rt);
+    const lastProg = Number(acc?.telemetry?.lastProgressAt || 0);
+    const isLast = idx === delays.length - 1;
+
+    if (!connected) {
+      if (isLast) {
+        entry.status = 'falha';
+        entry.phase = 'disconnected';
+        entry.detail = `${code} não permaneceu conectada no Mini-PC.`;
+        limparTimersTransferenciaConta(accountId);
+      }
+      broadcastRoutinesState();
+      return;
+    }
+    if (h?.state === 'need_login' || h?.state === 'captcha_required') {
+      entry.status = 'falha';
+      entry.phase = h.state;
+      entry.detail = `${code} parou no Mini-PC (${h.badge}): ${h.detail}`;
+      limparTimersTransferenciaConta(accountId);
+      broadcastRoutinesState();
+      return;
+    }
+    const progressed = lastProg > entry.startedAt && lastProg > entry.baselineProgressAt && (Date.now() - lastProg) <= mobileStatus.PROGRESS_FRESH_MS;
+    if (progressed) {
+      entry.status = 'concluido';
+      entry.phase = 'confirmed';
+      entry.verifiedAt = Date.now();
+      entry.detail = `Farm confirmado: progresso real (${acc?.telemetry?.lastProgressKind || 'jogo'}) observado em ${rt.nick || code} no Mini-PC.`;
+      limparTimersTransferenciaConta(accountId);
+      broadcastRoutinesState();
+      return;
+    }
+    if (isLast) {
+      entry.status = h?.state === 'ws_offline' ? 'falha' : 'atencao';
+      entry.phase = h?.state === 'ws_offline' ? 'ws_offline' : 'awaiting_progress';
+      entry.detail = h?.state === 'ws_offline'
+        ? (h.detail || `${code} não abriu WebSocket no Mini-PC.`)
+        : `Jogo conectado em ${rt.nick || code}, mas sem progresso real (XP/Gold/batalha) em 70s.`;
+      limparTimersTransferenciaConta(accountId);
+      broadcastRoutinesState();
+      return;
+    }
+    if (acc?.telemetry?.wsReady) {
+      entry.detail = `Jogo aberto em ${rt.nick || code} — aguardando progresso real (XP/Gold/batalha)...`;
+    }
+    broadcastRoutinesState();
+  }, ms));
+}
+
+function iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baselineProgressAt = 0) {
+  limparTimersTransferenciaConta(accountId);
+  const code = String(accountId || '').toUpperCase();
+  const startedAt = Date.now();
+  miniTransferVerifyByAccount[accountId] = {
+    accountId,
+    target: 'mini-pc',
+    startedAt,
+    baselineProgressAt: Number(baselineProgressAt) || 0,
+    verifiedAt: 0,
+    checksDone: 0,
+    status: 'pendente',
+    phase: 'verificando',
+    detail: `Confirmando ${code} no Mini-PC (aguardando progresso real: XP/Gold/batalha)...`,
+  };
+  broadcastRoutinesState();
+
+  const delays = [6000, 15000, 28000, 46000, 70000];
   miniTransferTimersByAccount[accountId] = delays.map((ms, idx) => setTimeout(async () => {
     const entry = miniTransferVerifyByAccount[accountId];
     if (!entry || entry.status === 'concluido' || entry.status === 'falha') return;
@@ -5046,6 +5973,7 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token) {
 
     const rem = Array.isArray(r?.accounts) ? r.accounts.find((a) => a.id === accountId) : null;
     const h = rem?.health || null;
+    const lastProg = Number(rem?.lastProgressAt ?? h?.lastProgressAt ?? 0);
     const isLast = idx === delays.length - 1;
 
     if (!r?.ok) {
@@ -5082,23 +6010,35 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token) {
       return;
     }
 
-    if (h?.state === 'healthy') {
+    const progressedAfterTransfer = lastProg > entry.startedAt
+      && lastProg > entry.baselineProgressAt
+      && (Date.now() - lastProg) <= mobileStatus.PROGRESS_FRESH_MS;
+
+    if (progressedAfterTransfer) {
+      const pvpWarn = accountId === 'c1' && rem.pvpAutoFila === false ? ' · ⚠️ Fila PvP OFF' : '';
+      const kindTxt = rem.lastProgressKind ? ` (${rem.lastProgressKind})` : '';
       entry.status = 'concluido';
       entry.phase = 'confirmed';
       entry.verifiedAt = Date.now();
-      entry.detail = `✅ Confirmado: ${rem.nick || code} rodando OK no Mini-PC (${rem.zoneDisplay || h.detail}${accountId === 'c1' ? ' · Fila PvP ON' : ''}).`;
+      entry.detail = `Farm confirmado: progresso real${kindTxt} em ${rem.nick || code} no Mini-PC (${rem.zoneDisplay || h?.detail || 'ativo'}${pvpWarn}).`;
       limparTimersTransferenciaConta(accountId);
+      if (accountId === 'c1' && rem.pvpAutoFila === false) {
+        notificarAlertaMiniPc(accountId, 'pvp_auto_off', '⚠️ C1 no Mini-PC com Fila PvP OFF', 'Farm ativo, mas Fila Automática PvP está desligada.', false);
+      }
       broadcastRoutinesState();
       return;
     }
 
-    if (h?.state === 'pvp_auto_off') {
-      entry.status = 'atencao';
-      entry.phase = 'pvp_auto_off';
-      entry.verifiedAt = Date.now();
-      entry.detail = `⚠️ ${rem.nick || code} conectada no Mini-PC, mas a Fila Automática PvP está DESLIGADA!`;
-      limparTimersTransferenciaConta(accountId);
-      notificarAlertaMiniPc(accountId, 'pvp_auto_off', '⚠️ C1 no Mini-PC com Fila PvP OFF', entry.detail, false);
+    if (h?.state === 'healthy' || h?.state === 'pvp_auto_off') {
+      entry.detail = `Jogo aberto em ${rem.nick || code} — aguardando progresso real (XP/Gold/batalha)...`;
+      if (isLast) {
+        entry.status = 'atencao';
+        entry.phase = 'awaiting_progress';
+        entry.detail = `WebSocket ativo em ${rem.nick || code}, mas sem progresso real (XP/Gold/batalha) após 70s.`;
+        limparTimersTransferenciaConta(accountId);
+        broadcastRoutinesState();
+        return;
+      }
       broadcastRoutinesState();
       return;
     }
@@ -5106,7 +6046,7 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token) {
     if (h?.state === 'ws_offline' || isLast) {
       entry.status = 'falha';
       entry.phase = h?.state || 'timeout';
-      entry.detail = h?.detail || `Timeout (46s): ${code} no Mini-PC ainda não abriu WebSocket — verifique Print/Login!`;
+      entry.detail = h?.detail || `Timeout (70s): ${code} no Mini-PC ainda não abriu WebSocket — verifique Print/Login!`;
       limparTimersTransferenciaConta(accountId);
       notificarAlertaMiniPc(accountId, entry.phase, `🚨 ${code} sem WebSocket no Mini-PC`, entry.detail, true);
       broadcastRoutinesState();
@@ -5117,38 +6057,87 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token) {
   }, ms));
 }
 
-ipcMain.handle('hub:lan-transfer', async (_ev, { direction, accountId, endpoint, token }) => {
-  if (!accounts.has(accountId)) return { ok: false, error: 'Conta inválida' };
-  const ping = await lanBridge.callLanApi(endpoint, token, '/api/state', 'GET');
-  if (!ping?.ok) {
-    return { ok: false, error: ping?.error || 'Mini-PC inacessível na rede LAN' };
+async function executarTransferenciaParaMini(accountId, endpoint, token) {
+  if (!accounts.has(accountId)) return { ok: false, statusCode: 400, error: 'Conta inválida' };
+  const existing = miniTransferVerifyByAccount[accountId];
+  if (mobileReturnInFlightByAccount.has(accountId) || (existing?.status === 'pendente' && (Date.now() - (existing.startedAt || 0)) < mobileStatus.TRANSFER_STALE_MS)) {
+    return {
+      ok: true,
+      duplicate: true,
+      message: 'Solicitação já está em andamento para esta conta.',
+      verification: existing || null,
+      local: { activeAccountId, accounts: getAccountsSnapshot() },
+    };
   }
-  remoteMiniConfig = { endpoint: String(endpoint || ''), token: String(token || '') };
 
-  if (direction === 'to-mini') {
-    desconectarConta(accountId);
-    persistirEstadoContasConfig();
-    if (autosell.ehContaPermitidaAutoVenda(accountId)) {
-      await lanBridge.callLanApi(endpoint, token, '/api/autosell', 'POST', {
-        action: 'merge-state',
-        accounts: { [accountId]: getAutoSellEntry(accountId) },
-      }).catch(() => {});
+  mobileReturnInFlightByAccount.add(accountId);
+  try {
+    const ping = await lanBridge.callLanApi(endpoint, token, '/api/state', 'GET');
+    if (!ping?.ok) {
+      miniTransferVerifyByAccount[accountId] = {
+        accountId,
+        target: 'mini-pc',
+        startedAt: Date.now(),
+        status: 'falha',
+        phase: 'lan_offline',
+        detail: ping?.error || 'Mini-PC inacessível na rede LAN.',
+      };
+      broadcastRoutinesState();
+      return { ok: false, statusCode: 502, error: ping?.error || 'Mini-PC inacessível na rede LAN', verification: miniTransferVerifyByAccount[accountId] };
     }
-    if (eventXpFarm.ALT_ACCOUNT_IDS.includes(accountId)) {
-      await syncEventXpWithMiniLan(endpoint, token);
+
+    remoteMiniConfig = { endpoint: String(endpoint || ''), token: String(token || '') };
+    const remBefore = Array.isArray(remoteMiniRoutines?.accounts)
+      ? remoteMiniRoutines.accounts.find((a) => a.id === accountId)
+      : null;
+    const baselineProgressAt = Number(remBefore?.lastProgressAt ?? remBefore?.health?.lastProgressAt ?? 0);
+    const locAcc = accounts.get(accountId);
+    const wasLocalConnected = !!locAcc?.connected && !!locAcc?.view && !locAcc.view.webContents.isDestroyed();
+
+    if (wasLocalConnected) {
+      desconectarConta(accountId);
+      persistirEstadoContasConfig();
+      if (autosell.ehContaPermitidaAutoVenda(accountId)) {
+        await lanBridge.callLanApi(endpoint, token, '/api/autosell', 'POST', {
+          action: 'merge-state',
+          accounts: { [accountId]: getAutoSellEntry(accountId) },
+        }).catch(() => {});
+      }
+      if (eventXpFarm.ALT_ACCOUNT_IDS.includes(accountId)) {
+        await syncEventXpWithMiniLan(endpoint, token);
+      }
     }
-    const r = await lanBridge.callLanApi(endpoint, token, '/api/connect', 'POST', {
-      accountId,
-      videoMode: 'headless',
-      muted: true,
-      makeActive: false,
-    });
+
+    let r;
+    const remPingAcc = Array.isArray(ping?.accounts) ? ping.accounts.find((a) => a.id === accountId) : null;
+    const remAlreadyConnected = !!remPingAcc?.connected;
+    if (!wasLocalConnected && remAlreadyConnected) {
+      await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'video-headless', accountId }).catch(() => {});
+      const remHealth = remPingAcc?.health?.state || '';
+      const remLastProg = Number(remPingAcc?.telemetry?.lastProgressAt || remBefore?.lastProgressAt || 0);
+      const staleOnMini = !remLastProg || (Date.now() - remLastProg) > mobileStatus.PROGRESS_FRESH_MS;
+      if (staleOnMini || remHealth === 'ws_offline' || remHealth === 'stalled' || remHealth === 'need_login') {
+        r = await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reload', accountId });
+      } else {
+        r = { ok: true, reloaded: false, alreadyConnected: true };
+      }
+    } else {
+      r = await lanBridge.callLanApi(endpoint, token, '/api/connect', 'POST', {
+        accountId,
+        videoMode: 'headless',
+        muted: true,
+        makeActive: false,
+      });
+    }
+
     if (r?.ok) {
-      iniciarVerificacaoPosTransferencia(accountId, endpoint, token);
+      iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baselineProgressAt);
     } else {
       miniTransferVerifyByAccount[accountId] = {
         accountId,
+        target: 'mini-pc',
         startedAt: Date.now(),
+        baselineProgressAt,
         status: 'falha',
         phase: 'connect_error',
         detail: r?.error || 'Falha ao iniciar conta no Mini-PC.',
@@ -5162,7 +6151,82 @@ ipcMain.handle('hub:lan-transfer', async (_ev, { direction, accountId, endpoint,
       verification: miniTransferVerifyByAccount[accountId] || null,
       local: { activeAccountId, accounts: getAccountsSnapshot() },
     };
+  } finally {
+    mobileReturnInFlightByAccount.delete(accountId);
   }
+}
+
+async function executarRetornoFarmParaMini(accountId) {
+  if (!accounts.has(accountId)) return { ok: false, statusCode: 400, error: 'Conta inválida' };
+  if (!IS_MINI) {
+    if (!remoteMiniConfig.endpoint || !remoteMiniConfig.token) {
+      return { ok: false, statusCode: 400, error: 'Mini-PC não configurado no PC Principal (configure IP e Token na aba Mini-PC).' };
+    }
+    const r = await executarTransferenciaParaMini(accountId, remoteMiniConfig.endpoint, remoteMiniConfig.token);
+    return { ...r, state: buildMobileState() };
+  }
+
+  const existing = miniTransferVerifyByAccount[accountId];
+  if (mobileReturnInFlightByAccount.has(accountId) || (existing?.status === 'pendente' && (Date.now() - (existing.startedAt || 0)) < mobileStatus.TRANSFER_STALE_MS)) {
+    return {
+      ok: true,
+      duplicate: true,
+      message: 'Solicitação já está em andamento para esta conta.',
+      verification: existing || null,
+      state: buildMobileState(),
+    };
+  }
+
+  mobileReturnInFlightByAccount.add(accountId);
+  try {
+    const acc = accounts.get(accountId);
+    const baselineProgressAt = Number(acc?.telemetry?.lastProgressAt || 0);
+    const connected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+    if (!connected) {
+      await conectarConta(accountId, { makeActive: false, videoMode: 'headless', muted: true });
+      persistirEstadoContasConfig();
+    } else {
+      acc.videoMode = 'headless';
+      acc.muted = true;
+      sincronizarVisibilidadeContas();
+      persistirEstadoContasConfig();
+      const stale = !baselineProgressAt || (Date.now() - baselineProgressAt) > mobileStatus.PROGRESS_FRESH_MS;
+      if (!acc.telemetry?.wsReady || stale || acc.telemetry?.loginRequired) {
+        acc.view.webContents.reload();
+      }
+    }
+    iniciarVerificacaoLocalMini(accountId, baselineProgressAt);
+    return {
+      ok: true,
+      verification: miniTransferVerifyByAccount[accountId] || null,
+      state: buildMobileState(),
+    };
+  } catch (e) {
+    miniTransferVerifyByAccount[accountId] = {
+      accountId,
+      target: 'mini-pc',
+      startedAt: Date.now(),
+      status: 'falha',
+      phase: 'connect_error',
+      detail: e?.message || 'Falha ao retomar conta no Mini-PC.',
+    };
+    broadcastRoutinesState();
+    return { ok: false, statusCode: 500, error: miniTransferVerifyByAccount[accountId].detail, state: buildMobileState() };
+  } finally {
+    mobileReturnInFlightByAccount.delete(accountId);
+  }
+}
+
+ipcMain.handle('hub:lan-transfer', async (_ev, { direction, accountId, endpoint, token }) => {
+  if (!accounts.has(accountId)) return { ok: false, error: 'Conta inválida' };
+  if (direction === 'to-mini') {
+    return executarTransferenciaParaMini(accountId, endpoint, token);
+  }
+  const ping = await lanBridge.callLanApi(endpoint, token, '/api/state', 'GET');
+  if (!ping?.ok) {
+    return { ok: false, error: ping?.error || 'Mini-PC inacessível na rede LAN' };
+  }
+  remoteMiniConfig = { endpoint: String(endpoint || ''), token: String(token || '') };
 
   if (direction === 'to-local') {
     limparTimersTransferenciaConta(accountId);
@@ -5205,6 +6269,7 @@ ipcMain.handle('hub:save-config', (_ev, dados) => {
   safeData.routineSettings = routineSettings;
   safeData.towerConfig = towerConfig;
   safeData.aoeGoalConfig = aoeGoalConfig;
+  safeData.strategyConfig = strategyConfig;
   safeData.eventXpConfig = eventXpConfig;
   safeData.eventXpRememberedHome = eventXpRememberedHome;
   safeData.huntsCatalogCache = huntsCatalogCache;
@@ -5229,10 +6294,7 @@ ipcMain.handle('hub:save-config', (_ev, dados) => {
 });
 ipcMain.handle('hub:autosell-get-state', () => getAllAutoSellSnapshot());
 ipcMain.handle('hub:autosell-action', (_ev, payload) => handleAutoSellAction(payload));
-ipcMain.handle('hub:load-pokedex', () => {
-  const p = path.join(__dirname, 'data', 'pokedex.json');
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
-});
+ipcMain.handle('hub:load-pokedex', () => getPokedexMap());
 ipcMain.handle('hub:open-devtools', () => {
   const cur = getAccount(activeAccountId);
   if (cur?.view && !cur.view.webContents.isDestroyed()) {
@@ -5252,14 +6314,16 @@ ipcMain.on('hub:notify-deal', (_ev, { title, body, deal, accountId }) => {
             mainWindow.focus();
           }
           const alvoId = accountId || activeAccountId;
-          const acc = getAccount(alvoId);
-          if (acc) {
-            activeAccountId = acc.id;
-            if (acc.videoMode === 'headless') acc.videoMode = 'normal';
-            sincronizarVisibilidadeContas();
-            broadcastAccountsState();
-            if (deal && acc.view && !acc.view.webContents.isDestroyed()) {
-              acc.view.webContents.send('game:command', 'open-market-deal', deal);
+          if (deal) {
+            abrirAnuncioNoMercadoMain({ ...deal, sourceAccountId: alvoId }).catch(() => {});
+          } else {
+            const acc = getAccount(alvoId);
+            if (acc) {
+              kickVisibleSlot = null;
+              activeAccountId = acc.id;
+              if (acc.videoMode === 'headless') acc.videoMode = 'normal';
+              sincronizarVisibilidadeContas();
+              broadcastAccountsState();
             }
           }
         });
@@ -5301,6 +6365,9 @@ app.whenReady().then(async () => {
   if (cfg?.aoeGoalConfig && typeof cfg.aoeGoalConfig === 'object') {
     aoeGoalConfig = aoeGoal.normalizarConfigMetaAoe(cfg.aoeGoalConfig);
   }
+  if (cfg?.strategyConfig && typeof cfg.strategyConfig === 'object') {
+    strategyConfig = strategyPlanner.normalizarConfigEstrategia(cfg.strategyConfig);
+  }
   if (cfg?.eventXpConfig && typeof cfg.eventXpConfig === 'object') {
     eventXpConfig = eventXpFarm.normalizarConfigEventoXp(cfg.eventXpConfig);
   }
@@ -5317,6 +6384,12 @@ app.whenReady().then(async () => {
   }
   if (cfg?.houseSellerConfig && typeof cfg.houseSellerConfig === 'object') {
     houseSellerConfig = houseSeller.normalizarConfigCasaVenda(cfg.houseSellerConfig);
+  }
+  if (cfg?.flipConfig && typeof cfg.flipConfig === 'object') {
+    flipConfig = flipPlanner.normalizarConfigFlip(cfg.flipConfig);
+  }
+  if (!IS_MINI) {
+    getFlipService().setConfig(flipConfig);
   }
   if (!IS_MINI) {
     const ag = getPvpAgentService();
@@ -5369,7 +6442,7 @@ app.whenReady().then(async () => {
     persistirEstadoContasConfig();
     if (IS_MINI && lanServerInfo.ok && !IS_SMOKE) {
       const ip = lanServerInfo.ips?.[0] || '127.0.0.1';
-      console.log(`[PokeIdle Mini] LAN ativo: http://${ip}:${lanServerInfo.port} | Token: ${lanToken}`);
+      console.log(`[PokeIdle Mini] LAN/Mobile ativo: http://${ip}:${lanServerInfo.port}/mobile | Token: ${lanToken.slice(0, 4)}***`);
     }
   }
 
@@ -5409,17 +6482,24 @@ app.whenReady().then(async () => {
     }, 30_000);
   }
   if (!IS_SMOKE && IS_MINI && !miniCacheTrimTimer) {
-    // Limpa apenas cache HTTP a cada 20 min no Mini-PC (mantém sessões/localStorage 100% intactos)
-    miniCacheTrimTimer = setInterval(() => { limparCacheHttpParticoes().catch(() => {}); }, 20 * 60_000);
+    // Limpa apenas cache HTTP a cada 15 min no Mini-PC (mantém sessões/localStorage 100% intactos)
+    miniCacheTrimTimer = setInterval(() => { limparCacheHttpParticoes().catch(() => {}); }, 15 * 60_000);
   }
   if (!IS_SMOKE && !autoSellTickTimer) {
-    autoSellTickTimer = setInterval(tickAutoSellMain, 5000);
+    autoSellTickTimer = setInterval(tickAutoSellMain, IS_MINI ? 10_000 : 5000);
   }
-  if (!IS_SMOKE && !houseSellerTickTimer) {
+  if (!IS_SMOKE && !IS_MINI && !houseSellerTickTimer) {
     houseSellerTickTimer = setInterval(tickHouseSellerMain, 12_000);
   }
+  if (!IS_SMOKE && !IS_MINI && !flipPollTimer) {
+    flipPollTimer = setInterval(() => {
+      getFlipService().pollNext();
+    }, 4200);
+  }
   if (!IS_SMOKE && !eventXpTickTimer) {
-    eventXpTickTimer = setInterval(tickEventXpFarmMain, 8000);
+    eventXpTickTimer = setInterval(() => {
+      if (eventXpConfig.enabled) tickEventXpFarmMain();
+    }, IS_MINI ? 15_000 : 8000);
   }
   if (!IS_SMOKE && !routinesSchedulerTimer) {
     routinesSchedulerTimer = setInterval(() => { executarRotinasAutomaticas().catch(() => {}); }, 15 * 60_000);
@@ -5658,6 +6738,36 @@ app.on('before-quit', (ev) => {
     clearInterval(houseSellerTickTimer);
     houseSellerTickTimer = null;
   }
+  if (flipPollTimer) {
+    clearInterval(flipPollTimer);
+    flipPollTimer = null;
+  }
+  if (flipBroadcastTimer) {
+    clearTimeout(flipBroadcastTimer);
+    flipBroadcastTimer = null;
+  }
+  if (strategyBroadcastTimer) {
+    clearTimeout(strategyBroadcastTimer);
+    strategyBroadcastTimer = null;
+  }
+  if (strategyScanTimer) {
+    clearTimeout(strategyScanTimer);
+    strategyScanTimer = null;
+  }
+  if (overlayPushTimer) {
+    clearTimeout(overlayPushTimer);
+    overlayPushTimer = null;
+  }
+  for (const rt of Object.values(towerRuntimeByAccount)) {
+    if (rt?.tickTimer) {
+      clearInterval(rt.tickTimer);
+      rt.tickTimer = null;
+    }
+    limparTimerEscolhaTorre(rt);
+  }
+  if (flipServiceInstance) {
+    flipServiceInstance.flushDiskCache();
+  }
   if (eventXpTickTimer) {
     clearInterval(eventXpTickTimer);
     eventXpTickTimer = null;
@@ -5692,6 +6802,9 @@ app.on('before-quit', (ev) => {
   }
   for (const id of Object.keys(miniTransferTimersByAccount)) {
     limparTimersTransferenciaConta(id);
+  }
+  for (const id of [...pendingMarketDealByAccount.keys()]) {
+    limparPendingMarketDeal(id);
   }
   if (lanServerHandle) {
     lanServerHandle.close();

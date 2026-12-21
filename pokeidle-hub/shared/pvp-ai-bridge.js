@@ -75,6 +75,7 @@ function buildCompactPrompt({ memory, members = [], currentCasas = {}, metaIndex
     `TESTADAS: ${testedForms}`,
     `DERROTAS: ${losses}`,
     `MEMORIA: ${lessons}`,
+    `REGRAS: NUNCA coloque alc>=3 em F0/F1(0-13); evite >=3 pks colados (toma AoE); tire 0d alto do bloco central.`,
     `Responda APENAS JSON valido com ${members.length} casas inteiras distintas (0..29) na ordem dos slots 0..${members.length - 1}: {"casas":[...],"regra":"<=110 chars","motivo":"<=90 chars"}`,
   ].join('\n');
 
@@ -441,6 +442,7 @@ async function consultAiOptimizer({ memory, config, apiKeys = {}, members = [], 
       error: parsed.error,
       rawText: callRes.rawText,
       tokensEst: callRes.tokensEst,
+      promptTokensEst: promptTok,
       provider: callRes.provider,
       model: callRes.model,
     };

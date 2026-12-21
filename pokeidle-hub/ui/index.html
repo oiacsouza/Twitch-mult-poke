@@ -6,48 +6,75 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
   >
-  <title>PokeIdle Hub — Deck &amp; Radar de Mercado</title>
+  <title>PokéDeck Hub — PokeIdle.io</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
-    <div class="tb-group">
-      <span class="brand"><span class="brand-dot"></span>PokeIdle Hub</span>
+    <div class="tb-group tb-brand-group">
+      <span class="brand">
+        <svg class="brand-pokeball" viewBox="0 0 28 28" aria-hidden="true">
+          <defs>
+            <linearGradient id="pb-top" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f87171"/>
+              <stop offset="100%" stop-color="#dc2626"/>
+            </linearGradient>
+          </defs>
+          <circle cx="14" cy="14" r="12.2" fill="#0f172a" stroke="rgba(148,179,224,0.35)" stroke-width="1.4"/>
+          <path d="M2 13.2a12 12 0 0 1 24 0Z" fill="url(#pb-top)"/>
+          <rect x="1.8" y="12.6" width="24.4" height="2.8" fill="#070c17"/>
+          <circle cx="14" cy="14" r="4.1" fill="#f8fafc" stroke="#070c17" stroke-width="1.8"/>
+          <circle cx="14" cy="14" r="1.5" fill="#22d3ee"/>
+        </svg>
+        <span class="brand-text">
+          <span class="brand-name">PokéDeck</span>
+          <span class="brand-tag">OS</span>
+        </span>
+      </span>
       <span class="pill" id="pill-status"><span class="dot wait" id="ws-dot"></span><span id="ws-txt">Carregando...</span></span>
-      <span class="pill" id="pill-player">Faça login no jogo</span>
+      <span class="pill trainer-pill" id="pill-player">Faça login no jogo</span>
     </div>
 
-    <div class="tb-group">
+    <div class="tb-group tb-controls-group">
       <div class="seg-group" role="group" aria-label="Modo de Vídeo">
         <button id="btn-mode-normal" class="active" title="Renderização nativa a 60 FPS">Vídeo</button>
         <button id="btn-mode-headless" title="Oculta o vídeo e economiza GPU mantendo conta e Radar 100% online">Oculto</button>
       </div>
-      <span class="tb-divider"></span>
       <button id="btn-low-power" class="ghost" title="Modo Jogo (Baixo Consumo): reduz FPS, animações e polling do deck sem pausar o farm">Modo Jogo</button>
       <button id="btn-toggle-overlay" class="ghost" title="Mostrar ou ocultar relatório flutuante compacto sobre outras janelas">HUD</button>
-      <span class="tb-divider"></span>
-      <button id="btn-eco-jogo" class="ghost" title="Alterna o Modo Economia visual dentro do PokeIdle">Eco</button>
-      <button id="btn-mute" class="ghost" title="Mutar / Desmutar áudio do jogo">Som</button>
-      <button id="btn-clear-cache" class="ghost" title="Limpar cache HTTP manualmente (não desloga)">Cache</button>
-      <button id="btn-reload" class="ghost" title="Recarregar aba ativa">↻</button>
+      <button id="btn-toggle-tools" class="ghost" title="Mostrar ou ocultar controles rápidos (Eco, Som, Cache, Extensões)">Ferramentas ▾</button>
     </div>
 
-    <div class="tb-group">
+    <div class="tb-group tb-right-group">
+      <button id="btn-quick-mobile" class="sm mobile-pill-btn" title="Abrir configuração de acesso pelo celular (Painel Móvel)">
+        <span class="mobile-pill-dot" id="quick-mobile-dot"></span>Celular
+      </button>
       <span class="pill subtle" id="pill-metrics">RAM: -- MB</span>
       <button id="btn-toggle-sidebar" class="primary">Painel</button>
     </div>
   </header>
 
-  <div class="accountbar" id="accountbar">
-    <div class="acc-tabs" id="account-tabs"></div>
+  <div class="tools-drawer" id="tools-drawer" style="display:none;">
     <div class="tb-group">
-      <button id="btn-radar-popup" class="sm cyan" title="Abrir painel da extensão Radar de Mercado para a conta selecionada">Radar Ext</button>
-      <button id="btn-rotom-cockpit" class="sm ghost" title="Abrir Cockpit do Rotom Sniper para a conta selecionada">Rotom</button>
-      <span class="tb-divider"></span>
+      <span class="tools-label">Jogo</span>
+      <button id="btn-eco-jogo" class="sm ghost" title="Alterna o Modo Economia visual dentro do PokeIdle">Eco</button>
+      <button id="btn-mute" class="sm ghost" title="Mutar / Desmutar áudio do jogo">Som</button>
+      <button id="btn-clear-cache" class="sm ghost" title="Limpar cache HTTP manualmente (não desloga)">Cache</button>
+      <button id="btn-reload" class="sm ghost" title="Recarregar aba ativa">↻ Recarregar</button>
+    </div>
+    <div class="tb-group">
+      <span class="tools-label">Desempenho &amp; Extensões</span>
       <button id="btn-ultra-light" class="sm ghost" title="Modo CPU Leve (~10 FPS visuais + sem sombras/animações) para múltiplas contas">CPU Leve</button>
       <button id="btn-all-headless" class="sm ghost" title="Coloca todas as contas conectadas em modo Oculto instantaneamente">Ocultar Tudo</button>
+      <span class="tb-divider"></span>
+      <button id="btn-radar-popup" class="sm cyan" title="Abrir painel da extensão Radar de Mercado para a conta selecionada">Radar Ext</button>
+      <button id="btn-rotom-cockpit" class="sm ghost" title="Abrir Cockpit do Rotom Sniper para a conta selecionada">Rotom</button>
     </div>
   </div>
+
+  <section class="accountbar" id="accountbar" aria-label="Contas C1 a C4">
+    <div class="acc-tabs" id="account-tabs"></div>
+  </section>
 
   <main class="main-wrap">
     <section class="game-pane" id="game-pane">
@@ -98,21 +125,175 @@
     </section>
 
     <aside class="sidebar" id="sidebar">
-      <div class="priority-alerts-bar" id="priority-alerts-bar" style="display:none;"></div>
-      <nav class="tabs">
-        <button class="tab-btn active" data-tab="radar">Radar</button>
-        <button class="tab-btn" data-tab="farm">Farm</button>
-        <button class="tab-btn" data-tab="rotina">Rotinas</button>
-        <button class="tab-btn" data-tab="pvp">PvP IA</button>
-        <button class="tab-btn" data-tab="bonus">Bônus</button>
-        <button class="tab-btn" data-tab="calc">Calc</button>
-        <button class="tab-btn" data-tab="minipc">Mini-PC</button>
-        <button class="tab-btn" data-tab="autosell">Venda</button>
+      <nav class="tabs" aria-label="Navegação do Deck">
+        <button class="tab-btn active" data-tab="strategy" title="Metas, Otimizador XP, Outland e Radar de Compras"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg><span>Metas</span><span class="tab-dot" id="dot-tab-strategy"></span></button>
+        <button class="tab-btn" data-tab="radar" title="Radar de Mercado"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 4v3M12 17v3"/></svg><span>Radar</span></button>
+        <button class="tab-btn" data-tab="flip" title="Caçador de Achadinhos & Flip Lv 1000"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg><span>Achad.</span><span class="tab-dot" id="dot-tab-flip"></span></button>
+        <button class="tab-btn" data-tab="farm" title="Farm, Drops Outland, Torre e Evento XP"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg><span>Farm</span></button>
+        <button class="tab-btn" data-tab="rotina" title="Rotinas Diárias, Poções, VIP e Monitor PvP"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg><span>Rotinas</span><span class="tab-dot" id="dot-tab-rotina"></span></button>
+        <button class="tab-btn" data-tab="bonus" title="Bônus Twitch e Kick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v10H4V12M2 7h20v5H2zM12 22V7"/></svg><span>Bônus</span></button>
+        <button class="tab-btn" data-tab="pvp" title="Agente PvP Top 500"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6M16 16l4 4M19 21l2-2"/></svg><span>PvP</span></button>
+        <button class="tab-btn" data-tab="autosell" title="Auto-Venda Casa Lv 1000 & Outland"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg><span>Venda</span><span class="tab-dot" id="dot-tab-venda"></span></button>
+        <div class="rail-sep" aria-hidden="true"></div>
+        <button class="tab-btn" data-tab="minipc" title="Mini-PC & Painel Móvel (Celular)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>Mini-PC</span><span class="tab-dot" id="dot-tab-minipc"></span></button>
+        <button class="tab-btn" data-tab="calc" title="Calculadora & Comparador A × B"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 12h2M14 12h2M8 16h2M14 16h2"/></svg><span>Calc</span></button>
       </nav>
 
-      <div class="tab-body">
+      <div class="sidebar-drawer">
+        <div class="drawer-header">
+          <div>
+            <div class="drawer-title" id="sidebar-section-title">Metas &amp; Estratégia</div>
+            <div class="drawer-sub" id="sidebar-section-sub">Z-Move, XP C1–C4, Outland (+20%) e Compras</div>
+          </div>
+        </div>
+        <div class="priority-alerts-bar" id="priority-alerts-bar" style="display:none;"></div>
+        <div class="tab-body">
+        <!-- ABA 0: METAS & ESTRATÉGIA UNIFICADA -->
+        <div class="tab-pane active" id="tab-strategy">
+          <div class="card strat-hero">
+            <div class="card-head">
+              <span class="card-title">Central Estratégica · C1–C4</span>
+              <span class="badge on" id="strat-market-sync-badge">Aguardando sync</span>
+            </div>
+            <div id="strat-accounts-strip" class="strat-acc-strip"></div>
+            <div id="strat-top-rec" class="verdict-box" style="margin-top:7px;">
+              Conecte as contas e sincronize o mercado para ver a próxima ação recomendada com dados reais.
+            </div>
+            <div class="row nowrap" style="gap:6px; margin-top:7px;">
+              <button id="btn-strat-sync-market" class="sm cyan" style="flex:1;" title="Puxa cotações reais (market.itens) de Z-Move, Bicicletas e Fragmentos via C1">Sincronizar Mercado</button>
+              <button id="btn-strat-scan-shiny" class="sm primary" style="flex:1;" title="Varre ofertas abertas de Shiny Farmers na vitrine (somente alerta, zero auto-compra)">Varrer Shiny</button>
+            </div>
+            <div class="chip-row strat-subtabs" id="strat-subtabs" style="margin-top:8px;">
+              <button type="button" class="chip-filter active" data-sub="goals">Objetivos</button>
+              <button type="button" class="chip-filter" data-sub="xp">XP (C1–C4)</button>
+              <button type="button" class="chip-filter" data-sub="outland">Outland</button>
+              <button type="button" class="chip-filter" data-sub="buy">Compras</button>
+            </div>
+          </div>
+
+          <!-- SUB-ABA 1: PLANEJADOR DE OBJETIVOS -->
+          <div class="strat-subpane active" id="strat-pane-goals">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">Recursos Consolidados (PC + Mini-PC)</span>
+                <span class="muted" id="strat-res-goldh">--/h</span>
+              </div>
+              <div id="strat-resources-grid" class="mini-stats cols-4"></div>
+            </div>
+            <div id="strat-goals-list" class="feed-list"></div>
+            <details class="card-fold" id="fold-strat-goals-cfg" style="margin-top:6px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Prioridades &amp; Limites de Gasto</span>
+                <span class="muted">Config</span>
+              </summary>
+              <div class="fold-body">
+                <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+                  <label class="field"><span>Prio Z-Move (1–5)</span><input id="inp-sg-zm-prio" type="number" min="1" max="5" value="1"></label>
+                  <label class="field"><span>Teto Z-Move (Gemas)</span><input id="inp-sg-zm-orbs" type="number" min="0" max="100000" value="3000"></label>
+                  <label class="field"><span>Prio Bicicletas (1–5)</span><input id="inp-sg-bk-prio" type="number" min="1" max="5" value="2"></label>
+                  <label class="field"><span>Teto Bike (Gold)</span><input id="inp-sg-bk-gold" type="text" value="6.50B"></label>
+                  <label class="field"><span>Prio XP / Níveis</span><input id="inp-sg-xp-prio" type="number" min="1" max="5" value="3"></label>
+                  <label class="field"><span>Prio Shiny Farmers</span><input id="inp-sg-sh-prio" type="number" min="1" max="5" value="4"></label>
+                  <label class="field"><span>Meta Nível C1</span><input id="inp-sg-lv-c1" type="number" min="100" max="99999" value="4000"></label>
+                  <label class="field"><span>Meta Nível C2</span><input id="inp-sg-lv-c2" type="number" min="100" max="99999" value="2000"></label>
+                  <label class="field"><span>Meta Nível C3</span><input id="inp-sg-lv-c3" type="number" min="100" max="99999" value="2000"></label>
+                  <label class="field"><span>Meta Nível C4</span><input id="inp-sg-lv-c4" type="number" min="100" max="99999" value="2000"></label>
+                </div>
+                <label class="chk" style="margin-top:6px;"><input id="chk-sg-mega-en" type="checkbox"> Acompanhar Mega Shiny Tyranitar (pós-Z-Move)</label>
+              </div>
+            </details>
+          </div>
+
+          <!-- SUB-ABA 2: OTIMIZADOR DE XP -->
+          <div class="strat-subpane" id="strat-pane-xp">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">Otimizador de XP · C1–C4</span>
+                <span class="badge on" id="strat-xp-total-badge">-- XP/h</span>
+              </div>
+              <div id="strat-xp-ranking" class="muted" style="font-size:11px; margin-bottom:6px;">Comparando XP/hora entre as 4 contas...</div>
+              <div id="strat-xp-list" class="feed-list"></div>
+            </div>
+          </div>
+
+          <!-- SUB-ABA 3: PLANEJADOR DE OUTLAND -->
+          <div class="strat-subpane" id="strat-pane-outland">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">Planejador de Outland · Evento de Farm</span>
+                <span class="st-pill pendente" id="strat-out-ev-pill">Sem evento</span>
+              </div>
+              <div id="strat-out-critique" class="verdict-box" style="margin-bottom:8px;">Avaliando regra de +20% de evento de farm com dados reais...</div>
+              <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr; margin-top:0; margin-bottom:6px;">
+                <label class="field"><span>Mín. Farm (%)</span><input id="inp-so-min-farm" type="number" min="0" max="300" value="20"></label>
+                <label class="field"><span>Mín. C1 (%)</span><input id="inp-so-min-c1" type="number" min="0" max="300" value="50"></label>
+                <label class="field"><span>Kills/h est.</span><input id="inp-so-kills" type="number" min="400" max="12000" step="100" value="2400"></label>
+              </div>
+              <div class="row between" style="margin-bottom:6px;">
+                <label class="chk"><input id="chk-so-xp-first" type="checkbox" checked> Priorizar XP quando Evento XP &gt; Farm</label>
+                <button id="btn-strat-go-evxp" class="sm ghost" type="button">Auto-Troca Alts →</button>
+              </div>
+              <div id="strat-out-list" class="feed-list"></div>
+            </div>
+          </div>
+
+          <!-- SUB-ABA 4: RADAR DE COMPRAS ESTRATÉGICAS -->
+          <div class="strat-subpane" id="strat-pane-buy">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">Z-Move ROCK · Frag. #59194</span>
+                <span class="badge" id="strat-buy-zm-src">--</span>
+              </div>
+              <div id="strat-buy-zmove-box" class="verdict-box">Aguardando cotações de mercado...</div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">Bicicletas (#70080–70084 vs Craft)</span>
+                <span class="muted" id="strat-buy-bk-need">--</span>
+              </div>
+              <div id="strat-buy-bikes-list" class="feed-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">Shiny Farmers · Ofertas &amp; Guia Real</span>
+                <span class="badge on" id="strat-buy-sh-count">0 ofertas</span>
+              </div>
+              <div class="muted" style="font-size:10.5px; color:#6ee7b7; margin-bottom:6px;">🛡️ Somente radar/alerta — zero compra automática sem regra explícita.</div>
+              <div id="strat-buy-shiny-offers" class="feed-list" style="margin-bottom:7px;"></div>
+              <details class="card-fold" id="fold-strat-shiny-guide" open>
+                <summary>
+                  <span class="row"><span class="fold-chevron">▶</span> Guia Real de Espécies (Vendas Fechadas)</span>
+                  <span class="muted">Cache 💎</span>
+                </summary>
+                <div class="fold-body">
+                  <div id="strat-buy-shiny-guide" class="feed-list"></div>
+                </div>
+              </details>
+            </div>
+            <details class="card-fold" id="fold-strat-buy-cfg">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Orçamentos &amp; Critérios do Radar</span>
+                <span class="muted">Limites</span>
+              </summary>
+              <div class="fold-body">
+                <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+                  <label class="field"><span>Teto Frag Z-Move (Gold)</span><input id="inp-sb-zm-gold" type="text" value="1.75B"></label>
+                  <label class="field"><span>Teto Frag Z-Move (💎)</span><input id="inp-sb-zm-orbs" type="number" min="1" max="50000" value="280"></label>
+                  <label class="field"><span>Teto Bicicleta (Gold)</span><input id="inp-sb-bk-gold" type="text" value="6.00B"></label>
+                  <label class="field"><span>Teto Bicicleta (💎)</span><input id="inp-sb-bk-orbs" type="number" min="1" max="50000" value="880"></label>
+                  <label class="field"><span>Teto Shiny Farmer (💎)</span><input id="inp-sb-sh-orbs" type="number" min="1" max="100000" value="1800"></label>
+                  <label class="field"><span>Nota mín. Shiny</span><input id="inp-sb-sh-nota" type="number" step="0.1" min="1" max="9.5" value="4.5"></label>
+                </div>
+                <label class="chk" style="margin-top:6px;"><input id="chk-sb-sh-pre" type="checkbox" checked> Incluir pré-evoluções (evoluir com Shiny Stone)</label>
+              </div>
+            </details>
+          </div>
+
+          <div id="strat-missing-box" class="muted" style="font-size:10.5px; padding:4px 2px; display:none;"></div>
+        </div>
+
         <!-- ABA 1: RADAR MERCADO -->
-        <div class="tab-pane active" id="tab-radar">
+        <div class="tab-pane" id="tab-radar">
           <div class="card radar-hero">
             <div class="card-head">
               <span class="card-title">Radar de Mercado</span>
@@ -131,6 +312,10 @@
               </label>
             </div>
             <div class="status-line" id="radar-status">Pronto. Avalia anúncios abertos no Mercado e exibe etiquetas pela extensão.</div>
+            <div class="row between" style="margin-top:6px; padding-top:6px; border-top:1px solid var(--border);">
+              <span class="muted" style="font-size:10.5px;">Busca focada em Z-Move, Bicicletas e Shiny Farmers:</span>
+              <button id="btn-radar-open-strat-buy" class="sm ghost" type="button">Abrir Compras →</button>
+            </div>
           </div>
 
           <div class="card">
@@ -235,174 +420,6 @@
 
         <!-- ABA 2: FARM & DROPS AO VIVO -->
         <div class="tab-pane" id="tab-farm">
-          <div class="card radar-hero">
-            <div class="card-head">
-              <span class="card-title" id="aoe-goal-title">Meta AoE · Tyranitar</span>
-              <span class="st-pill pendente" id="aoe-goal-pill">0/10 peças</span>
-            </div>
-            <div id="aoe-goal-summary" class="verdict-box muted" style="margin-bottom:6px;">
-              Conecte as contas (PC + Mini-PC) para somar Peças AoE, Gold, Gemas e Drops Outland automaticamente.
-            </div>
-            <div id="aoe-goal-accounts" class="feed-list" style="margin-bottom:6px;"></div>
-            <details class="card-fold" id="fold-aoe-goal-details">
-              <summary>
-                <span class="row"><span class="fold-chevron">▶</span> Guia de Venda (💎 vs 🪙) &amp; Config Meta</span>
-                <span class="muted" id="aoe-goal-stock-tag">0 drops</span>
-              </summary>
-              <div class="fold-body">
-                <div id="aoe-goal-stock-list" class="feed-list" style="margin-bottom:7px;"></div>
-                <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
-                  <label class="field">
-                    <span>Meta (peças AoE)</span>
-                    <input id="inp-aoe-target" type="number" min="1" max="100" value="10">
-                  </label>
-                  <label class="field">
-                    <span>Peças extras manuais</span>
-                    <input id="inp-aoe-manual" type="number" min="0" max="100" value="0" title="Se tiver peças listadas ou fora das contas conectadas">
-                  </label>
-                  <label class="field">
-                    <span>Preço AoE (Gold)</span>
-                    <input id="inp-aoe-gold" type="text" value="3.60B">
-                  </label>
-                  <label class="field">
-                    <span>Preço AoE (Gemas)</span>
-                    <input id="inp-aoe-orbs" type="number" min="1" max="99999" value="484">
-                  </label>
-                  <label class="field full">
-                    <span>Extra/dia (Casa Lv1000 + vendas Outland)</span>
-                    <input id="inp-aoe-extra-day" type="text" value="155M" placeholder="Ex: 155M ou 250M">
-                  </label>
-                </div>
-              </div>
-            </details>
-          </div>
-
-          <div class="card radar-hero">
-            <div class="card-head">
-              <span class="card-title">Torre · Auto-Rotação &amp; Counter (Equipe)</span>
-              <span class="st-pill pendente" id="tower-status-pill">Fora da Torre</span>
-            </div>
-            <div class="muted" style="margin-bottom:7px;">
-              Alterna entre os 5 Pokémon da Equipe combinando fraqueza, <b>rotação de cooldown</b> (Z-Move e golpes 600 recarregando no banco) e <b>recuo por HP crítico</b> (sem Auto-Revive na Torre).
-            </div>
-            <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
-              <button id="btn-tower-toggle" class="sm primary" style="flex:1;">Ativar Auto-Troca</button>
-              <button id="btn-tower-swap-now" class="sm cyan" title="Executar a melhor troca na equipe agora manualmente">Trocar Agora</button>
-            </div>
-            <div class="row between" style="margin-bottom:5px; gap:6px; flex-wrap:wrap;">
-              <label class="chk" title="Alterna quando golpes 600/Z-Move entram em cooldown e retorna quando recarregam no banco">
-                <input type="checkbox" id="chk-tower-rot" checked> Rotação CD (Burst)
-              </label>
-              <label class="chk" title="Evita Pokémon que tomam 2× ou 4× do inimigo atual">
-                <input type="checkbox" id="chk-tower-def" checked> Priorizar defesa
-              </label>
-            </div>
-            <div class="row between" style="margin-bottom:7px; gap:6px;">
-              <label class="row" title="Recua automaticamente o ativo quando o HP cair abaixo desse % para evitar morte permanente na Torre (0 = desligado)">
-                <span class="muted">Recuo HP%</span>
-                <input id="inp-tower-retreat" type="number" min="0" max="60" value="22" style="width:52px;">
-              </label>
-              <label class="row">
-                <span class="muted">Nv mín.</span>
-                <input id="inp-tower-minlv" type="number" min="0" max="99999" value="0" style="width:62px;" title="0 = automático">
-              </label>
-              <button id="btn-tower-clear-log" class="sm ghost">Limpar</button>
-            </div>
-            <div id="tower-live-box" class="verdict-box muted">Entre em uma Torre no jogo para ver o inimigo atual, cooldown dos golpes 600/Z-Move e o ranking da Equipe.</div>
-            <div id="tower-log-list" class="feed-list" style="margin-top:6px;"></div>
-          </div>
-
-          <div class="card radar-hero">
-            <div class="card-head">
-              <span class="card-title">Evento XP · Alts (C2–C4)</span>
-              <span class="st-pill pendente" id="evxp-status-pill">Pausado</span>
-            </div>
-            <div class="muted" style="margin-bottom:6px;">
-              Alterna C2–C4 para Farm de XP em eventos bons (sobe nível e libera Tiers Outland) e mantém no Farm Padrão quando o bônus de Farm empatar/vencer.
-            </div>
-            <div id="evxp-event-box" class="verdict-box muted" style="margin-bottom:7px;">Aguardando conexão para ler eventos do servidor...</div>
-            <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
-              <button id="btn-evxp-toggle" class="sm primary" style="flex:1;">Ativar Auto Evento XP</button>
-              <button id="btn-evxp-ov-auto" class="sm active" title="Seguir regra automática">Auto</button>
-              <button id="btn-evxp-ov-xp" class="sm" title="Forçar C2–C4 para Farm de XP agora">Forçar XP</button>
-              <button id="btn-evxp-ov-farm" class="sm" title="Manter/voltar C2–C4 no Farm Padrão agora">Só Farm</button>
-            </div>
-            <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0; margin-bottom:7px;">
-              <label class="field full">
-                <span>Regra para Eventos Mistos (XP vs Farm)</span>
-                <select id="sel-evxp-rule">
-                  <option value="xp_gt_farm">XP &gt; Farm (pula 50% XP / 50% Farm)</option>
-                  <option value="xp_only">Só XP puro (ignora se Farm &gt; 0%)</option>
-                  <option value="custom">Personalizado (XP mín. e Farm máx.)</option>
-                  <option value="any_xp">Sempre que XP &gt;= mínimo</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>XP mínimo (%)</span>
-                <input id="inp-evxp-minxp" type="number" min="0" max="1000" value="20">
-              </label>
-              <label class="field">
-                <span>Farm máx. p/ XP (%)</span>
-                <input id="inp-evxp-maxfarm" type="number" min="0" max="1000" value="0" title="Usado no modo Personalizado">
-              </label>
-              <label class="field full">
-                <span>Métrica de XP do evento</span>
-                <select id="sel-evxp-metric">
-                  <option value="trainer">XP de Treinador (subir nível/Tier Outland)</option>
-                  <option value="pokemon">XP de Pokémon</option>
-                  <option value="max">Maior entre Treinador e Pokémon</option>
-                </select>
-              </label>
-            </div>
-            <div id="evxp-accounts-list" class="feed-list" style="margin-bottom:6px;"></div>
-            <details class="card-fold" id="fold-evxp-details">
-              <summary>
-                <span class="row"><span class="fold-chevron">▶</span> Configurar Hunts de XP / Padrão (C2–C4)</span>
-                <span class="muted" id="evxp-catalog-tag">0 hunts</span>
-              </summary>
-              <div class="fold-body">
-                <datalist id="evxp-hunts-list"></datalist>
-                <div id="evxp-acc-config-list" class="feed-list"></div>
-                <div class="row between" style="margin-top:6px;">
-                  <span class="muted">Últimas trocas</span>
-                  <button id="btn-evxp-clear-log" class="sm ghost">Limpar log</button>
-                </div>
-                <div id="evxp-log-list" class="feed-list"></div>
-              </div>
-            </details>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title">Modo Leve · Itens Dropados (Outland)</span>
-              <div class="row">
-                <span class="badge outland" id="outland-drops-count">0 itens</span>
-                <button id="btn-clear-drops" class="sm ghost" title="Limpar contador da sessão">Zerar</button>
-              </div>
-            </div>
-            <div class="row between" style="margin-bottom:7px;">
-              <div class="chip-row" id="drops-scope-chips">
-                <button type="button" class="chip-filter active" data-scope="outland">Outland (Chave/Bike/Frags)</button>
-                <button type="button" class="chip-filter" data-scope="all">Todos</button>
-              </div>
-              <div class="chip-row" id="drops-mode-chips">
-                <button type="button" class="chip-filter active" data-mode="grouped">Resumo</button>
-                <button type="button" class="chip-filter" data-mode="recent">Recentes</button>
-              </div>
-            </div>
-            <div class="feed-list" id="outland-drops-list">
-              <div class="muted">Aguardando drops ou sincronização do inventário das contas Outland (C2/C3 local ou Mini-PC).</div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title">Contas Conectadas</span>
-              <span class="muted" id="farm-total-rate">-- Ouro/h</span>
-            </div>
-            <div class="feed-list" id="farm-accounts-list"></div>
-          </div>
-
           <div class="card">
             <div class="card-head">
               <span class="card-title" id="farm-acc-title">Sessão de Farm</span>
@@ -432,30 +449,217 @@
 
           <div class="card">
             <div class="card-head">
-              <span class="card-title">Extensões &amp; Alertas</span>
+              <span class="card-title">Drops Outland (Modo Leve)</span>
+              <div class="row">
+                <span class="badge outland" id="outland-drops-count">0 itens</span>
+                <button id="btn-clear-drops" class="sm ghost" title="Limpar contador da sessão">Zerar</button>
+              </div>
             </div>
-            <div class="row between">
-              <label class="chk"><input type="checkbox" id="chk-alerta-shiny" checked> Shiny</label>
-              <label class="chk"><input type="checkbox" id="chk-alerta-token" checked> Drops raros</label>
-              <label class="chk"><input type="checkbox" id="chk-alerta-boss"> Boss</label>
+            <div class="row between" style="margin-bottom:7px;">
+              <div class="chip-row" id="drops-scope-chips">
+                <button type="button" class="chip-filter active" data-scope="outland">Outland</button>
+                <button type="button" class="chip-filter" data-scope="all">Todos</button>
+              </div>
+              <div class="chip-row" id="drops-mode-chips">
+                <button type="button" class="chip-filter active" data-mode="grouped">Resumo</button>
+                <button type="button" class="chip-filter" data-mode="recent">Recentes</button>
+              </div>
             </div>
-            <div class="row between" style="margin-top:8px; border-top:1px solid var(--border); padding-top:8px;">
-              <label class="chk" title="Recarrega automaticamente quando sair versão nova do PokeIdle"><input type="checkbox" id="chk-auto-reload" checked> Auto-reload</label>
-              <label class="chk" title="Extensão /hunt for PokeIdle"><input type="checkbox" id="chk-hunt-ext" checked> /hunt</label>
-              <label class="chk" title="Extensão Rotom Sniper"><input type="checkbox" id="chk-rotom-ext" checked> Rotom</label>
-              <label class="chk" title="Extensão Radar de Mercado · pokeidle.io"><input type="checkbox" id="chk-radar-ext" checked> Radar</label>
+            <div class="feed-list" id="outland-drops-list">
+              <div class="muted">Aguardando drops ou sincronização do inventário das contas Outland (C2/C3 local ou Mini-PC).</div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title">Histórico da Sessão</span>
+          <details class="card-fold" id="fold-farm-aoe">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> <span id="aoe-goal-title">Meta AoE (Legado · Substituída por Metas)</span></span>
+              <span class="st-pill pendente" id="aoe-goal-pill">0/10 peças</span>
+            </summary>
+            <div class="fold-body">
+              <div class="row between" style="margin-bottom:6px; padding:6px 8px; border-radius:7px; background:rgba(34,211,238,0.08); border:1px solid rgba(34,211,238,0.28);">
+                <span class="muted" style="font-size:10.5px;">AoE já obtido! Acompanhe <b>Z-Move, Bicicletas, XP e Outland</b> no novo painel unificado.</span>
+                <button id="btn-farm-open-strategy" class="sm cyan" type="button">Ir p/ Metas</button>
+              </div>
+              <div id="aoe-goal-summary" class="verdict-box muted">
+                Conecte as contas (PC + Mini-PC) para somar Peças AoE, Gold, Gemas e Drops Outland automaticamente.
+              </div>
+              <div id="aoe-goal-accounts" class="feed-list"></div>
+              <details class="card-fold" id="fold-aoe-goal-details">
+                <summary>
+                  <span class="row"><span class="fold-chevron">▶</span> Guia de Venda (💎 vs 🪙) &amp; Config Meta</span>
+                  <span class="muted" id="aoe-goal-stock-tag">0 drops</span>
+                </summary>
+                <div class="fold-body">
+                  <div id="aoe-goal-stock-list" class="feed-list" style="margin-bottom:7px;"></div>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+                    <label class="field">
+                      <span>Meta (peças AoE)</span>
+                      <input id="inp-aoe-target" type="number" min="1" max="100" value="10">
+                    </label>
+                    <label class="field">
+                      <span>Peças extras manuais</span>
+                      <input id="inp-aoe-manual" type="number" min="0" max="100" value="0" title="Se tiver peças listadas ou fora das contas conectadas">
+                    </label>
+                    <label class="field">
+                      <span>Preço AoE (Gold)</span>
+                      <input id="inp-aoe-gold" type="text" value="3.60B">
+                    </label>
+                    <label class="field">
+                      <span>Preço AoE (Gemas)</span>
+                      <input id="inp-aoe-orbs" type="number" min="1" max="99999" value="484">
+                    </label>
+                    <label class="field full">
+                      <span>Extra/dia (Casa Lv1000 + vendas Outland)</span>
+                      <input id="inp-aoe-extra-day" type="text" value="155M" placeholder="Ex: 155M ou 250M">
+                    </label>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </details>
+
+          <details class="card-fold" id="fold-farm-tower">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Torre · Auto-Rotação &amp; Counter</span>
+              <span class="st-pill pendente" id="tower-status-pill">Fora da Torre</span>
+            </summary>
+            <div class="fold-body">
+              <div class="muted">
+                Alterna entre os 5 Pokémon da Equipe combinando fraqueza, <b>rotação de cooldown</b>, <b>recuo dinâmico por HP efetivo</b> e <b>Auto-Escolha</b> (AoE 3×3 / Cura +15% / Reviver nos andares 10/20 + Dano/Defesa entre andares).
+              </div>
+              <div class="row nowrap" style="gap:6px;">
+                <button id="btn-tower-toggle" class="sm primary" style="flex:1;">Ativar Auto-Troca</button>
+                <button id="btn-tower-swap-now" class="sm cyan" title="Executar a melhor troca na equipe agora manualmente">Trocar Agora</button>
+              </div>
+              <div class="row between" style="gap:6px; flex-wrap:wrap;">
+                <label class="chk" title="Alterna quando golpes 600/Z-Move entram em cooldown e retorna quando recarregam no banco">
+                  <input type="checkbox" id="chk-tower-rot" checked> Rotação CD (Burst)
+                </label>
+                <label class="chk" title="Evita Pokémon que tomam 2× ou 4× do inimigo atual">
+                  <input type="checkbox" id="chk-tower-def" checked> Priorizar defesa
+                </label>
+                <label class="chk" title="Escolhe automaticamente AoE 3×3 / Cura / Reviver nos andares 10/20/30 e +10% Dano / -10% Dano nos andares comuns">
+                  <input type="checkbox" id="chk-tower-choice" checked> Auto-Escolha (10 em 10)
+                </label>
+              </div>
+              <div class="form-grid" style="grid-template-columns:1fr; margin-top:0;">
+                <label class="field">
+                  <span>Estratégia das Escolhas da Torre</span>
+                  <select id="sel-tower-choice-policy">
+                    <option value="smart">Auto Inteligente (1º AoE 3×3 → 2º AoE/Cura + Defesa 20+)</option>
+                    <option value="prefer_aoe">Priorizar AoE 3×3 (máxima limpeza de enxame)</option>
+                    <option value="prefer_heal">Priorizar Cura +15% (máxima sobrevivência)</option>
+                    <option value="manual">Manual (só exibir sugestão)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row between" style="gap:6px;">
+                <label class="row" title="Recuo base por HP% (contra fraqueza 2× recua +14% mais cedo e contra 4× recua em ~52% p/ manter os 5 vivos sem ping-pong)">
+                  <span class="muted">Recuo HP%</span>
+                  <input id="inp-tower-retreat" type="number" min="0" max="65" value="28" style="width:52px;">
+                </label>
+                <label class="row">
+                  <span class="muted">Nv mín.</span>
+                  <input id="inp-tower-minlv" type="number" min="0" max="99999" value="0" style="width:62px;" title="0 = automático">
+                </label>
+                <button id="btn-tower-clear-log" class="sm ghost">Limpar</button>
+              </div>
+              <div id="tower-live-box" class="verdict-box muted">Entre em uma Torre no jogo para ver o inimigo atual, cooldown dos golpes 600/Z-Move e o ranking da Equipe.</div>
+              <div id="tower-log-list" class="feed-list"></div>
+            </div>
+          </details>
+
+          <details class="card-fold" id="fold-farm-evxp">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Evento XP · Alts (C2–C4)</span>
+              <span class="st-pill pendente" id="evxp-status-pill">Pausado</span>
+            </summary>
+            <div class="fold-body">
+              <div id="evxp-event-box" class="verdict-box muted">Aguardando conexão para ler eventos do servidor...</div>
+              <div class="btn-grid-2">
+                <button id="btn-evxp-toggle" class="sm primary">Ativar Auto Evento XP</button>
+                <button id="btn-evxp-ov-auto" class="sm active" title="Seguir regra automática">Auto</button>
+                <button id="btn-evxp-ov-xp" class="sm" title="Forçar C2–C4 para Farm de XP agora">Forçar XP</button>
+                <button id="btn-evxp-ov-farm" class="sm" title="Manter/voltar C2–C4 no Farm Padrão agora">Só Farm</button>
+              </div>
+              <div class="form-grid" style="grid-template-columns:1fr 1fr; margin-top:0;">
+                <label class="field full">
+                  <span>Regra para Eventos Mistos (XP vs Farm)</span>
+                  <select id="sel-evxp-rule">
+                    <option value="xp_gt_farm">XP &gt; Farm (pula 50% XP / 50% Farm)</option>
+                    <option value="xp_only">Só XP puro (ignora se Farm &gt; 0%)</option>
+                    <option value="custom">Personalizado (XP mín. e Farm máx.)</option>
+                    <option value="any_xp">Sempre que XP &gt;= mínimo</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>XP mínimo (%)</span>
+                  <input id="inp-evxp-minxp" type="number" min="0" max="1000" value="20">
+                </label>
+                <label class="field">
+                  <span>Farm máx. p/ XP (%)</span>
+                  <input id="inp-evxp-maxfarm" type="number" min="0" max="1000" value="0" title="Usado no modo Personalizado">
+                </label>
+                <label class="field full">
+                  <span>Métrica de XP do evento</span>
+                  <select id="sel-evxp-metric">
+                    <option value="trainer">XP de Treinador (subir nível/Tier Outland)</option>
+                    <option value="pokemon">XP de Pokémon</option>
+                    <option value="max">Maior entre Treinador e Pokémon</option>
+                  </select>
+                </label>
+              </div>
+              <div id="evxp-accounts-list" class="feed-list"></div>
+              <details class="card-fold" id="fold-evxp-details">
+                <summary>
+                  <span class="row"><span class="fold-chevron">▶</span> Configurar Hunts de XP / Padrão (C2–C4)</span>
+                  <span class="muted" id="evxp-catalog-tag">0 hunts</span>
+                </summary>
+                <div class="fold-body">
+                  <datalist id="evxp-hunts-list"></datalist>
+                  <div id="evxp-acc-config-list" class="feed-list"></div>
+                  <div class="row between" style="margin-top:6px;">
+                    <span class="muted">Últimas trocas</span>
+                    <button id="btn-evxp-clear-log" class="sm ghost">Limpar log</button>
+                  </div>
+                  <div id="evxp-log-list" class="feed-list"></div>
+                </div>
+              </details>
+            </div>
+          </details>
+
+          <details class="card-fold" id="fold-farm-accounts">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Resumo de Contas &amp; Extensões</span>
+              <span class="muted" id="farm-total-rate">-- Ouro/h</span>
+            </summary>
+            <div class="fold-body">
+              <div class="feed-list" id="farm-accounts-list"></div>
+              <div class="row between" style="border-top:1px solid var(--border); padding-top:8px;">
+                <label class="chk"><input type="checkbox" id="chk-alerta-shiny" checked> Shiny</label>
+                <label class="chk"><input type="checkbox" id="chk-alerta-token" checked> Drops raros</label>
+                <label class="chk"><input type="checkbox" id="chk-alerta-boss"> Boss</label>
+              </div>
+              <div class="row between" style="border-top:1px solid var(--border); padding-top:8px;">
+                <label class="chk" title="Recarrega automaticamente quando sair versão nova do PokeIdle"><input type="checkbox" id="chk-auto-reload" checked> Auto-reload</label>
+                <label class="chk" title="Extensão /hunt for PokeIdle"><input type="checkbox" id="chk-hunt-ext" checked> /hunt</label>
+                <label class="chk" title="Extensão Rotom Sniper"><input type="checkbox" id="chk-rotom-ext" checked> Rotom</label>
+                <label class="chk" title="Extensão Radar de Mercado · pokeidle.io"><input type="checkbox" id="chk-radar-ext" checked> Radar</label>
+              </div>
+            </div>
+          </details>
+
+          <details class="card-fold" id="fold-farm-events">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Histórico da Sessão</span>
               <button id="btn-clear-events" class="sm ghost">Limpar</button>
+            </summary>
+            <div class="fold-body">
+              <div class="feed-list" id="farm-events-list">
+                <div class="muted">Capturas shiny, Bronze Boss Tokens e derrotas de boss aparecerão aqui.</div>
+              </div>
             </div>
-            <div class="feed-list" id="farm-events-list">
-              <div class="muted">Capturas shiny, Bronze Boss Tokens e derrotas de boss aparecerão aqui.</div>
-            </div>
-          </div>
+          </details>
         </div>
 
         <!-- ABA 3: ANALISADOR, CALCULADORA & COMPARADOR A x B -->
@@ -532,6 +736,25 @@
             </div>
             <div id="pvp-mon-summary" class="muted">Carregando posição, PR e histórico de partidas...</div>
             <div id="pvp-mon-matches" class="feed-list" style="margin-top:6px;"></div>
+            <details class="card-fold" id="fold-pvp-tracker" style="margin-top:7px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Nick Tracker &amp; Decaimento</span>
+                <span class="muted" id="pvp-fold-summary">sucodesaco</span>
+              </summary>
+              <div class="fold-body">
+                <div class="row between">
+                  <input id="inp-tracker-nick" type="text" value="sucodesaco" placeholder="Nick no Tracker" style="flex:1;">
+                  <button id="btn-tracker-web" class="sm ghost" title="Abrir página oficial no navegador">Site</button>
+                  <button id="btn-tracker-fetch" class="primary sm">Sincronizar</button>
+                </div>
+                <div id="tracker-box" class="muted" style="font-size:10.5px;"></div>
+                <div class="row between" style="border-top:1px solid var(--border); padding-top:6px;">
+                  <span class="muted" id="pvp-decay-info">Sem registro de decaimento.</span>
+                  <button id="btn-pvp-played" class="sm ghost">Marcar 1 luta</button>
+                </div>
+                <div id="pvp-live-box" style="display:none;"></div>
+              </div>
+            </details>
           </div>
 
           <div class="card">
@@ -543,51 +766,38 @@
               <button id="btn-claim-pass-all" class="sm primary" style="flex:1;">Resgatar Passe (Todas)</button>
               <button id="btn-check-vote-all" class="sm cyan" style="flex:1;">Verificar IdleHub</button>
             </div>
-            <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;">
-              <label class="field">
-                <span>Aviso VIP (horas)</span>
-                <input id="inp-vip-warn-hours" type="number" min="1" max="720" value="48">
-              </label>
-              <label class="field">
-                <span>Mín. Poções</span>
-                <input id="inp-min-potions" type="number" min="0" max="9999" value="30">
-              </label>
-              <label class="field">
-                <span>Mín. Revives</span>
-                <input id="inp-min-revives" type="number" min="0" max="9999" value="15">
-              </label>
-            </div>
-            <div class="row between" style="margin-top:8px;">
+            <div class="row between">
               <label class="chk">
                 <input type="checkbox" id="chk-auto-claim-pass" checked> Resgatar Passe automaticamente todo dia
               </label>
             </div>
+            <details class="card-fold" id="fold-routine-thresholds" style="margin-top:8px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Limites de Aviso (VIP / Poções / Revives)</span>
+                <span class="muted">Config</span>
+              </summary>
+              <div class="fold-body">
+                <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr; margin-top:0;">
+                  <label class="field">
+                    <span>Aviso VIP (h)</span>
+                    <input id="inp-vip-warn-hours" type="number" min="1" max="720" value="48">
+                  </label>
+                  <label class="field">
+                    <span>Mín. Poções</span>
+                    <input id="inp-min-potions" type="number" min="0" max="9999" value="30">
+                  </label>
+                  <label class="field">
+                    <span>Mín. Revives</span>
+                    <input id="inp-min-revives" type="number" min="0" max="9999" value="15">
+                  </label>
+                </div>
+              </div>
+            </details>
           </div>
 
           <div class="feed-list" id="routines-accounts-list">
             <div class="card muted">Conecte suas contas (local ou Mini-PC) para acompanhar Passe, IdleHub, Poções/Auto-Revive e VIP.</div>
           </div>
-
-          <details class="card-fold" id="fold-pvp-tracker">
-            <summary>
-              <span class="row"><span class="fold-chevron">▶</span> Tracker PvP &amp; Decaimento</span>
-              <span class="muted" id="pvp-fold-summary">sucodesaco</span>
-            </summary>
-            <div class="fold-body">
-              <div class="row between">
-                <input id="inp-tracker-nick" type="text" value="sucodesaco" placeholder="Nick no Tracker" style="flex:1;">
-                <button id="btn-tracker-web" class="sm ghost" title="Abrir página oficial no navegador">Site</button>
-                <button id="btn-tracker-fetch" class="primary sm">Atualizar</button>
-              </div>
-              <div id="tracker-box" class="muted">Carregando dados de sucodesaco...</div>
-              <div class="row between" style="border-top:1px solid var(--border); padding-top:8px;">
-                <span class="card-title">Decaimento PvP</span>
-                <button id="btn-pvp-played" class="sm ghost">Marcar</button>
-              </div>
-              <div id="pvp-live-box" class="muted">Posição e Tier lidos automaticamente ao abrir o jogo ou Tracker.</div>
-              <p class="muted" id="pvp-decay-info">Sem registro ainda.</p>
-            </div>
-          </details>
 
           <details class="card-fold" id="fold-notes">
             <summary>
@@ -654,11 +864,11 @@
                 <input id="inp-kick-ch2" type="text" placeholder="auto (2º ao vivo)">
               </label>
             </div>
-            <div class="row nowrap" style="gap:6px; margin-bottom:8px;">
-              <button id="btn-kick-open" class="sm cyan" style="flex:1;">Iniciar 2 Lives</button>
-              <button id="btn-kick-check-points" class="sm" title="Consultar pontos atuais nas lives da Kick">Pontos</button>
-              <button id="btn-kick-redeem" class="sm primary" style="flex:1;">Resgatar Kick</button>
-              <button id="btn-kick-close" class="sm danger" title="Parar as 2 lives da Kick">Parar</button>
+            <div class="btn-grid-2" style="margin-bottom:8px;">
+              <button id="btn-kick-open" class="sm cyan">Iniciar 2 Lives</button>
+              <button id="btn-kick-redeem" class="sm primary">Resgatar Kick</button>
+              <button id="btn-kick-check-points" class="sm" title="Consultar pontos atuais nas lives da Kick">Ver Pontos</button>
+              <button id="btn-kick-close" class="sm danger" title="Parar as 2 lives da Kick">Parar Lives</button>
             </div>
             <div class="row between" style="margin-bottom:6px;">
               <label class="chk">
@@ -678,15 +888,17 @@
             <div id="kick-c1-box" class="verdict-box muted">Aguardando status da Kick na Conta 1...</div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title">Estado dos Resgates (Sem Duplicação)</span>
-              <button id="btn-bonus-clear-ledger" class="sm ghost">Limpar</button>
+          <details class="card-fold" id="fold-bonus-ledger">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Histórico de Resgates (Sem Duplicação)</span>
+              <button id="btn-bonus-clear-ledger" class="sm ghost" type="button">Limpar</button>
+            </summary>
+            <div class="fold-body">
+              <div class="feed-list" id="bonus-ledger-list">
+                <div class="muted">Nenhum resgate registrado ainda. Conta, plataforma, bônus, estado e erros aparecem separados aqui.</div>
+              </div>
             </div>
-            <div class="feed-list" id="bonus-ledger-list">
-              <div class="muted">Nenhum resgate registrado ainda. Conta, plataforma, bônus, estado e erros aparecem separados aqui.</div>
-            </div>
-          </div>
+          </details>
         </div>
 
         <!-- ABA 5: MINI-PC DEBIAN -->
@@ -743,6 +955,24 @@
             <div class="muted" style="margin-bottom:6px;">Clique direto na imagem para enviar clique ao Mini-PC. (Mini-PC mantém apenas farm/Twitch — sem Kick.)</div>
             <img id="mini-peek-img" loading="lazy" alt="Print remoto do Mini-PC" style="width:100%; border:1px solid var(--border); border-radius:7px; cursor:crosshair; background:#080a0f;" />
           </div>
+
+          <div class="card" id="mobile-access-card">
+            <div class="card-head">
+              <span class="card-title">Painel Móvel (Celular)</span>
+              <span id="mobile-srv-badge" class="pill-mini">Desligado</span>
+            </div>
+            <div class="muted" id="mobile-srv-url" style="word-break:break-all; margin-bottom:6px;">Ative o servidor local para abrir C1–C4 no navegador do celular.</div>
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <button id="btn-mobile-toggle" class="sm primary">Ligar Servidor</button>
+              <button id="btn-mobile-copy-url" class="sm ghost" disabled>Copiar Link</button>
+              <button id="btn-mobile-copy-token" class="sm ghost" disabled>Copiar Token</button>
+            </div>
+            <div class="muted" id="mobile-srv-hint" style="margin-top:6px; font-size:11px;">
+              No Wi-Fi de casa, abra o link acima (token protegido: <code id="mobile-token-mask">--</code>).
+              Em viagem, use VPN privada (Tailscale/WireGuard) — não abra a porta 4789 direto na internet.
+              O Mini-PC também serve <code>/mobile</code> direto mesmo se este PC desligar.
+            </div>
+          </div>
         </div>
 
         <!-- ABA 6: AUTO-VENDA (CASA XP LV 1000 + OUTLAND) -->
@@ -752,64 +982,71 @@
               <span class="card-title">Casa XP → Auto-Venda Lv 1000 (Gold)</span>
               <span class="st-pill pendente" id="house-status-pill">Pausado</span>
             </div>
-            <div class="muted" style="margin-bottom:6px;">
-              Monitora uma casa exclusiva, calcula o tempo até o Nv 1000, retira o Pokémon ao bater o nível, anuncia em Gold (300M) e reduz o preço a cada 12h.
-              <b style="color:var(--green);">🛡️ Filtro fixo: nunca mexe em Shiny, Equipe, Ativo, PvP, Inicial ou Equipados.</b>
-            </div>
             <div class="row nowrap" style="gap:6px; margin-bottom:7px;">
               <button id="btn-house-toggle" class="sm primary" style="flex:1;">Ativar Auto-Venda Casa</button>
               <button id="btn-house-sync" class="sm">Sincronizar</button>
               <button id="btn-house-step" class="sm cyan" title="Executa 1 passo agora se elegível">1x Agora</button>
             </div>
-            <div class="form-grid" style="grid-template-columns: 76px 1fr; margin-bottom:7px;">
-              <label class="field">
-                <span>Conta</span>
-                <select id="sel-house-acc">
-                  <option value="c1" selected>C1</option>
-                  <option value="c2">C2</option>
-                  <option value="c3">C3</option>
-                  <option value="c4">C4</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Casa exclusiva</span>
-                <select id="sel-house-id">
-                  <option value="1703">#001703 (Comum · 25%)</option>
-                </select>
-              </label>
-            </div>
-            <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr; margin-bottom:7px;">
-              <label class="field">
-                <span>Nível alvo</span>
-                <input id="inp-house-target-lv" type="number" min="2" max="99999" value="1000">
-              </label>
-              <label class="field">
-                <span>Preço inicial</span>
-                <input id="inp-house-start-price" type="text" value="300M">
-              </label>
-              <label class="field">
-                <span>Queda / ciclo</span>
-                <input id="inp-house-drop-step" type="text" value="20M">
-              </label>
-              <label class="field">
-                <span>Piso mínimo</span>
-                <input id="inp-house-floor-price" type="text" value="100M">
-              </label>
-              <label class="field">
-                <span>Intervalo (h)</span>
-                <input id="inp-house-drop-hours" type="number" min="1" max="168" value="12">
-              </label>
-              <label class="field">
-                <span>Dias (1–30)</span>
-                <input id="inp-house-days" type="number" min="1" max="30" value="10">
-              </label>
-            </div>
-
             <div id="house-live-box" class="verdict-box muted" style="margin-bottom:7px;">
               Conecte a conta C1 e clique em "Sincronizar" para acompanhar a Casa #001703 ao vivo.
             </div>
+            <div class="muted" style="font-size:10.5px; color:#6ee7b7; margin-bottom:6px;">
+              🛡️ Filtro fixo: nunca mexe em Shiny, Equipe, Ativo, PvP, Inicial ou Equipados.
+            </div>
 
-            <details class="card-fold" id="fold-house-calc" open style="margin-bottom:7px;">
+            <details class="card-fold" id="fold-house-config" style="margin-bottom:6px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Configurar Casa, Preço &amp; Queda (12h)</span>
+                <span class="muted">300M → 100M</span>
+              </summary>
+              <div class="fold-body">
+                <div class="form-grid" style="grid-template-columns: 76px 1fr; margin-top:0;">
+                  <label class="field">
+                    <span>Conta</span>
+                    <select id="sel-house-acc">
+                      <option value="c1" selected>C1</option>
+                      <option value="c2">C2</option>
+                      <option value="c3">C3</option>
+                      <option value="c4">C4</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Casa exclusiva</span>
+                    <select id="sel-house-id">
+                      <option value="1703">#001703 (Comum · 25%)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr; margin-top:0;">
+                  <label class="field">
+                    <span>Nível alvo</span>
+                    <input id="inp-house-target-lv" type="number" min="2" max="99999" value="1000">
+                  </label>
+                  <label class="field">
+                    <span>Preço inicial</span>
+                    <input id="inp-house-start-price" type="text" value="300M">
+                  </label>
+                  <label class="field">
+                    <span>Queda / ciclo</span>
+                    <input id="inp-house-drop-step" type="text" value="20M">
+                  </label>
+                  <label class="field">
+                    <span>Piso mínimo</span>
+                    <input id="inp-house-floor-price" type="text" value="100M">
+                  </label>
+                  <label class="field">
+                    <span>Intervalo (h)</span>
+                    <input id="inp-house-drop-hours" type="number" min="1" max="168" value="12">
+                  </label>
+                  <label class="field">
+                    <span>Dias (1–30)</span>
+                    <input id="inp-house-days" type="number" min="1" max="30" value="10">
+                  </label>
+                </div>
+              </div>
+            </details>
+
+            <details class="card-fold" id="fold-house-calc" style="margin-bottom:6px;">
               <summary>
                 <span class="row"><span class="fold-chevron">▶</span> Calculadora de Tempo até Nv 1000</span>
                 <span class="muted" id="house-calc-summary">--</span>
@@ -855,13 +1092,17 @@
               <div class="muted">Nenhum Pokémon da Casa anunciado ainda.</div>
             </div>
 
-            <div class="row between" style="margin-bottom:4px;">
-              <span class="muted" style="font-weight:600;">Histórico da Casa</span>
-              <button id="btn-house-clear-log" class="sm ghost">Limpar</button>
-            </div>
-            <div id="house-log-list" class="feed-list">
-              <div class="muted">Sem ações registradas ainda.</div>
-            </div>
+            <details class="card-fold" id="fold-house-log">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Histórico da Casa</span>
+                <button id="btn-house-clear-log" class="sm ghost" type="button">Limpar</button>
+              </summary>
+              <div class="fold-body">
+                <div id="house-log-list" class="feed-list">
+                  <div class="muted">Sem ações registradas ainda.</div>
+                </div>
+              </div>
+            </details>
           </div>
 
           <div class="card">
@@ -889,81 +1130,90 @@
               <button class="sm" id="btn-autosell-sync">Escanear</button>
               <button class="sm ghost" id="btn-autosell-step" title="Executa apenas 1 ação agora para testar">1x Agora</button>
             </div>
-            <div class="form-grid" style="margin-top:8px;">
-              <label class="field">
-                <span>Preço inicial (Gold)</span>
-                <input type="text" id="as-start-price" value="50M" />
-              </label>
-              <label class="field">
-                <span>Queda por ciclo</span>
-                <input type="text" id="as-drop-step" value="5M" />
-              </label>
-              <label class="field">
-                <span>Piso mínimo</span>
-                <input type="text" id="as-floor-price" value="5M" />
-              </label>
-              <label class="field">
-                <span>Intervalo queda (h)</span>
-                <input type="number" id="as-drop-hours" min="1" max="168" value="24" />
-              </label>
-              <label class="field">
-                <span>Dias anúncio (1–30)</span>
-                <input type="number" id="as-listing-days" min="1" max="30" value="10" />
-              </label>
-              <label class="field">
-                <span>Máx. slots (0=todos)</span>
-                <input type="number" id="as-max-slots" min="0" max="50" value="0" />
-              </label>
-              <label class="field">
-                <span>Nível máx. (0=livre)</span>
-                <input type="number" id="as-max-level" min="0" max="99999" value="150" />
-              </label>
-              <div class="field" style="justify-content:flex-end;">
-                <span id="as-fee-preview" class="muted">Taxa: —</span>
-              </div>
-            </div>
-            <div class="row" style="margin-top:8px;">
-              <span class="badge outland">Só Outland (#2001+)</span>
-              <span class="badge shiny">Zero Shiny</span>
-              <label class="chk"><input type="checkbox" id="as-exclude-p5" checked /> Ignorar P5</label>
-              <label class="chk"><input type="checkbox" id="as-exclude-equipped" checked /> Ignorar equipados</label>
-            </div>
             <div class="status-line" id="autosell-summary">Aguardando sincronização do depósito...</div>
             <div class="muted" id="autosell-excluded-info" style="margin-top:3px;"></div>
-            <div class="muted" style="margin-top:4px;">
-              Roda 24h também no Mini-PC e sincroniza os dias pela LAN automaticamente.
-            </div>
+            <details class="card-fold" id="fold-autosell-config" style="margin-top:8px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Regras &amp; Preços Outland</span>
+                <span id="as-fee-preview" class="muted">Taxa: —</span>
+              </summary>
+              <div class="fold-body">
+                <div class="form-grid" style="margin-top:0;">
+                  <label class="field">
+                    <span>Preço inicial (Gold)</span>
+                    <input type="text" id="as-start-price" value="50M" />
+                  </label>
+                  <label class="field">
+                    <span>Queda por ciclo</span>
+                    <input type="text" id="as-drop-step" value="5M" />
+                  </label>
+                  <label class="field">
+                    <span>Piso mínimo</span>
+                    <input type="text" id="as-floor-price" value="5M" />
+                  </label>
+                  <label class="field">
+                    <span>Intervalo queda (h)</span>
+                    <input type="number" id="as-drop-hours" min="1" max="168" value="24" />
+                  </label>
+                  <label class="field">
+                    <span>Dias anúncio (1–30)</span>
+                    <input type="number" id="as-listing-days" min="1" max="30" value="10" />
+                  </label>
+                  <label class="field">
+                    <span>Máx. slots (0=todos)</span>
+                    <input type="number" id="as-max-slots" min="0" max="50" value="0" />
+                  </label>
+                  <label class="field">
+                    <span>Nível máx. (0=livre)</span>
+                    <input type="number" id="as-max-level" min="0" max="99999" value="150" />
+                  </label>
+                </div>
+                <div class="row">
+                  <span class="badge outland">Só Outland (#2001+)</span>
+                  <span class="badge shiny">Zero Shiny</span>
+                  <label class="chk"><input type="checkbox" id="as-exclude-p5" checked /> Ignorar P5</label>
+                  <label class="chk"><input type="checkbox" id="as-exclude-equipped" checked /> Ignorar equipados</label>
+                </div>
+                <div class="muted">Roda 24h também no Mini-PC e sincroniza os dias pela LAN automaticamente.</div>
+              </div>
+            </details>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title">Meus Anúncios Gold</span>
+          <details class="card-fold" id="fold-autosell-ads" open>
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Meus Anúncios Gold</span>
               <span class="badge" id="autosell-ads-count">0</span>
+            </summary>
+            <div class="fold-body">
+              <div id="autosell-listings-list" class="feed-list">
+                <div class="muted">Nenhum anúncio Pokémon em Gold listado no momento.</div>
+              </div>
             </div>
-            <div id="autosell-listings-list" class="feed-list">
-              <div class="muted">Nenhum anúncio Pokémon em Gold listado no momento.</div>
-            </div>
-          </div>
+          </details>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title">Elegíveis no Depósito</span>
+          <details class="card-fold" id="fold-autosell-eligible">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Elegíveis no Depósito</span>
               <span class="badge" id="autosell-eligible-count">0</span>
+            </summary>
+            <div class="fold-body">
+              <div id="autosell-candidates-list" class="feed-list">
+                <div class="muted">Conecte a conta e clique em "Escanear".</div>
+              </div>
             </div>
-            <div id="autosell-candidates-list" class="feed-list">
-              <div class="muted">Conecte a conta e clique em "Escanear".</div>
-            </div>
-          </div>
+          </details>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title">Log da Auto-Venda</span>
-              <button class="sm ghost" id="btn-autosell-clear-log">Limpar</button>
+          <details class="card-fold" id="fold-autosell-log">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Log da Auto-Venda</span>
+              <button class="sm ghost" id="btn-autosell-clear-log" type="button">Limpar</button>
+            </summary>
+            <div class="fold-body">
+              <div id="autosell-log-list" class="feed-list">
+                <div class="muted">Sem ações registradas ainda.</div>
+              </div>
             </div>
-            <div id="autosell-log-list" class="feed-list">
-              <div class="muted">Sem ações registradas ainda.</div>
-            </div>
-          </div>
+          </details>
         </div>
 
         <!-- ABA 8: AGENTE PVP TOP 500 (0-TOKEN + TROCA DE MODELOS) -->
@@ -1123,6 +1373,133 @@
             </div>
           </div>
         </div>
+
+        <!-- ABA 9: CAÇADOR DE ACHADINHOS & FLIP LV 1000 -->
+        <div class="tab-pane" id="tab-flip">
+          <div class="card flip-hero">
+            <div class="card-head">
+              <span class="card-title">Caçador de Achadinhos · Flip Lv 1000</span>
+              <span class="st-pill pendente" id="flip-status-pill">Só Radar</span>
+            </div>
+            <div id="flip-sync-summary" class="muted" style="margin-bottom:6px;">
+              Conecte C1 para puxar histórico ao vivo (P1–P4) e cotação de pedras. Zero invenção de preços.
+            </div>
+            <div id="flip-budget-bar" class="mini-stats cols-4" style="margin-bottom:8px;"></div>
+            <div class="row nowrap" style="gap:6px;">
+              <button id="btn-flip-autobuy-toggle" class="sm primary" style="flex:1;">Ativar Auto-Compra</button>
+              <button id="btn-flip-sync-now" class="sm cyan">Sincronizar</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">Achadinhos &amp; Ofertas Abertas</span>
+              <span class="badge on" id="flip-opp-count">0</span>
+            </div>
+            <div class="feed-toolbar">
+              <div class="row nowrap" style="gap:5px;">
+                <input id="inp-flip-search" type="text" placeholder="Filtrar espécie (ex: Larvitar, Riolu, Eevee...)" style="flex:1;">
+                <select id="sel-flip-sort" title="Ordenar oportunidades">
+                  <option value="score">Score</option>
+                  <option value="discount">Desconto %</option>
+                  <option value="profit">Lucro Líq.</option>
+                  <option value="roi">ROI %</option>
+                </select>
+              </div>
+              <div class="chip-row">
+                <button id="btn-flip-opp-all" class="chip-filter active">Todas</button>
+                <button id="btn-flip-opp-deals" class="chip-filter">Só Achadinhos</button>
+                <button id="btn-flip-opp-note" class="chip-filter">Nota &gt;= 3,7</button>
+              </div>
+            </div>
+            <div id="flip-opps-list" class="feed-list">
+              <div class="muted">Varrendo vitrine por achadinhos com Nota &gt;= 3,7...</div>
+            </div>
+          </div>
+
+          <details class="card-fold" id="fold-flip-ranking">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Ranking de Linhagens (Nv 1000 Gold)</span>
+              <div class="row nowrap" style="gap:4px;">
+                <button id="btn-flip-filter-all" class="chip-filter active" type="button">Todas</button>
+                <button id="btn-flip-filter-live" class="chip-filter" type="button">Ao Vivo</button>
+              </div>
+            </summary>
+            <div class="fold-body">
+              <div class="muted">
+                Destaque p/ Tyranitar, Lucario, Garchomp, Meganium, Sceptile e pares rentáveis.
+              </div>
+              <div id="flip-ranking-list" class="feed-list">
+                <div class="muted">Aguardando dados ao vivo de mercado...</div>
+              </div>
+            </div>
+          </details>
+
+          <details class="card-fold" id="fold-flip-evolve">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Prontos p/ Evoluir &amp; Pedras C1</span>
+              <span class="badge" id="flip-evolve-count">0</span>
+            </summary>
+            <div class="fold-body">
+              <div id="flip-evolve-list" class="feed-list">
+                <div class="muted">Nenhum Pokémon Flip aguardando evolução por Pedra no momento.</div>
+              </div>
+              <div id="flip-stones-strip" class="muted"></div>
+            </div>
+          </details>
+
+          <details class="card-fold" id="fold-flip-config">
+            <summary><span class="row"><span class="fold-chevron">▶</span> Limites &amp; Estratégia Auto-Compra</span><span class="muted">Orçamento</span></summary>
+            <div class="fold-body">
+              <div class="form-grid" style="margin-top:0;">
+                <label class="field"><span>Nota mínima</span><input type="number" step="0.1" min="3.5" max="9.5" id="inp-flip-min-nota" value="3.7"></label>
+                <label class="field"><span>Regra de Nota</span>
+                  <select id="sel-flip-nota-mode">
+                    <option value="purchase">Já na compra (&gt;= mín)</option>
+                    <option value="evolved">Pós-evolução (&gt;= mín)</option>
+                  </select>
+                </label>
+                <label class="field"><span>Desconto mín. (%)</span><input type="number" step="1" min="0" max="85" id="inp-flip-min-disc" value="15"></label>
+                <label class="field"><span>Lucro líq. mín. (ex: 25M)</span><input type="text" id="inp-flip-min-profit" value="25M"></label>
+                <label class="field"><span>Teto / compra (ex: 40M)</span><input type="text" id="inp-flip-max-buy" value="40M"></label>
+                <label class="field"><span>Orçamento / dia (ex: 120M)</span><input type="text" id="inp-flip-daily-budget" value="120M"></label>
+                <label class="field"><span>Reserva mín. C1 (ex: 20M)</span><input type="text" id="inp-flip-reserve" value="20M"></label>
+                <label class="field"><span>Máx compras / dia</span><input type="number" min="1" max="50" id="inp-flip-max-daily-buys" value="3"></label>
+                <label class="field"><span>Máx fila treino/venda</span><input type="number" min="1" max="30" id="inp-flip-max-stock" value="3"></label>
+                <label class="field"><span>ROI mín. (%)</span><input type="number" min="0" max="500" id="inp-flip-min-roi" value="35"></label>
+                <label class="field"><span>Liquidez mín./dia</span><input type="number" step="0.2" min="0" max="50" id="inp-flip-min-liq" value="1.0"></label>
+                <label class="field"><span>Custo das Pedras</span>
+                  <select id="sel-flip-stone-mode">
+                    <option value="market">Valor de mercado (real)</option>
+                    <option value="cash">Só pedras faltantes</option>
+                  </select>
+                </label>
+                <label class="field"><span>Dias de anúncio</span><input type="number" min="1" max="30" id="inp-flip-days" value="10"></label>
+                <label class="field"><span>Nível máx. na compra</span><input type="number" min="100" max="950" id="inp-flip-max-lv" value="650"></label>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:5px; margin-top:4px;">
+                <label class="chk"><input type="checkbox" id="chk-flip-poll" checked> Sincronizar histórico/vitrine automaticamente</label>
+                <label class="chk"><input type="checkbox" id="chk-flip-final-low" checked> Incluir forma final em nível baixo (&lt;= máx Lv)</label>
+                <label class="chk"><input type="checkbox" id="chk-flip-retain" checked> Agendar compra após retenção inicial (2 min / sorteio)</label>
+                <label class="chk"><input type="checkbox" id="chk-flip-allow-p5"> Permitir P5 (desmarcado = separa P1–P4 sem distorção)</label>
+              </div>
+            </div>
+          </details>
+
+          <details class="card-fold" id="fold-flip-log">
+            <summary>
+              <span class="row"><span class="fold-chevron">▶</span> Log Auditável (Achadinhos &amp; Decisões)</span>
+              <button id="btn-flip-clear-log" class="sm ghost" type="button">Limpar</button>
+            </summary>
+            <div class="fold-body">
+              <div id="flip-log-list" class="feed-list">
+                <div class="muted">Nenhuma decisão registrada ainda.</div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="deck-toast" id="deck-toast" role="status" aria-live="polite"><span id="deck-toast-txt"></span></div>
       </div>
     </aside>
   </main>
@@ -1132,6 +1509,7 @@
   <script src="../shared/routines.js"></script>
   <script src="../shared/house-seller.js"></script>
   <script src="../shared/aoe-goal.js"></script>
+  <script src="../shared/strategy-planner.js"></script>
   <script src="../shared/event-xp-farm.js"></script>
   <script src="../shared/pvp-optimizer.js"></script>
   <script src="app.js"></script>

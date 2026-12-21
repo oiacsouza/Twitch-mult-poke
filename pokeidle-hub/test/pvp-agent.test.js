@@ -104,11 +104,16 @@ const fakeTop200 = {
     assert.ok(pref.ordered.includes(27) || pref.ordered.includes(0));
 
     const cands = optimizer.gerarFormacoesCandidatas({ members, metaIndex: meta, currentCasas: initialCasas });
-    assert.ok(cands.length >= 4, 'Deve gerar consenso Top 200, clones, anti-AoE e proteção');
+    assert.ok(cands.length >= 5, 'Deve gerar consenso Top 200, clones, anti-AoE, spread-diamante e proteção');
     for (const c of cands) {
       const check = optimizer.validarListaCasasStrict(members, c.casas);
       assert.strictEqual(check.ok, true, `Candidata ${c.id} deve ter 5 casas válidas e únicas`);
+      // Magnezone (105, alc=4) nunca deve ir para F0/F1 (0..13) em nenhuma candidata
+      assert.ok(c.casas['105'] >= 14, `Candidata ${c.id} colocou sniper alc=4 em c${c.casas['105']}`);
     }
+    const spread = cands.find((c) => c.id === 'spread-diamante');
+    assert.ok(spread);
+    assert.strictEqual(optimizer.avaliarQualidadeLayout(members, spread.casas).adjPairs <= 1, true);
   });
 
   test('Bandit 0-token troca formação ao bater streak de derrota ou 0-dano e evita duplicação de partidas', () => {
@@ -226,11 +231,7 @@ const fakeTop200 = {
 
     const extRes = svc.applyExternalAiJson('{"casas":[5,0,12,24,27],"regra":"Teste fila","motivo":"Anti-AoE"}', 'codex-cli');
     assert.strictEqual(extRes.ok, true);
-    assert.strictEqual(sentPayloads.length, 0, 'Enquanto emFila=true, deve aguardar sair da fila');
-
-    // Sai da fila -> dispara envio automático preservando exatamente sampleTeamIds
-    svc.updateLiveState({ emFila: false });
-    assert.strictEqual(sentPayloads.length, 1);
+    assert.strictEqual(sentPayloads.length, 1, 'Deve enviar imediatamente sem travar na fila');
     assert.deepStrictEqual(sentPayloads[0].expectedIds, sampleTeamIds);
     assert.deepStrictEqual(sentPayloads[0].casas, { '101': 5, '102': 0, '103': 12, '104': 24, '105': 27 });
 

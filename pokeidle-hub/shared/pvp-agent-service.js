@@ -190,11 +190,10 @@ class PvpAgentService {
       this.live.rank = { ...(this.live.rank || {}), ...patch.rank };
     }
     if (typeof patch.emFila === 'boolean') {
-      const saiuDaFila = this.live.emFila && !patch.emFila;
       this.live.emFila = patch.emFila;
-      if (saiuDaFila && this.live.pendingApplyCasas) {
-        this.flushPendingApply();
-      }
+    }
+    if (this.live.pendingApplyCasas) {
+      this.flushPendingApply();
     }
     if (typeof patch.pvpAutoFila === 'boolean') {
       this.live.pvpAutoFila = patch.pvpAutoFila;
@@ -289,15 +288,6 @@ class PvpAgentService {
       casas: check.casas,
       rationale: candidate.rationale || '',
     });
-
-    if (this.live.emFila) {
-      this.live.pendingApplyCasas = check.casas;
-      this.live.pendingApplyMeta = { entryId: entry?.id || null, name: candidate.name, reason };
-      this.appendLog(`Na fila PvP: alteração '${candidate.name}' aguardando fim da partida para aplicar.`);
-      this.saveMemory();
-      this.onStateChange();
-      return { ok: true, queued: true };
-    }
 
     const expectedIds = members.map((m) => m.id);
     const sent = this.sendCasasToGame ? this.sendCasasToGame(expectedIds, check.casas) : { ok: false, error: 'Sem ponte WebSocket.' };

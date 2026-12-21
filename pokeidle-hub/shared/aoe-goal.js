@@ -122,12 +122,27 @@
 
   /**
    * Avalia o progresso consolidado da Meta AoE somando todas as contas (PC Principal + Mini-PC).
+   * Quando `marketItemPrices` (de `market.itens`) é fornecido, usa cotações ao vivo em vez da referência 13/12.
    */
-  function avaliarMetaAoe({ accounts = [], config = DEFAULT_AOE_GOAL_CONFIG } = {}) {
+  function avaliarMetaAoe({ accounts = [], config = DEFAULT_AOE_GOAL_CONFIG, marketItemPrices = null } = {}) {
     const cfg = normalizarConfigMetaAoe(config);
-    const aoeImpliedRate = Math.round(cfg.aoePieceGold / cfg.aoePieceOrbs);
+    const liveAoe = marketItemPrices && (marketItemPrices[AOE_PIECE_ITEM_ID] || marketItemPrices[String(AOE_PIECE_ITEM_ID)]);
+    const effAoeGold = Number(liveAoe?.minGold || liveAoe?.refGold) > 0 ? Number(liveAoe.minGold || liveAoe.refGold) : cfg.aoePieceGold;
+    const effAoeOrbs = Number(liveAoe?.minOrb || liveAoe?.refOrb) > 0 ? Number(liveAoe.minOrb || liveAoe.refOrb) : cfg.aoePieceOrbs;
+    const aoeImpliedRate = Math.round(effAoeGold / effAoeOrbs);
 
-    const dropRules = TRACKED_DROP_ITEMS.map((d) => analisarMelhorMoedaDrop(d, cfg.aoePieceGold, cfg.aoePieceOrbs));
+    const dropRules = TRACKED_DROP_ITEMS.map((d) => {
+      const live = marketItemPrices && (marketItemPrices[d.id] || marketItemPrices[String(d.id)]);
+      const liveGold = Number(live?.minGold || live?.refGold) || 0;
+      const liveOrb = Number(live?.minOrb || live?.refOrb) || 0;
+      const merged = {
+        ...d,
+        goldPrice: liveGold > 0 ? liveGold : d.goldPrice,
+        orbPrice: liveOrb > 0 ? liveOrb : d.orbPrice,
+        priceSource: (liveGold > 0 || liveOrb > 0) ? 'ao_vivo' : 'referencia',
+      };
+      return analisarMelhorMoedaDrop(merged, effAoeGold, effAoeOrbs);
+    });
     const dropRuleById = new Map(dropRules.map((r) => [r.id, r]));
 
     let ownedPieces = cfg.extraManualPieces;
@@ -202,8 +217,12 @@
 
     const goldAoeEquiv = totalGold / cfg.aoePieceGold;
     const orbsAoeEquiv = totalOrbs / cfg.aoePieceOrbs;
+    const nonC1Gold = perAccount.filter((a) => a.id !== 'c1').reduce((s, a) => s + a.gold, 0);
+    const nonC1Orbs = perAccount.filter((a) => a.id !== 'c1').reduce((s, a) => s + a.orbs, 0);
+    const transferFeeLostAoeEquiv = ((nonC1Gold / cfg.aoePieceGold) + (nonC1Orbs / cfg.aoePieceOrbs)) * MARKET_ITEM_TAX;
     const liquidAoeEquiv = ownedPieces + goldAoeEquiv + orbsAoeEquiv;
     const totalAoeEquiv = liquidAoeEquiv + totalDropsAoeEquiv;
+    const netAfterTransferAoeEquiv = Math.max(0, totalAoeEquiv - transferFeeLostAoeEquiv);
 
     const missingPiecesPhysical = Math.max(0, cfg.targetPieces - ownedPieces);
     const missingAfterLiquid = Math.max(0, cfg.targetPieces - liquidAoeEquiv);
@@ -253,6 +272,8 @@
       goldAoeEquiv: Math.round(goldAoeEquiv * 100) / 100,
       orbsAoeEquiv: Math.round(orbsAoeEquiv * 100) / 100,
       dropsAoeEquiv: Math.round(totalDropsAoeEquiv * 100) / 100,
+      transferFeeLostAoeEquiv: Math.round(transferFeeLostAoeEquiv * 100) / 100,
+      netAfterTransferAoeEquiv: Math.round(netAfterTransferAoeEquiv * 100) / 100,
       dropsOrbsNet: Math.round(totalDropsOrbsNet),
       dropsGoldNet: Math.round(totalDropsGoldNet),
       liquidAoeEquiv: Math.round(liquidAoeEquiv * 100) / 100,

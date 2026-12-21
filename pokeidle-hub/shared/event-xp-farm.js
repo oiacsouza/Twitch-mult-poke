@@ -138,7 +138,7 @@
     const pk = Number(eventoInfo.xpPokemonPct) || 0;
     if (metric === 'pokemon') return pk;
     if (metric === 'max') return Math.max(tr, pk);
-    return tr > 0 ? tr : pk;
+    return tr;
   }
 
   /**

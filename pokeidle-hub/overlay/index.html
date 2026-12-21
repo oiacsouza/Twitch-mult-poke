@@ -10,14 +10,20 @@
   <div class="hud-shell" id="hud-shell">
     <div class="hud-bar">
       <div class="hud-title">
+        <svg class="hud-pokeball" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <circle cx="12" cy="12" r="10.5" fill="#151d2b" stroke="#334155" stroke-width="1.5"/>
+          <path d="M1.8 11.2a10.2 10.2 0 0 1 20.4 0z" fill="#ef4444"/>
+          <rect x="1.5" y="10.9" width="21" height="2.2" fill="#0a0e16"/>
+          <circle cx="12" cy="12" r="3.4" fill="#eef2f9" stroke="#0a0e16" stroke-width="1.6"/>
+        </svg>
         <span class="hud-dot" id="hud-dot"></span>
-        <span id="hud-title-txt">PokeIdle HUD</span>
+        <span id="hud-title-txt">PokéDeck HUD</span>
       </div>
       <div class="hud-controls">
-        <button type="button" class="hud-btn" id="btn-hud-eco" title="Alternar Modo Jogo (Baixo Consumo)">Jogo</button>
-        <button type="button" class="hud-btn" id="btn-hud-main" title="Trazer Deck principal para frente">Deck</button>
-        <button type="button" class="hud-btn" id="btn-hud-min" title="Minimizar / Expandir">−</button>
-        <button type="button" class="hud-btn" id="btn-hud-hide" title="Ocultar relatório flutuante">✕</button>
+        <button type="button" class="hud-btn" id="btn-hud-eco" aria-label="Alternar Modo Jogo" title="Alternar Modo Jogo (Baixo Consumo)">Jogo</button>
+        <button type="button" class="hud-btn" id="btn-hud-main" aria-label="Focar Deck principal" title="Trazer Deck principal para frente">Deck</button>
+        <button type="button" class="hud-btn" id="btn-hud-min" aria-label="Minimizar ou expandir" title="Minimizar / Expandir">−</button>
+        <button type="button" class="hud-btn close" id="btn-hud-hide" aria-label="Ocultar HUD" title="Ocultar relatório flutuante">✕</button>
       </div>
     </div>
 

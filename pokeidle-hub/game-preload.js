@@ -45,6 +45,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   let lastHealthEmitAt = 0;
   let lastWsMessageAt = 0;
   const MIN_MARKET_QUERY_MS = 10000;
+  const RE_DROP_RARE = /token|fragmento|osso|shiny/i;
+  const RE_RATE_LIMIT = /devagar|muitas mensagens|slow down|rate.?limit|too many/i;
+  let lastPlayerDeltaSig = '';
+  let cancelUltraRafHook = null;
 
   // Limitador leve de rAF (configurável ~10 FPS normal, ~4 FPS mini-PC, ~2 FPS sem vídeo)
   if (origRAF && origCancelRAF) {
@@ -62,6 +66,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       for (const fn of batch) {
         try { fn(now); } catch {}
       }
+    };
+    cancelUltraRafHook = () => {
+      if (timerId) {
+        window.clearTimeout(timerId);
+        timerId = 0;
+      }
+      if (pendingCbs.size) flushRaf();
     };
 
     window.requestAnimationFrame = function (cb) {
@@ -129,6 +140,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     } else {
       if (st) st.remove();
       if (stHidden) stHidden.remove();
+      if (cancelUltraRafHook) cancelUltraRafHook();
     }
   }
   if (ultraLightOn) {
@@ -302,7 +314,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   const iniciarObservadorVersao = () => {
     // Polling leve a cada 5s evita MutationObserver(subtree) disparando em todo tick de batalha/chat
     emitirSaudePagina(true);
-    setInterval(checarBannerVersao, 5000);
+    setInterval(checarBannerVersao, (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 15000 : 5000);
   };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', iniciarObservadorVersao, { once: true });
@@ -331,75 +343,186 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     }
   }
 
-  function garantirComunidadeNaVitrinePokemon(nome, tentativas = 0) {
+  function encontrarBotaoMercadoJogo() {
+    const direto = document.querySelector('.menu-topo button[data-modal="community"], [data-modal="community"], .menu-topo button[data-modal="market"], [data-modal="market"]');
+    if (direto) return direto;
+    const botoes = document.querySelectorAll('.menu-topo button, nav button, header button');
+    for (const b of botoes) {
+      const txt = String(b.textContent || '').trim();
+      if (/^(market|mercado|comunidade)$/i.test(txt)) return b;
+    }
+    return null;
+  }
+
+  function preencherCampoBuscaMercado(input, nome) {
+    if (!input) return false;
+    input.focus();
+    const val = String(nome || '').trim();
+    if (val) {
+      try {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(input, val);
+        else input.value = val;
+      } catch {
+        input.value = val;
+      }
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return true;
+  }
+
+  function garantirComunidadeNaVitrinePokemon(nome, tentativas = 0, meta = null) {
     if (pendingOpenDeal?.timer) {
       clearTimeout(pendingOpenDeal.timer);
       pendingOpenDeal = null;
     }
-    if (tentativas > 6) return;
+    const anuncioId = Number(meta?.anuncioId || 0);
+    const tipoAlvo = String(meta?.tipo || 'pokemon').toLowerCase();
+    const itemIdAlvo = Number(meta?.itemId || 0);
+    const isItemLike = tipoAlvo === 'item' || tipoAlvo === 'bicicleta' || itemIdAlvo > 0;
+    const modeHint = String(meta?.mode || 'search');
+    const customMsg = String(meta?.message || '');
+    if (tentativas > 10) {
+      postToPreload('open-market-deal-result', {
+        ok: false,
+        mode: 'failed',
+        anuncioId,
+        nome: String(nome || ''),
+        error: 'O PokeIdle foi exibido, mas não foi possível abrir a tela do Mercado automaticamente (nome copiado p/ Ctrl+V).',
+        ts: Date.now(),
+      });
+      return;
+    }
 
     fecharPaineisSobrepostosMercado(false);
     const modal = document.querySelector('#modal');
     const caixa = modal?.querySelector('.modal-caixa');
-    const communityAberto = !!(modal && !modal.classList.contains('hidden') && caixa?.dataset?.modal === 'community');
+    const communityAberto = !!(modal && !modal.classList.contains('hidden') && (caixa?.dataset?.modal === 'community' || !!document.querySelector('#cm-busca')));
 
     if (!communityAberto) {
-      document.querySelector('.menu-topo button[data-modal="community"], [data-modal="community"]')?.click();
-      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1), 180);
+      const btnMercado = encontrarBotaoMercadoJogo();
+      if (btnMercado) btnMercado.click();
+      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 200);
       return;
     }
-    if (document.querySelector('.cm-avulso')) return;
+    if (document.querySelector('.cm-avulso')) {
+      postToPreload('open-market-deal-result', {
+        ok: true,
+        mode: 'direct',
+        anuncioId,
+        nome: String(nome || ''),
+        message: customMsg || ('Anúncio ' + (anuncioId ? '#' + anuncioId + ' ' : '') + 'aberto no Mercado.'),
+        ts: Date.now(),
+      });
+      return;
+    }
 
     const meusBtn = document.querySelector('#cm-meus.on');
     if (meusBtn) {
       meusBtn.click();
-      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1), 150);
+      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 160);
       return;
     }
     const favBtn = document.querySelector('#cm-favoritos.on, #cm-favoritos-atalho.on');
     if (favBtn) {
       favBtn.click();
-      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1), 150);
+      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 160);
       return;
     }
-    const tabPoke = document.querySelector('.cm-filtro[data-tipo="pokemon"]');
-    if (tabPoke && !tabPoke.classList.contains('on')) {
-      tabPoke.click();
-      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1), 150);
+    const desiredTab = isItemLike ? 'item' : 'pokemon';
+    const tabAlvo = document.querySelector('.cm-filtro[data-tipo="' + desiredTab + '"]');
+    if (tabAlvo && !tabAlvo.classList.contains('on')) {
+      tabAlvo.click();
+      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 180);
       return;
     }
-    const limparBtn = document.querySelector('#cm-limpar:not(.hidden)');
-    if (limparBtn) {
-      limparBtn.click();
-      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1), 150);
-      return;
-    }
-    const agregarBtn = document.querySelector('#cm-agregar.on');
-    if (agregarBtn) {
-      agregarBtn.click();
-      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1), 150);
-      return;
+    if (isItemLike) {
+      // Se for Bicicleta (#70080–70084) ou Fragmento (#59194, #40530, #70011–70015), seleciona categoria se disponível
+      const desiredCat = (tipoAlvo === 'bicicleta' || (itemIdAlvo >= 70080 && itemIdAlvo <= 70084))
+        ? 'bicicleta'
+        : ((itemIdAlvo === 59194 || itemIdAlvo === 40530 || (itemIdAlvo >= 70011 && itemIdAlvo <= 70015)) ? 'fragment' : '');
+      if (desiredCat) {
+        const catBtn = document.querySelector('.cm-filtro[data-cat="' + desiredCat + '"], .cm-filtro[data-categoria="' + desiredCat + '"]');
+        if (catBtn && !catBtn.classList.contains('on')) {
+          catBtn.click();
+          setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 180);
+          return;
+        }
+      }
+      // Se o card do item já estiver renderizado na lista, clica direto para abrir as ofertas
+      if (itemIdAlvo > 0) {
+        const cardItem = document.querySelector('[data-item-id="' + itemIdAlvo + '"], [data-item="' + itemIdAlvo + '"]');
+        if (cardItem) {
+          cardItem.click();
+          postToPreload('open-market-deal-result', {
+            ok: true,
+            mode: 'item_direct',
+            anuncioId,
+            itemId: itemIdAlvo,
+            nome: String(nome || ''),
+            message: customMsg || ('Ofertas de "' + (nome || ('Item #' + itemIdAlvo)) + '" abertas no Mercado!'),
+            ts: Date.now(),
+          });
+          return;
+        }
+      }
+    } else {
+      const limparBtn = document.querySelector('#cm-limpar:not(.hidden)');
+      if (limparBtn) {
+        limparBtn.click();
+        setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 160);
+        return;
+      }
+      const agregarBtn = document.querySelector('#cm-agregar.on');
+      if (agregarBtn) {
+        agregarBtn.click();
+        setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 160);
+        return;
+      }
     }
 
-    const input = document.querySelector('#cm-busca');
-    if (input) {
-      input.focus();
-      if (nome) {
-        input.value = nome;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+    const input = document.querySelector('#cm-busca, .modal-caixa input.cm-busca, .modal-caixa input[placeholder*="buscar" i]');
+    if (!input && tentativas < 6) {
+      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, tentativas + 1, meta), 160);
+      return;
+    }
+    if (input && nome) {
+      preencherCampoBuscaMercado(input, nome);
     }
     const lista = document.querySelector('#cm-lista');
     if (lista) lista.scrollTop = 0;
+    postToPreload('open-market-deal-result', {
+      ok: true,
+      mode: modeHint,
+      anuncioId,
+      itemId: itemIdAlvo,
+      nome: String(nome || ''),
+      message: customMsg || (nome
+        ? ('Mercado aberto filtrando "' + nome + '"' + (anuncioId ? ' (#' + anuncioId + ')' : '') + '.')
+        : 'Mercado aberto no PokeIdle.'),
+      ts: Date.now(),
+    });
   }
 
   function tratarRespostaAnuncioDireto(m) {
     if (!pendingOpenDeal || Number(m?.id) !== pendingOpenDeal.anuncioId) return;
-    const nome = pendingOpenDeal.nome;
+    const { nome, anuncioId, tipo, itemId } = pendingOpenDeal;
     clearTimeout(pendingOpenDeal.timer);
     pendingOpenDeal = null;
     if (!m.anuncio || m.anuncio.estado !== 'aberto' || m.anuncio.tipo === 'diamante') {
-      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, 0), 50);
+      const msg = 'Anúncio #' + anuncioId + ' já foi vendido ou encerrado — abrindo busca por "' + (nome || 'item') + '" no Mercado.';
+      setTimeout(() => garantirComunidadeNaVitrinePokemon(nome, 0, { anuncioId, tipo, itemId, mode: 'search_sold', message: msg }), 50);
+    } else {
+      postToPreload('open-market-deal-result', {
+        ok: true,
+        mode: 'direct',
+        anuncioId,
+        itemId: itemId || 0,
+        nome,
+        message: 'Achadinho #' + anuncioId + (nome ? ' (' + nome + ')' : '') + ' aberto no Mercado!',
+        ts: Date.now(),
+      });
     }
   }
 
@@ -411,7 +534,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       if (tipo === 'morte') {
         if (e.quem !== 'selvagem' || !Array.isArray(e.drops) || !e.drops.length) continue;
         const temRaro = e.drops.some((d) =>
-          d && (Number(d.itemId) === 70000 || /token|fragmento|osso|shiny/i.test(String(d.nome || '')))
+          d && (Number(d.itemId) === 70000 || RE_DROP_RARE.test(String(d.nome || '')))
         );
         if (!temRaro) continue;
       }
@@ -440,10 +563,21 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     byPokemon: {},
     speciesAttacks: {},
     speciesSpeed: {},
+    speciesIdByName: {},
     speciesLoading: false,
     speciesLoaded: false,
     dirty: false,
   };
+
+  function normNomeEspecieLocal(s) {
+    return String(s || '')
+      .normalize('NFD')
+      .replace(/[\\u0300-\\u036f]/g, '')
+      .toLowerCase()
+      .replace(/^shiny\\s+/i, '')
+      .replace(/\\s+/g, ' ')
+      .trim();
+  }
 
   function cooldownComSpeedLocal(baseMs, baseSpeed, ivSpeed) {
     const cd = Math.max(400, Number(baseMs) || 10000);
@@ -564,6 +698,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
             if (!c) continue;
             const id = Number(c.pokeId ?? c.id);
             if (!id) continue;
+            if (c.name) {
+              const nm = normNomeEspecieLocal(c.name);
+              if (nm && !towerCdState.speciesIdByName[nm]) towerCdState.speciesIdByName[nm] = id;
+            }
             if (Number(c.baseSpeed) > 0) towerCdState.speciesSpeed[id] = Number(c.baseSpeed);
             if (Array.isArray(c.attacks) && c.attacks.length) {
               towerCdState.speciesAttacks[id] = c.attacks
@@ -573,6 +711,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
                   power: Number(a.power) || 0,
                   type: String(a.type || c.type1 || 'NORMAL').toUpperCase(),
                   category: String(a.category || 'PHYSICAL').toUpperCase(),
+                  categoriaFixa: !!a.categoriaFixa,
                   learnLevel: Number(a.learnLevel) || 1,
                   cooldownMs: Number(a.cooldownMs) || 0,
                 }));
@@ -636,7 +775,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         if (rawId == null || rawId === '') continue;
         const posNum = Number(el.dataset.pos);
         const slot = Number.isInteger(posNum) && posNum >= 1 ? posNum - 1 : i;
-        const txt = String(el.innerText || '').replace(/\\s+/g, ' ').trim();
+        const txt = String(el.textContent || '').replace(/\\s+/g, ' ').trim();
         const lvMatch = txt.match(/Nv\\.?\\s*([0-9][0-9.,]*)/i);
         const level = lvMatch ? (Number(lvMatch[1].replace(/[^\\d]/g, '')) || 1) : 1;
         const hpMatch = txt.match(/([0-9][0-9.,]*)\\s*\\/\\s*([0-9][0-9.,]*)/);
@@ -689,8 +828,11 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       for (const m of campoState.mobs.values()) {
         if (!m || m.ehTreinador || m.ehBoneco || m.emTreino) continue;
         if (m.morto || (m.hp != null && m.hp <= 0)) continue;
+        const mNm = normNomeEspecieLocal(m.nome || '');
+        const mSpId = Number(m.speciesId) || (mNm ? (towerCdState.speciesIdByName[mNm] || 0) : 0);
         mobs.push({
           slot: m.slot,
+          speciesId: mSpId || undefined,
           nome: m.nome || '',
           level: Number(m.level) || 0,
           hp: m.hp ?? null,
@@ -804,6 +946,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           attacksBySpecies[p.speciesId] = towerCdState.speciesAttacks[p.speciesId];
         }
       }
+      // Envia também os golpes reais das espécies inimigas vivas no andar (cobertura 4x e imunidade 0x!)
+      for (const mb of mobs) {
+        const sid = Number(mb.speciesId) || 0;
+        if (sid && !attacksBySpecies[sid] && towerCdState.speciesAttacks[sid]) {
+          attacksBySpecies[sid] = towerCdState.speciesAttacks[sid];
+        }
+      }
     }
 
     const sig = JSON.stringify([
@@ -811,10 +960,15 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       !!c.noCentro,
       torre?.andar ?? null,
       torre?.alvo ?? null,
+      torre?.escolha?.tipo ?? null,
+      torre?.escolha?.ate ?? null,
+      torre?.bonus?.andar ?? null,
+      torre?.bonus?.tipo ?? null,
+      Array.isArray(torre?.aoe) ? torre.aoe.map(String) : [],
       c.activeId ?? null,
       campoState.alvo ?? null,
       mobs.map((x) => String(x.slot) + ':' + x.nome + ':' + (x.chefeTorre ? 1 : 0) + ':' + (x.hp != null && x.maxHp ? Math.round((x.hp / x.maxHp) * 10) : -1)),
-      pokemons.map((p) => String(p.id) + ':' + String(p.slot ?? '-') + ':' + (p.hp != null && p.maxHp ? Math.round((p.hp / p.maxHp) * 20) : (p.hp != null && p.hp <= 0 ? 0 : -1))),
+      pokemons.map((p) => String(p.id) + ':' + String(p.slot ?? '-') + ':' + (p.hp != null && p.maxHp ? Math.round((p.hp / p.maxHp) * 40) : (p.hp != null && p.hp <= 0 ? 0 : -1))),
     ]);
     if (!force && !towerCdState.dirty && sig === campoState.lastTowerSig) return;
     campoState.lastTowerSig = sig;
@@ -827,7 +981,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       torre: torre ? {
         andar: Number(torre.andar) || 0,
         alvo: Number(torre.alvo) || 0,
+        rotacao: Number(torre.rotacao) || 0,
         aoe: Array.isArray(torre.aoe) ? torre.aoe : [],
+        bonus: torre.bonus && typeof torre.bonus === 'object' ? { andar: Number(torre.bonus.andar) || 0, tipo: String(torre.bonus.tipo || '') } : null,
+        escolha: torre.escolha && typeof torre.escolha === 'object' ? { tipo: String(torre.escolha.tipo || ''), ate: Number(torre.escolha.ate) || 0 } : null,
       } : null,
       trainerLevel: Number(c.level) || 0,
       activeId: c.activeId ?? null,
@@ -852,6 +1009,22 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     // Na Torre só alterna entre os Pokémon da Equipe (team.active), nunca mexe no Depot
     activeSocket.send(JSON.stringify({ t: 'team.active', pokemonId: targetId }));
     postToPreload('tower-swap-sent', { ok: true, action });
+  }
+
+  function executarEscolhaTorreNoJogo(choice) {
+    if (!activeSocket || activeSocket.readyState !== 1) {
+      postToPreload('tower-choice-sent', { ok: false, error: 'WebSocket desconectado.' });
+      return;
+    }
+    const opcao = String(choice?.opcao || '').trim().toLowerCase();
+    if (!opcao || !['cura', 'reviver', 'aoe', 'dano', 'defesa'].includes(opcao)) return;
+    const pkt = { t: 'torre.escolher', opcao };
+    if ((opcao === 'aoe' || opcao === 'reviver') && choice?.pokemonId != null) {
+      const invPk = invState.pokemons.get(String(choice.pokemonId));
+      pkt.pokemonId = invPk ? invPk.id : normalizarAdId(choice.pokemonId);
+    }
+    activeSocket.send(JSON.stringify(pkt));
+    postToPreload('tower-choice-sent', { ok: true, opcao, pokemonId: pkt.pokemonId ?? null });
   }
 
   function registrarCatalogoItens(m) {
@@ -924,7 +1097,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function emitirRoutinesState(force) {
     if (!invState.initialized) return;
     const now = Date.now();
-    const minEmitMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 3500 : 1500;
+    const minEmitMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 5000 : 1500;
     if (!force && now - lastRoutinesEmitAt < minEmitMs) return;
     const c = invState.campos || {};
     const loja = c.loja && typeof c.loja === 'object' ? c.loja : {};
@@ -966,6 +1139,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           active: isActive,
           shiny: !!pk.shiny,
           xpShareHeld: !!pk.xpShareHeld,
+          tmAoe: !!pk.tmAoe,
+          tmElemental: pk.tmElemental || null,
         });
       }
     }
@@ -992,6 +1167,12 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       level: Number(c.level) || 0,
       nick: String(c.nick || ''),
       serverOffsetMs: invState.serverOffsetMs || 0,
+      guildBonusPct: Number(c.guildBonusPct ?? c.guild?.bonusPct ?? 0) || 0,
+      bicicleta: c.bicicleta && typeof c.bicicleta === 'object' ? {
+        equipada: c.bicicleta.equipada ?? null,
+        equipadaRar: c.bicicleta.equipadaRar ?? null,
+        qtd: Array.isArray(c.bicicleta.lista) ? c.bicicleta.lista.length : 0,
+      } : null,
       partyPokemons: partyPokemons.slice(0, 6),
       vip: {
         ativo: !!loja.vip,
@@ -1036,7 +1217,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } : null,
     };
 
-    const sig = JSON.stringify([payload.zone, payload.noCentro, payload.inTower, payload.inSafari, payload.inBoss, payload.inMistico, payload.evento, payload.extBestXpSlug, payload.pvpAutoFila, payload.pvpEmFila, payload.level, payload.vip, payload.passe, payload.automation, payload.items, payload.partyPokemons, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
+    const sig = JSON.stringify([payload.zone, payload.noCentro, payload.inTower, payload.inSafari, payload.inBoss, payload.inMistico, payload.evento, payload.extBestXpSlug, payload.pvpAutoFila, payload.pvpEmFila, payload.level, payload.guildBonusPct, payload.bicicleta, payload.vip, payload.passe, payload.automation, payload.items, payload.partyPokemons, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
     if (!force && sig === lastRoutinesSig) return;
     lastRoutinesSig = sig;
     lastRoutinesEmitAt = now;
@@ -1099,6 +1280,12 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     extBestXpSlug: '',
     extBestXpAt: 0,
     lastHuntSelectAt: 0,
+    flipSeq: 9100000,
+    flipRateLimitUntil: 0,
+    lastFlipQueryAt: 0,
+    pendingFlipBuy: null,
+    lastFlipEvolveAt: 0,
+    lastHouseAction: null,
   };
 
   function agendarCalculoMelhorXpHunt() {
@@ -1207,6 +1394,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       postoIds: [...invState.postoIds],
       casas,
       mercado: invState.mercado || {},
+      items: invState.campos?.items ? Object.assign({}, invState.campos.items) : {},
       serverOffsetMs: invState.serverOffsetMs || 0,
       meusSynced: !!invState.meusSynced,
       pokemons,
@@ -1272,7 +1460,23 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       const prevAuto = invState.campos.automation;
       const prevLoja = invState.campos.loja;
       const prevCasa = invState.campos.casa;
+      const prevBici = invState.campos.bicicleta;
+      const prevTorre = invState.campos.torre;
       Object.assign(invState.campos, resto);
+      if (resto.bicicleta && typeof resto.bicicleta === 'object' && prevBici && typeof prevBici === 'object') {
+        invState.campos.bicicleta = Object.assign({}, prevBici, resto.bicicleta);
+      }
+      if (resto.torre && typeof resto.torre === 'object' && prevTorre && typeof prevTorre === 'object') {
+        const mergedTorre = Object.assign({}, resto.torre);
+        const sameFloor = Number(mergedTorre.andar) === Number(prevTorre.andar);
+        if (!mergedTorre.escolha && prevTorre.escolha && sameFloor && mergedTorre.subirEm == null && Number(prevTorre.escolha.ate) > Date.now()) {
+          mergedTorre.escolha = prevTorre.escolha;
+        }
+        if (!Array.isArray(mergedTorre.aoe) && Array.isArray(prevTorre.aoe)) {
+          mergedTorre.aoe = prevTorre.aoe;
+        }
+        invState.campos.torre = mergedTorre;
+      }
       if (resto.items && typeof resto.items === 'object' && prevItems && typeof prevItems === 'object') {
         invState.campos.items = Object.assign({}, prevItems, resto.items);
       }
@@ -1336,12 +1540,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       !!cheio ||
       Array.isArray(lista) ||
       (Array.isArray(pkMud) && pkMud.length > 0) ||
-      (Array.isArray(pkParcial) && pkParcial.length > 0) ||
       (Array.isArray(pkFora) && pkFora.length > 0) ||
       Object.prototype.hasOwnProperty.call(resto, 'casa') ||
-      Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
-      Object.prototype.hasOwnProperty.call(resto, 'gold');
-    const invMinMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 3800 : 1200;
+      Object.prototype.hasOwnProperty.call(resto, 'activeId');
+    const invMinMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 30000 : 1200;
     if (mudancaForte || Date.now() - invState.lastEmitAt >= invMinMs) {
       emitirInventorySync(mudancaForte);
     }
@@ -1349,7 +1551,6 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       m.t === 'welcome' ||
       !!cheio ||
       (Array.isArray(pkMud) && pkMud.length > 0) ||
-      (Array.isArray(pkParcial) && pkParcial.length > 0) ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
       Object.prototype.hasOwnProperty.call(resto, 'items') ||
       Object.prototype.hasOwnProperty.call(resto, 'automation') ||
@@ -1359,6 +1560,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       Object.prototype.hasOwnProperty.call(resto, 'evento') ||
       Object.prototype.hasOwnProperty.call(resto, 'torre') ||
       Object.prototype.hasOwnProperty.call(resto, 'noCentro') ||
+      Object.prototype.hasOwnProperty.call(resto, 'bicicleta') ||
+      Object.prototype.hasOwnProperty.call(resto, 'guildBonusPct') ||
       Object.prototype.hasOwnProperty.call(resto, 'twitch') ||
       Object.prototype.hasOwnProperty.call(resto, 'kick');
     emitirRoutinesState(mudouRotina);
@@ -1460,20 +1663,22 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       const slot = Number(a.slot);
       if (!Number.isFinite(casaId) || casaId <= 0 || !Number.isFinite(slot) || slot < 0) return;
       invState.lastAutoSellWsAt = now;
+      invState.lastHouseAction = { kind: 'unassign', pokemonId: String(a.pokemonId), at: now };
       activeSocket.send(JSON.stringify({ t: 'xpshare.escolher', casaId, slot, pokemonId: null }));
       postToPreload('house-ws-sent', { kind: 'unassign', casaId, slot, pokemonId: String(a.pokemonId) });
     } else if (cmd === 'house-create') {
       const check = pokemonPermitidoParaCasaVenda(a.pokemonId, true);
       if (!check.ok) {
-        postToPreload('house-ws-error', { chave: check.chave, msg: check.msg });
+        postToPreload('house-ws-error', { kind: 'create', pokemonId: String(a.pokemonId), chave: check.chave, msg: check.msg });
         return;
       }
       const minLv = Math.max(2, Math.floor(Number(a.minLevel) || 1000));
       if ((Number(check.pk.level) || 1) < minLv) {
-        postToPreload('house-ws-error', { chave: 'level_low', msg: 'Pokémon ainda não atingiu o nível alvo.' });
+        postToPreload('house-ws-error', { kind: 'create', pokemonId: String(a.pokemonId), chave: 'level_low', msg: 'Pokémon ainda não atingiu o nível alvo.' });
         return;
       }
       invState.lastAutoSellWsAt = now;
+      invState.lastHouseAction = { kind: 'create', pokemonId: String(a.pokemonId), at: now };
       const preco = Math.max(2, Math.floor(Number(a.preco) || 0));
       const dias = Math.max(1, Math.min(30, Math.floor(Number(a.dias) || 10)));
       activeSocket.send(JSON.stringify({
@@ -1492,12 +1697,15 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       const ad = lastMeusMap.get(String(a.id));
       if (!ad || ad.tipo !== 'pokemon' || ad.moeda !== 'gold' || ad.ficha?.shiny) {
         postToPreload('house-ws-error', {
+          kind: 'edit',
+          adId: String(a.id),
           chave: 'ad_safety_block',
           msg: 'Bloqueio estrito: só editamos anúncios confirmados de Pokémon não-Shiny em Gold.',
         });
         return;
       }
       invState.lastAutoSellWsAt = now;
+      invState.lastHouseAction = { kind: 'edit', adId: String(a.id), at: now };
       const id = normalizarAdId(a.id);
       const preco = Math.max(2, Math.floor(Number(a.preco) || 0));
       activeSocket.send(JSON.stringify({ t: 'market.editar', id, preco, moeda: 'gold' }));
@@ -1568,11 +1776,160 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     }
   }
 
+  function resolverFlipBuyTimeout(id) {
+    const p = invState.pendingFlipBuy;
+    if (!p || Number(p.id) !== Number(id)) return;
+    invState.pendingFlipBuy = null;
+    postToPreload('flip-buy-result', {
+      ok: false,
+      id: p.id,
+      status: 'timeout',
+      error: 'Sem confirmação do servidor após envio de compra.',
+      ts: Date.now(),
+    });
+  }
+
+  function enviarComandoFlip(cmd, rawArgs) {
+    const a = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+    const now = Date.now();
+    if (!activeSocket || activeSocket.readyState !== 1) {
+      if (cmd === 'flip-buy') {
+        postToPreload('flip-buy-result', { ok: false, id: Number(a.id) || 0, status: 'offline', error: 'WebSocket desconectado.', ts: now });
+      } else if (cmd === 'flip-evolve') {
+        postToPreload('flip-evolve-result', { ok: false, pokemonId: a.pokemonId || null, error: 'WebSocket desconectado.', ts: now });
+      } else {
+        postToPreload('flip-poll-skip', { cmd, reason: 'ws_offline' });
+      }
+      return;
+    }
+
+    if (cmd === 'flip-fetch-items' || cmd === 'flip-fetch-history' || cmd === 'flip-fetch-listings') {
+      if (now < invState.flipRateLimitUntil) {
+        postToPreload('flip-poll-skip', { cmd, reason: 'rate_limit', until: invState.flipRateLimitUntil });
+        return;
+      }
+      const minGap = Math.max(2500, Number(a.minGapMs) || 3000);
+      if (now - invState.lastFlipQueryAt < minGap) {
+        postToPreload('flip-poll-skip', { cmd, reason: 'cooldown' });
+        return;
+      }
+      const cmLista = document.querySelector('#cm-lista');
+      const modalAberto = !!((cmLista && cmLista.offsetParent !== null) || document.querySelector('.cm-folha'));
+      if (modalAberto && a.pausarSeAberto !== false && cmd === 'flip-fetch-listings') {
+        postToPreload('flip-poll-skip', { cmd, reason: 'mercado_aberto_manual' });
+        return;
+      }
+      invState.lastFlipQueryAt = now;
+      if (cmd === 'flip-fetch-items') {
+        activeSocket.send(JSON.stringify({ t: 'market.itens' }));
+        postToPreload('flip-poll-sent', { cmd, ts: now });
+      } else if (cmd === 'flip-fetch-history') {
+        const busca = String(a.busca || '').trim().slice(0, 40);
+        if (!busca) return;
+        const seq = ++invState.flipSeq;
+        const pkt = {
+          t: 'market.historicoGlobal',
+          seq,
+          pagina: Math.max(0, Math.min(20, Math.floor(Number(a.pagina) || 0))),
+          tipo: 'pokemon',
+          moeda: a.moeda === 'orb' ? 'orb' : 'gold',
+          busca,
+        };
+        if (a.soP5) pkt.soP5 = 1;
+        if (a.soShiny) pkt.soShiny = 1;
+        activeSocket.send(JSON.stringify(pkt));
+        postToPreload('flip-poll-sent', { cmd, busca, moeda: pkt.moeda, seq, ts: now });
+      } else {
+        const req = {
+          t: 'market.listar',
+          tipo: 'pokemon',
+          moeda: a.moeda === 'orb' ? 'orb' : 'gold',
+          busca: String(a.busca || '').trim().slice(0, 40),
+          ordem: a.ordem || 'baratos',
+          criterios: [],
+          elementos: [],
+          categoria: '',
+          soShiny: !!a.soShiny,
+          soP5: !!a.soP5,
+          soMega: false,
+          soLendario: false,
+          soTmElemental: false,
+          soTmAoe: false,
+          semOutland: true,
+          nivelMin: '',
+          nivelMax: a.nivelMax ? String(a.nivelMax) : '',
+          notaMin: a.notaMin ? String(a.notaMin) : '',
+          notaMax: '',
+          ivMin: '', ivMax: '',
+          potenciaMin: '', potenciaMax: '',
+          qualidadeMin: '', qualidadeMax: '',
+          precoMin: '',
+          precoMax: a.precoMax ? String(a.precoMax) : '',
+          pagina: Math.max(0, Math.floor(Number(a.pagina) || 0)),
+          especieId: Number(a.especieId) || 0,
+        };
+        activeSocket.send(JSON.stringify(req));
+        postToPreload('flip-poll-sent', { cmd, busca: req.busca, moeda: req.moeda, ts: now });
+      }
+    } else if (cmd === 'flip-buy') {
+      const id = normalizarAdId(a.id);
+      const preco = Math.floor(Number(a.preco) || 0);
+      const moeda = a.moeda === 'orb' ? 'orb' : (a.moeda === 'gold' ? 'gold' : null);
+      if (!Number.isSafeInteger(id) || id <= 0 || preco <= 0 || !moeda) {
+        postToPreload('flip-buy-result', { ok: false, id: id || 0, status: 'invalid', error: 'Parâmetros de compra inválidos.', ts: now });
+        return;
+      }
+      if (now < invState.flipRateLimitUntil) {
+        postToPreload('flip-buy-result', { ok: false, id, status: 'rate_limit', error: 'Cooldown ativo por limite de mensagens.', ts: now });
+        return;
+      }
+      if (invState.pendingFlipBuy?.timer) clearTimeout(invState.pendingFlipBuy.timer);
+      invState.pendingFlipBuy = {
+        id,
+        preco,
+        moeda,
+        at: now,
+        timer: setTimeout(() => resolverFlipBuyTimeout(id), 12000),
+      };
+      activeSocket.send(JSON.stringify({ t: 'market.comprar', id, qtd: 1, preco, moeda, sorteioUi: 1 }));
+      postToPreload('flip-buy-sent', { id, preco, moeda, ts: now });
+    } else if (cmd === 'flip-evolve') {
+      if (now - invState.lastFlipEvolveAt < 1800) {
+        postToPreload('flip-evolve-result', { ok: false, pokemonId: a.pokemonId || null, error: 'Aguarde cooldown de evolução.', ts: now });
+        return;
+      }
+      const pk = invState.pokemons.get(String(a.pokemonId));
+      const alvoId = Math.floor(Number(a.alvoId) || 0);
+      if (!pk || alvoId <= 0) {
+        postToPreload('flip-evolve-result', { ok: false, pokemonId: a.pokemonId || null, error: 'Pokémon ou evolução alvo inválidos.', ts: now });
+        return;
+      }
+      if (pk.shiny || pk.starter || pk.slot != null || invState.pvpIds.has(String(pk.id)) || invState.postoIds.has(String(pk.id))) {
+        postToPreload('flip-evolve-result', { ok: false, pokemonId: String(pk.id), error: 'Bloqueio: Shiny, Equipe, PvP, Inicial ou Casa em uso não pode evoluir pelo Flip.', ts: now });
+        return;
+      }
+      if (a.reqLevel && (Number(pk.level) || 1) < Number(a.reqLevel)) {
+        postToPreload('flip-evolve-result', { ok: false, pokemonId: String(pk.id), error: 'Nível insuficiente para evoluir (precisa Nv ' + a.reqLevel + ').', ts: now });
+        return;
+      }
+      if (a.stoneId) {
+        const bagQtd = Number(invState.campos?.items?.[a.stoneId] ?? invState.campos?.items?.[String(a.stoneId)] ?? 0);
+        if (bagQtd < 1) {
+          postToPreload('flip-evolve-result', { ok: false, pokemonId: String(pk.id), error: 'Pedra #' + a.stoneId + ' ausente na mochila.', ts: now });
+          return;
+        }
+      }
+      invState.lastFlipEvolveAt = now;
+      activeSocket.send(JSON.stringify({ t: 'pokemon.evoluir', pokemonId: pk.id, alvoId }));
+      postToPreload('flip-evolve-result', { ok: true, sent: true, pokemonId: String(pk.id), alvoId, ts: now });
+    }
+  }
+
   function inspecionarMensagemRecebida(raw) {
     try {
       if (typeof raw !== 'string') return;
       const head = raw.slice(0, 48);
-      if (head.includes('"t":"chat"') || head.includes('"t": "chat"') || head.includes('"t":"pong"')) return;
+      if (head.includes('"t":"chat"') || head.includes('"t": "chat"') || head.includes('"t":"pong"') || head.includes('"t":"ping"')) return;
       const m = JSON.parse(raw);
       if (!m || typeof m !== 'object') return;
 
@@ -1596,18 +1953,24 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           ecoActive: detectarEcoOuUltraAtivo(),
         });
       } else if (m.t === 'estado' && m.estado) {
-        postToPreload('player-delta', {
-          nick: m.estado.nick,
-          level: m.estado.level,
-          gold: m.estado.gold,
-          diamonds: m.estado.diamonds,
-          orbs: m.estado.orbs,
-          xp: m.estado.xp,
-          xpNivel: m.estado.xpNivel,
-          xpProximo: m.estado.xpProximo,
-          pvp: m.estado.pvp,
-          ecoActive: detectarEcoOuUltraAtivo(),
-        });
+        const ecoActive = detectarEcoOuUltraAtivo();
+        const est = m.estado;
+        const pSig = [est.nick, est.level, est.gold, est.diamonds, est.orbs, est.xp, est.xpNivel, est.xpProximo, est.pvp ? (est.pvp.pontos + ':' + est.pvp.posicao) : '', ecoActive].join('|');
+        if (pSig !== lastPlayerDeltaSig) {
+          lastPlayerDeltaSig = pSig;
+          postToPreload('player-delta', {
+            nick: est.nick,
+            level: est.level,
+            gold: est.gold,
+            diamonds: est.diamonds,
+            orbs: est.orbs,
+            xp: est.xp,
+            xpNivel: est.xpNivel,
+            xpProximo: est.xpProximo,
+            pvp: est.pvp,
+            ecoActive,
+          });
+        }
       } else if (m.t === 'market') {
         if (m.aba === 'meus') {
           invState.meusSynced = true;
@@ -1624,6 +1987,31 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           postToPreload('market-created', { ok: true, id: m.id ?? m.anuncioId ?? null });
         } else if (m.aba === 'anuncio') {
           tratarRespostaAnuncioDireto(m);
+        } else if (m.aba === 'historicoGlobal') {
+          postToPreload('flip-market-data', {
+            kind: 'history',
+            seq: m.seq ?? null,
+            moeda: m.moeda || null,
+            pagina: m.pagina ?? 0,
+            temMais: !!m.temMais,
+            linhas: Array.isArray(m.linhas) ? m.linhas : [],
+            agora: m.agora ?? null,
+          });
+        } else if (m.aba === 'itens') {
+          postToPreload('flip-market-data', {
+            kind: 'items',
+            nossa: true,
+            resumo: m.resumo || {},
+            medias: m.medias || {},
+            agora: m.agora ?? null,
+          });
+        } else if (m.aba === 'item' && Number(m.itemId) > 0) {
+          postToPreload('strategy-item-offers', {
+            itemId: Number(m.itemId),
+            moeda: m.moeda === 'orb' ? 'orb' : 'gold',
+            linhas: Array.isArray(m.linhas) ? m.linhas.slice(0, 12) : [],
+            agora: m.agora ?? null,
+          });
         } else if (!m.aba || m.aba === 'vitrine' || m.aba === 'favoritos') {
           postToPreload('market-packet', m);
         }
@@ -1712,23 +2100,120 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } else if (m.t === 'campo') {
         aplicarCampoMensagem(m, false);
       } else if (m.t === 'batalha' && Array.isArray(m.ev)) {
-        const uteis = filtrarEventosBatalha(m.ev);
-        if (uteis.length) postToPreload('battle-events', uteis);
-        const allDrops = extrairDropsEventosBatalha(m.ev);
-        if (allDrops.length) postToPreload('item-drops', allDrops);
+        const uteis = [];
+        const allDrops = [];
         let mudouRecargaTorre = false;
+        const pFlip = invState.pendingFlipBuy;
         for (const e of m.ev) {
           if (!e || typeof e !== 'object') continue;
+          const tipo = e.k || e.tipo || e.ev;
+          if (EVENTOS_BATALHA_UTEIS.has(tipo)) {
+            if (tipo === 'morte') {
+              if (e.quem === 'selvagem' && Array.isArray(e.drops) && e.drops.length) {
+                if (e.drops.some((d) => d && (Number(d.itemId) === 70000 || RE_DROP_RARE.test(String(d.nome || ''))))) {
+                  uteis.push(e);
+                }
+              }
+            } else {
+              uteis.push(e);
+            }
+          }
+          if (tipo === 'morte' && e.quem === 'selvagem' && Array.isArray(e.drops) && e.drops.length) {
+            for (const d of e.drops) {
+              if (!d) continue;
+              const qtd = Number(d.qtd ?? d.quantidade ?? 1);
+              if (qtd > 0) allDrops.push({ itemId: d.itemId ?? d.id ?? null, nome: d.nome || '', qtd, origem: d.origem || 'hunt' });
+            }
+          }
           if (e.k === 'recargas') {
             aplicarRecargasTorre(e);
             mudouRecargaTorre = true;
           } else if (e.k === 'ataque' && e.por === 'jogador' && e.golpe) {
             registrarAtaqueJogadorTorre(e.golpe);
             mudouRecargaTorre = true;
+          } else if (e.k === 'morte' && e.quem === 'jogador' && invState.campos?.torre) {
+            towerCdState.dirty = true;
+            mudouRecargaTorre = true;
+          } else if (e.k === 'torreLimpo' && invState.campos?.torre) {
+            if (!e.ultimo && e.escolha && typeof e.escolha === 'object') {
+              invState.campos.torre = Object.assign({}, invState.campos.torre, {
+                andar: Number(e.andar) || invState.campos.torre.andar,
+                escolha: { tipo: String(e.escolha.tipo || ''), ate: Number(e.escolha.ate) || 0 },
+              });
+            }
+            towerCdState.dirty = true;
+            mudouRecargaTorre = true;
+          } else if (e.k === 'torreEscolha') {
+            if (invState.campos?.torre) {
+              const prevAoe = Array.isArray(invState.campos.torre.aoe) ? [...invState.campos.torre.aoe] : [];
+              if (e.opcao === 'aoe' && e.id != null && !prevAoe.map(String).includes(String(e.id))) {
+                prevAoe.push(e.id);
+              }
+              invState.campos.torre = Object.assign({}, invState.campos.torre, { escolha: null, aoe: prevAoe });
+            }
+            postToPreload('tower-choice-applied', {
+              opcao: String(e.opcao || ''),
+              pokemonId: e.id ?? null,
+              andar: Number(e.andar) || 0,
+              curados: Number(e.curados) || 0,
+              hp: Number(e.hp) || 0,
+              padrao: !!e.padrao,
+              ts: Date.now(),
+            });
+            towerCdState.dirty = true;
+            mudouRecargaTorre = true;
+          } else if (e.k === 'torreAndar' && invState.campos?.torre) {
+            invState.campos.torre = Object.assign({}, invState.campos.torre, {
+              andar: Number(e.andar) || invState.campos.torre.andar,
+              escolha: null,
+            });
+            towerCdState.dirty = true;
+            mudouRecargaTorre = true;
+          } else if (pFlip && e.k === 'marketComprado') {
+            const idAviso = Number(e.id != null ? e.id : e.anuncioId);
+            if (!Number.isFinite(idAviso) || idAviso <= 0 || idAviso === Number(pFlip.id)) {
+              if (pFlip.timer) clearTimeout(pFlip.timer);
+              invState.pendingFlipBuy = null;
+              postToPreload('flip-buy-result', {
+                ok: true,
+                id: pFlip.id,
+                preco: pFlip.preco,
+                moeda: pFlip.moeda,
+                status: 'bought',
+                pokemonId: e.pokemonId ?? null,
+                ts: Date.now(),
+              });
+            }
+          } else if (pFlip && e.k === 'mktSorteio') {
+            if (!e.id || Number(e.id) === Number(pFlip.id)) {
+              if (e.fase === 'entrou') {
+                postToPreload('flip-buy-result', {
+                  ok: true,
+                  pending: true,
+                  id: pFlip.id,
+                  status: 'sorteio',
+                  ts: Date.now(),
+                });
+              } else if (e.fase === 'fim') {
+                if (pFlip.timer) clearTimeout(pFlip.timer);
+                invState.pendingFlipBuy = null;
+                postToPreload('flip-buy-result', {
+                  ok: e.ok === true,
+                  id: pFlip.id,
+                  preco: pFlip.preco,
+                  moeda: pFlip.moeda,
+                  status: e.ok === true ? 'bought' : (e.perdeu ? 'lost_sorteio' : 'erro'),
+                  error: e.ok === true ? null : String(e.msg || (e.perdeu ? 'Perdeu o sorteio da compra.' : 'Falha no sorteio.')),
+                  ts: Date.now(),
+                });
+              }
+            }
           }
         }
+        if (uteis.length) postToPreload('battle-events', uteis);
+        if (allDrops.length) postToPreload('item-drops', allDrops);
         if (mudouRecargaTorre && invState.campos?.torre && !invState.campos?.noCentro) {
-          emitirTowerState(false);
+          emitirTowerState(true);
         }
       } else if (m.t === 'passe') {
         if (pendingPassClaim) {
@@ -1742,13 +2227,42 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         });
         emitirRoutinesState(true);
       } else if (m.t === 'erro') {
+        const errText = String(m.msg || m.chave || '');
+        if (RE_RATE_LIMIT.test(errText)) {
+          invState.flipRateLimitUntil = Date.now() + 180000;
+          postToPreload('flip-rate-limit', { until: invState.flipRateLimitUntil, msg: errText });
+        }
+        if (invState.pendingFlipBuy && Date.now() - invState.pendingFlipBuy.at < 12000) {
+          const p = invState.pendingFlipBuy;
+          if (RE_RATE_LIMIT.test(errText)) {
+            if (p.timer) clearTimeout(p.timer);
+            invState.pendingFlipBuy = null;
+            postToPreload('flip-buy-result', { ok: false, id: p.id, status: 'rate_limit', error: errText, ts: Date.now() });
+          } else if (/sorteio/i.test(errText)) {
+            postToPreload('flip-buy-result', { ok: true, pending: true, id: p.id, status: 'sorteio', error: errText, ts: Date.now() });
+          } else {
+            if (p.timer) clearTimeout(p.timer);
+            invState.pendingFlipBuy = null;
+            postToPreload('flip-buy-result', {
+              ok: false,
+              id: p.id,
+              status: /retencao|retido/i.test(errText) ? 'retido' : 'erro',
+              error: errText || 'Erro ao comprar anúncio',
+              ts: Date.now(),
+            });
+          }
+        }
         if (invState.pendingPvpSave && Date.now() - invState.lastPvpSaveAt < 7500) {
           invState.pendingPvpSave = false;
+          invState.pendingPvpSavePayload = null;
           postToPreload('pvp-save-result', {
             ok: false,
             error: String(m.msg || m.chave || 'Erro ao salvar posicionamento PvP'),
             ts: Date.now(),
           });
+        } else if (invState.pendingPvpSave && Date.now() - invState.lastPvpSaveAt >= 12000) {
+          invState.pendingPvpSave = false;
+          invState.pendingPvpSavePayload = null;
         }
         if (pendingPassClaim && Date.now() - pendingPassClaim.at < 7000) {
           clearTimeout(pendingPassClaim.timer);
@@ -1756,6 +2270,21 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           postToPreload('battle-pass-result', {
             ok: false,
             error: String(m.msg || m.chave || 'Erro ao resgatar passe'),
+            ts: Date.now(),
+          });
+        }
+        if (/torre\.escolha/i.test(errText)) {
+          postToPreload('tower-choice-error', { chave: m.chave || null, msg: errText, ts: Date.now() });
+        }
+        if (invState.lastHouseAction && Date.now() - invState.lastHouseAction.at < 8000) {
+          const ha = invState.lastHouseAction;
+          invState.lastHouseAction = null;
+          postToPreload('house-ws-error', {
+            kind: ha.kind,
+            pokemonId: ha.pokemonId || null,
+            adId: ha.adId || null,
+            chave: m.chave || 'server_error',
+            msg: errText || 'Servidor recusou ação da Casa.',
             ts: Date.now(),
           });
         }
@@ -1777,6 +2306,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           emitirSaudePagina(true);
         });
         ws.addEventListener('close', () => {
+          if (activeSocket === ws) activeSocket = null;
           postToPreload('ws-status', { readyState: 3 });
           emitirSaudePagina(true);
         });
@@ -1863,9 +2393,23 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       try {
         const anuncioId = Number(args?.anuncioId);
         const nome = String(args?.nome || '').trim();
+        const tipo = String(args?.tipo || 'pokemon').toLowerCase();
+        const itemId = Number(args?.itemId) || 0;
         if (pendingOpenDeal?.timer) {
           clearTimeout(pendingOpenDeal.timer);
           pendingOpenDeal = null;
+        }
+
+        if (!activeSocket || activeSocket.readyState !== 1) {
+          postToPreload('open-market-deal-result', {
+            ok: false,
+            mode: 'disconnected',
+            anuncioId: Number.isFinite(anuncioId) ? anuncioId : 0,
+            nome,
+            error: 'PokeIdle exibido, mas o WebSocket da conta ainda não está conectado. Faça login ou aguarde reconectar.',
+            ts: Date.now(),
+          });
+          return;
         }
 
         fecharPaineisSobrepostosMercado(false);
@@ -1877,7 +2421,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           link.type = 'button';
           link.className = 'm-anuncio-link';
           link.dataset.anuncio = String(anuncioId);
-          link.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+          link.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;';
           chatMsgs.appendChild(link);
           link.click();
           link.remove();
@@ -1885,19 +2429,44 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           pendingOpenDeal = {
             anuncioId,
             nome,
+            tipo,
+            itemId,
             timer: setTimeout(() => {
               pendingOpenDeal = null;
-              if (!document.querySelector('.cm-avulso')) {
-                garantirComunidadeNaVitrinePokemon(nome, 0);
+              if (document.querySelector('.cm-avulso')) {
+                postToPreload('open-market-deal-result', {
+                  ok: true,
+                  mode: 'direct',
+                  anuncioId,
+                  nome,
+                  message: 'Achadinho #' + anuncioId + (nome ? ' (' + nome + ')' : '') + ' aberto no Mercado!',
+                  ts: Date.now(),
+                });
+              } else {
+                garantirComunidadeNaVitrinePokemon(nome, 0, { anuncioId, tipo, itemId, mode: 'search' });
               }
-            }, 1000),
+            }, 1100),
           };
           return;
         }
 
-        // Caminho 2: sem anuncioId direto -> abre Comunidade na Vitrine Pokémon, limpa filtros e busca
-        garantirComunidadeNaVitrinePokemon(nome, 0);
-      } catch {}
+        // Caminho 2: sem anuncioId direto ou #chat-msgs ausente -> abre Comunidade na aba certa (pokemon/item/bicicleta)
+        garantirComunidadeNaVitrinePokemon(nome, 0, {
+          anuncioId: Number.isFinite(anuncioId) ? anuncioId : 0,
+          tipo,
+          itemId,
+          mode: 'search',
+        });
+      } catch (err) {
+        postToPreload('open-market-deal-result', {
+          ok: false,
+          mode: 'error',
+          anuncioId: Number(args?.anuncioId || 0),
+          nome: String(args?.nome || ''),
+          error: err?.message || 'Erro ao tentar abrir o anúncio no PokeIdle.',
+          ts: Date.now(),
+        });
+      }
     } else if (
       cmd === 'autosell-sync' ||
       cmd === 'autosell-create' ||
@@ -1972,6 +2541,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
     } else if (cmd === 'tower-swap') {
       try { executarTrocaTorreNoJogo(args); } catch {}
+    } else if (cmd === 'tower-choose') {
+      try { executarEscolhaTorreNoJogo(args); } catch {}
     } else if (cmd === 'sync-tower-state') {
       emitirTowerState(true);
     } else if (cmd === 'claim-battle-pass') {
@@ -2001,6 +2572,27 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
       Object.assign(pkt, patch);
       activeSocket.send(JSON.stringify(pkt));
+    } else if (
+      cmd === 'flip-fetch-items' ||
+      cmd === 'flip-fetch-history' ||
+      cmd === 'flip-fetch-listings' ||
+      cmd === 'flip-buy' ||
+      cmd === 'flip-evolve'
+    ) {
+      try {
+        enviarComandoFlip(cmd, ev.data?.args);
+      } catch {}
+    } else if (cmd === 'strategy-fetch-item-offers') {
+      try {
+        if (!activeSocket || activeSocket.readyState !== 1) return;
+        const now = Date.now();
+        if (now < invState.flipRateLimitUntil || now - invState.lastFlipQueryAt < 2500) return;
+        const itemId = Math.floor(Number(args?.itemId) || 0);
+        if (itemId <= 0) return;
+        invState.lastFlipQueryAt = now;
+        const moeda = args?.moeda === 'orb' ? 'orb' : 'gold';
+        activeSocket.send(JSON.stringify({ t: 'market.item', itemId, moeda }));
+      } catch {}
     } else if (cmd === 'select-hunt') {
       if (!activeSocket || activeSocket.readyState !== 1) {
         postToPreload('hunt-select-sent', { ok: false, error: 'WebSocket desconectado.', slug: args?.slug || '' });
@@ -2019,6 +2611,36 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       activeSocket.send(JSON.stringify({ t: 'hunt.select', slug }));
       postToPreload('hunt-select-sent', { ok: true, slug, ts: now });
     }
+  });
+
+  // Captura passiva de pacotes interceptados por extensões (ex: Radar de Mercado usando stopImmediatePropagation)
+  document.addEventListener('rdm:vendas', (ev) => {
+    try {
+      const d = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+      if (d && Array.isArray(d.linhas) && d.linhas.length && d.seq != null) {
+        postToPreload('flip-market-data', {
+          kind: 'history',
+          seq: d.seq ?? null,
+          temMais: !!d.temMais,
+          linhas: d.linhas,
+          fromRdm: true,
+        });
+      }
+    } catch {}
+  });
+  document.addEventListener('rdm:itens', (ev) => {
+    try {
+      const d = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+      if (d && (d.resumo || d.medias)) {
+        postToPreload('flip-market-data', {
+          kind: 'items',
+          nossa: !!d.nossa,
+          resumo: d.resumo || {},
+          medias: d.medias || {},
+          fromRdm: true,
+        });
+      }
+    } catch {}
   });
 })();
 `;

@@ -130,6 +130,8 @@
       active: !!pk.active,
       shiny: !!pk.shiny,
       xpShareHeld: !!pk.xpShareHeld,
+      tmAoe: !!pk.tmAoe,
+      tmElemental: pk.tmElemental || null,
       xp: Number.isFinite(xp) ? xp : 0,
       xpNivel: Number.isFinite(xpNivel) ? xpNivel : 0,
       xpProximo: Number.isFinite(xpProximo) ? xpProximo : 0,
@@ -687,10 +689,10 @@
     const accMap = base.totalsByAccount[accId];
     const isOutlandAcc = ehContaOuZonaOutland(accId, zone);
 
-    // Atualiza quantidade em estoque dos itens já dropados na sessão
+    // Atualiza quantidade em estoque dos itens já dropados na sessão (zera se saiu da mochila)
     for (const entry of Object.values(accMap)) {
-      if (entry.itemId > 0 && items[entry.itemId] !== undefined) {
-        entry.qtdInventario = Number(items[entry.itemId]) || 0;
+      if (entry.itemId > 0) {
+        entry.qtdInventario = items[entry.itemId] !== undefined ? (Number(items[entry.itemId]) || 0) : 0;
       }
     }
 

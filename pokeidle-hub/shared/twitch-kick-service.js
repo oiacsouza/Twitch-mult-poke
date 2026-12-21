@@ -560,8 +560,8 @@ async function tentarResgateKickC1({
         const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
         return m ? decodeURIComponent(m[1]) : '';
       };
-      const xsrf = ${JSON.stringify(xsrfToken)} || readCookie('XSRF-TOKEN');
-      const bearer = ${JSON.stringify(bearerToken)} || readCookie('session_token');
+      const xsrf = readCookie('XSRF-TOKEN') || ${JSON.stringify(xsrfToken)};
+      const bearer = readCookie('session_token') || ${JSON.stringify(bearerToken)};
       const headers = { 'Accept': 'application/json' };
       if (xsrf) headers['X-XSRF-TOKEN'] = xsrf;
       if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
@@ -594,7 +594,9 @@ async function tentarResgateKickC1({
           cost: Number(x.cost) || 0,
           is_enabled: x.is_enabled !== false,
           is_paused: !!x.is_paused,
+          is_in_stock: x.is_in_stock !== false && x.out_of_stock !== true,
           is_user_input_required: !!x.is_user_input_required,
+          global_limit_remaining: x.global_limit_remaining ?? x.remaining ?? null,
         })),
       };
     })()`, true);
@@ -652,7 +654,7 @@ async function tentarResgateKickC1({
 
     if (!alvos.length) {
       const minMatchingCost = rewards
-        .filter((r) => r.is_enabled && !r.is_paused && textoBateBonusKick(r.title, allowedList))
+        .filter((r) => r.is_enabled && !r.is_paused && r.is_in_stock !== false && !r.is_user_input_required && textoBateBonusKick(r.title, allowedList))
         .reduce((m, r) => Math.min(m, Number(r.cost) || Infinity), Infinity);
       const msg = Number.isFinite(minMatchingCost)
         ? `Saldo atual em #${canal}: ${balance} pts (aguardando ${minMatchingCost} pts).`
@@ -686,18 +688,20 @@ async function tentarResgateKickC1({
           const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
           return m ? decodeURIComponent(m[1]) : '';
         };
-        const xsrf = ${JSON.stringify(xsrfToken)} || readCookie('XSRF-TOKEN');
-        const bearer = ${JSON.stringify(bearerToken)} || readCookie('session_token');
+        const xsrf = readCookie('XSRF-TOKEN') || ${JSON.stringify(xsrfToken)};
+        const bearer = readCookie('session_token') || ${JSON.stringify(bearerToken)};
         const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
         if (xsrf) headers['X-XSRF-TOKEN'] = xsrf;
         if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
 
+        const payloadBody = { transaction_id: ${JSON.stringify(txId)} };
+        if (${JSON.stringify(!!alvo.is_user_input_required)}) payloadBody.message = 'ok';
         const url = '/api/v2/channels/' + encodeURIComponent(${JSON.stringify(canal)}) + '/rewards/' + encodeURIComponent(${JSON.stringify(alvo.id)}) + '/redeem';
         const r = await fetch(url, {
           method: 'POST',
           credentials: 'include',
           headers,
-          body: JSON.stringify({ transaction_id: ${JSON.stringify(txId)}, message: '' }),
+          body: JSON.stringify(payloadBody),
         });
         const txt = await r.text().catch(() => '');
         let json = null;
@@ -738,11 +742,12 @@ async function tentarResgateKickC1({
     }
 
     const anySuccess = results.some((r) => r.status === 'concluido');
+    const firstErr = results.find((r) => r.status !== 'concluido' && r.error)?.error || null;
     return {
-      ok: anySuccess,
-      status: anySuccess ? 'concluido' : (results[0]?.status || 'falha'),
+      ok: anySuccess && !firstErr,
+      status: anySuccess ? (firstErr ? 'atencao' : 'concluido') : (results[0]?.status || 'falha'),
       points: currentBalance,
-      error: anySuccess ? null : (results[0]?.error || 'Falha ao resgatar bônus Kick.'),
+      error: firstErr || (anySuccess ? null : 'Falha ao resgatar bônus Kick.'),
       results,
     };
   } catch (e) {
