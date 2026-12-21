@@ -961,16 +961,17 @@
               <span class="card-title">Painel Móvel (Celular)</span>
               <span id="mobile-srv-badge" class="pill-mini">Desligado</span>
             </div>
-            <div class="muted" id="mobile-srv-url" style="word-break:break-all; margin-bottom:6px;">Ative o servidor local para abrir C1–C4 no navegador do celular.</div>
+            <div class="muted" id="mobile-srv-url" style="word-break:break-all; margin-bottom:4px;">Ative o servidor local para abrir C1–C4 no navegador do celular.</div>
+            <div class="muted" id="mobile-remote-url" style="word-break:break-all; margin-bottom:6px; color:#6ee7b7; display:none;"></div>
             <div class="row" style="gap:6px; flex-wrap:wrap;">
               <button id="btn-mobile-toggle" class="sm primary">Ligar Servidor</button>
-              <button id="btn-mobile-copy-url" class="sm ghost" disabled>Copiar Link</button>
+              <button id="btn-mobile-copy-url" class="sm ghost" disabled>Copiar Wi-Fi</button>
+              <button id="btn-mobile-copy-remote" class="sm cyan" style="display:none;">Copiar Link Viagem</button>
               <button id="btn-mobile-copy-token" class="sm ghost" disabled>Copiar Token</button>
             </div>
             <div class="muted" id="mobile-srv-hint" style="margin-top:6px; font-size:11px;">
-              No Wi-Fi de casa, abra o link acima (token protegido: <code id="mobile-token-mask">--</code>).
-              Em viagem, use VPN privada (Tailscale/WireGuard) — não abra a porta 4789 direto na internet.
-              O Mini-PC também serve <code>/mobile</code> direto mesmo se este PC desligar.
+              Wi-Fi local: link acima (token: <code id="mobile-token-mask">--</code>).
+              <b>Fora de casa (URL fixa):</b> rode <code>bash pokeidle-hub/debian/setup-tailscale-mobile.sh</code> no Mini-PC e conecte o app Tailscale no celular — o link nunca muda ao reiniciar.
             </div>
           </div>
         </div>

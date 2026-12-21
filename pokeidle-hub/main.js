@@ -5445,16 +5445,29 @@ function getMetricsSnapshot() {
 
 ipcMain.handle('hub:get-metrics', () => getMetricsSnapshot());
 
-function getMobileAccessInfo() {
-  const ips = Array.isArray(lanServerInfo?.ips) && lanServerInfo.ips.length ? lanServerInfo.ips : lanBridge.getLanIps();
+function getMobileAccessInfo(forceTailscale = false) {
+  const net = lanBridge.getNetworkAddresses();
+  const ips = Array.isArray(lanServerInfo?.ips) && lanServerInfo.ips.length ? lanServerInfo.ips : net.lanIps;
   const port = Number(lanServerInfo?.port) || lanPort;
-  const primaryIp = ips[0] || '';
+  const ts = IS_SMOKE ? { installed: false, online: false, ip: '', dnsName: '', serveActive: false } : lanBridge.detectTailscaleInfo(port, forceTailscale);
+  const urls = lanBridge.buildMobileUrls({
+    port,
+    lanIps: ips,
+    tailscaleIp: ts.ip,
+    tailscaleDns: ts.dnsName,
+    tailscaleServeActive: ts.serveActive,
+  });
   return {
     enabled: !!lanEnabled,
     running: !!lanServerInfo?.ok,
     port,
     ips,
-    url: lanServerInfo?.ok && primaryIp ? `http://${primaryIp}:${port}/mobile` : '',
+    url: lanServerInfo?.ok ? urls.localUrl : '',
+    remoteUrl: lanServerInfo?.ok ? urls.remoteUrl : '',
+    remoteMode: lanServerInfo?.ok ? urls.remoteMode : 'none',
+    tailscaleIp: urls.tailscaleIp,
+    tailscaleDns: urls.tailscaleDns,
+    tailscaleInstalled: !!ts.installed,
     maskedToken: lanToken ? `••••${lanToken.slice(-4)}` : '',
   };
 }
@@ -5589,6 +5602,7 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
         huntExtEnabled,
         rotomExtEnabled,
         radarExtEnabled,
+        mobileAccess: getMobileAccessInfo(),
         accounts: getAccountsSnapshot(),
       }),
       connectAccount: async (accountId, body = {}) => {
@@ -6441,8 +6455,10 @@ app.whenReady().then(async () => {
     await iniciarOuPararLanServer(true, IS_SMOKE ? 0 : lanPort);
     persistirEstadoContasConfig();
     if (IS_MINI && lanServerInfo.ok && !IS_SMOKE) {
+      const mob = getMobileAccessInfo(true);
       const ip = lanServerInfo.ips?.[0] || '127.0.0.1';
-      console.log(`[PokeIdle Mini] LAN/Mobile ativo: http://${ip}:${lanServerInfo.port}/mobile | Token: ${lanToken.slice(0, 4)}***`);
+      const remoteTag = mob.remoteUrl ? ` | Externo Fixo (Tailscale): ${mob.remoteUrl}` : '';
+      console.log(`[PokeIdle Mini] LAN/Mobile ativo: http://${ip}:${lanServerInfo.port}/mobile${remoteTag} | Token: ${lanToken.slice(0, 4)}***`);
     }
   }
 

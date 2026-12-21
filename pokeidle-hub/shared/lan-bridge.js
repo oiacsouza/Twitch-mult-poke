@@ -5,6 +5,7 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const MOBILE_DIR = path.join(__dirname, '..', 'mobile');
 const MOBILE_STATIC_FILES = {
@@ -33,19 +34,118 @@ function sendMobileStatic(res, entry) {
   }
 }
 
-/** Lista endereços IPv4 locais (LAN) da máquina. */
-function getLanIps() {
-  const ips = [];
+/** Identifica IPv4 da faixa CGNAT usada pelo Tailscale (100.64.0.0/10). */
+function isTailscaleIp(ip) {
+  const m = /^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || '').trim());
+  if (!m) return false;
+  const second = Number(m[1]);
+  return second >= 64 && second <= 127;
+}
+
+/** Separa endereços IPv4 da LAN local dos endereços privados Tailscale (100.64.0.0/10). */
+function getNetworkAddresses() {
+  const lanIps = [];
+  const tailscaleIps = [];
   const ifaces = os.networkInterfaces();
-  for (const list of Object.values(ifaces)) {
+  for (const [name, list] of Object.entries(ifaces)) {
     if (!Array.isArray(list)) continue;
+    const ifaceIsTs = /tailscale/i.test(name);
     for (const info of list) {
-      if (info && info.family === 'IPv4' && !info.internal) {
-        ips.push(info.address);
+      if (!info || info.family !== 'IPv4' || info.internal) continue;
+      if (ifaceIsTs || isTailscaleIp(info.address)) {
+        if (!tailscaleIps.includes(info.address)) tailscaleIps.push(info.address);
+      } else if (!lanIps.includes(info.address)) {
+        lanIps.push(info.address);
       }
     }
   }
-  return ips;
+  return { lanIps, tailscaleIps, allIps: [...lanIps, ...tailscaleIps] };
+}
+
+/** Lista endereços IPv4 locais (LAN primeiro; Tailscale no fim se não houver LAN). */
+function getLanIps() {
+  const { lanIps, tailscaleIps } = getNetworkAddresses();
+  return lanIps.length ? lanIps : tailscaleIps;
+}
+
+let tailscaleCache = { at: 0, port: 0, info: null };
+
+/**
+ * Detecta Tailscale local (IP fixo 100.x + DNS/HTTPS via `tailscale serve`) com cache de 60s.
+ * Levíssimo: não roda em loop nem cria daemon; falha silenciosamente se Tailscale não estiver instalado.
+ */
+function detectTailscaleInfo(port = 4789, force = false) {
+  const now = Date.now();
+  const p = Number(port) || 4789;
+  if (!force && tailscaleCache.info && tailscaleCache.port === p && now - tailscaleCache.at < 60_000) {
+    return tailscaleCache.info;
+  }
+  const { tailscaleIps } = getNetworkAddresses();
+  const info = {
+    installed: false,
+    online: tailscaleIps.length > 0,
+    ip: tailscaleIps[0] || '',
+    dnsName: '',
+    serveActive: false,
+  };
+  try {
+    const raw = execFileSync('tailscale', ['status', '--json'], {
+      encoding: 'utf8',
+      timeout: 1200,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(raw || '{}');
+    info.installed = true;
+    const self = parsed?.Self || {};
+    const state = String(parsed?.BackendState || '');
+    info.online = state === 'Running' || info.online;
+    const tsIps = Array.isArray(self.TailscaleIPs) ? self.TailscaleIPs.filter((x) => /^\d+\./.test(String(x))) : [];
+    if (tsIps[0]) info.ip = tsIps[0];
+    const dns = String(self.DNSName || '').replace(/\.+$/, '');
+    if (dns) info.dnsName = dns;
+    if (info.online && info.dnsName) {
+      try {
+        const serveRaw = execFileSync('tailscale', ['serve', 'status', '--json'], {
+          encoding: 'utf8',
+          timeout: 1200,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        });
+        if (serveRaw && (serveRaw.includes(`:${p}`) || serveRaw.includes(`127.0.0.1:${p}`) || serveRaw.includes(`localhost:${p}`))) {
+          info.serveActive = true;
+        }
+      } catch {}
+    }
+  } catch {}
+  tailscaleCache = { at: now, port: p, info };
+  return info;
+}
+
+/** Monta URLs de acesso local (Wi-Fi) e externo fixo (Tailscale HTTPS ou IP fixo 100.x). */
+function buildMobileUrls({ port = 4789, lanIps = [], tailscaleIp = '', tailscaleDns = '', tailscaleServeActive = false } = {}) {
+  const p = Number(port) || 4789;
+  const primaryLan = Array.isArray(lanIps) && lanIps[0] ? String(lanIps[0]).trim() : '';
+  const tsIp = String(tailscaleIp || '').trim();
+  const tsDns = String(tailscaleDns || '').trim().replace(/\.+$/, '');
+  const localUrl = primaryLan ? `http://${primaryLan}:${p}/mobile` : '';
+  let remoteUrl = '';
+  let remoteMode = 'none';
+  if (tailscaleServeActive && tsDns) {
+    remoteUrl = `https://${tsDns}/mobile`;
+    remoteMode = 'tailscale-https';
+  } else if (tsIp) {
+    remoteUrl = `http://${tsIp}:${p}/mobile`;
+    remoteMode = 'tailscale-ip';
+  }
+  return {
+    localUrl,
+    remoteUrl,
+    remoteMode,
+    tailscaleIp: tsIp,
+    tailscaleDns: tsDns,
+    tailscaleServeActive: !!(tailscaleServeActive && tsDns),
+  };
 }
 
 function generateToken() {
@@ -319,7 +419,11 @@ async function callLanApi(endpoint, token, route, method = 'GET', body = null, t
 }
 
 module.exports = {
+  isTailscaleIp,
+  getNetworkAddresses,
   getLanIps,
+  detectTailscaleInfo,
+  buildMobileUrls,
   generateToken,
   createLanServer,
   normalizeLanEndpoint,

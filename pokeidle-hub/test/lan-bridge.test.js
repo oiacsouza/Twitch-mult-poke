@@ -141,7 +141,35 @@ async function run() {
     assert.strictEqual(mobRet.ok, true);
     assert.strictEqual(mobRet.accountId, 'c2');
 
-    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, mobileShell+API=OK, connect/disconnect/snapshot/autosell/routines/event-xp/command=OK)`);
+    // Helpers de rede / Tailscale (URL fixa fora de casa sem mudar ao reiniciar)
+    assert.strictEqual(lan.isTailscaleIp('100.64.0.1'), true);
+    assert.strictEqual(lan.isTailscaleIp('100.101.42.9'), true);
+    assert.strictEqual(lan.isTailscaleIp('100.127.255.254'), true);
+    assert.strictEqual(lan.isTailscaleIp('100.63.1.1'), false);
+    assert.strictEqual(lan.isTailscaleIp('192.168.18.11'), false);
+
+    const urlsHttps = lan.buildMobileUrls({
+      port: 4789,
+      lanIps: ['192.168.18.11'],
+      tailscaleIp: '100.90.12.34',
+      tailscaleDns: 'oiacserver.tail1234.ts.net.',
+      tailscaleServeActive: true,
+    });
+    assert.strictEqual(urlsHttps.localUrl, 'http://192.168.18.11:4789/mobile');
+    assert.strictEqual(urlsHttps.remoteUrl, 'https://oiacserver.tail1234.ts.net/mobile');
+    assert.strictEqual(urlsHttps.remoteMode, 'tailscale-https');
+
+    const urlsIp = lan.buildMobileUrls({
+      port: 4789,
+      lanIps: ['192.168.18.11'],
+      tailscaleIp: '100.90.12.34',
+      tailscaleDns: 'oiacserver.tail1234.ts.net',
+      tailscaleServeActive: false,
+    });
+    assert.strictEqual(urlsIp.remoteUrl, 'http://100.90.12.34:4789/mobile');
+    assert.strictEqual(urlsIp.remoteMode, 'tailscale-ip');
+
+    console.log(`lan-bridge.test.js PASS (port=${info.port}, authGuard=401, mobileShell+API=OK, tailscaleUrls=OK, connect/disconnect/snapshot/autosell/routines/event-xp/command=OK)`);
   } finally {
     srv.close();
   }

@@ -102,7 +102,7 @@
 
   let activeAccountId = 'c1';
   let accountsMeta = { activeAccountId: 'c1', ultraLightEnabled: true, accounts: [] };
-  let lastMobileInfo = { running: false, url: '', token: '', maskedToken: '', port: 4789 };
+  let lastMobileInfo = { running: false, url: '', remoteUrl: '', localRemoteUrl: '', remoteHost: '', token: '', maskedToken: '', port: 4789 };
   const accountStates = {
     c1: createEmptyAccountState(),
     c2: createEmptyAccountState(),
@@ -4042,6 +4042,7 @@
     $('#mini-sys-metrics').textContent = `Mini-PC CPU: ${cpuTxt}${tempTxt}${osRamTxt} · Hub: ${fmtNum(r.ramMb)} MB (${escapeHost(r.hostname)})`;
     $('#mini-conn-msg').textContent = 'Conectado pela rede local — contas e Auto-Venda sincronizados automaticamente.';
     renderMiniPcPanel();
+    updateRemoteMobileUrlDisplay();
     syncAutoSellWithMiniLan(!miniAutoSellSyncedOnConnect).then(() => {
       miniAutoSellSyncedOnConnect = true;
     }).catch(() => {});
@@ -5160,6 +5161,28 @@
     }
     await refreshMiniState(false);
   };
+  function updateRemoteMobileUrlDisplay() {
+    const miniAccess = miniRemoteState?.ok ? miniRemoteState.mobileAccess : null;
+    const remoteUrl = miniAccess?.remoteUrl || lastMobileInfo.localRemoteUrl || '';
+    const remoteHost = miniAccess?.remoteUrl ? 'Mini-PC · 24h' : (lastMobileInfo.localRemoteUrl ? 'PC Principal' : '');
+    lastMobileInfo.remoteUrl = remoteUrl;
+    lastMobileInfo.remoteHost = remoteHost;
+    const remEl = $('#mobile-remote-url');
+    const btnRem = $('#btn-mobile-copy-remote');
+    if (remEl) {
+      if (remoteUrl) {
+        remEl.style.display = 'block';
+        remEl.textContent = `Viagem (Tailscale fixo · ${remoteHost}): ${remoteUrl}`;
+      } else {
+        remEl.style.display = 'none';
+        remEl.textContent = '';
+      }
+    }
+    if (btnRem) {
+      btnRem.style.display = remoteUrl ? 'inline-flex' : 'none';
+    }
+  }
+
   function renderMobileAccessCard(appInfo) {
     if (!appInfo) return;
     const access = appInfo.mobileAccess || appInfo.lanServer?.mobileAccess || {};
@@ -5167,9 +5190,10 @@
     const port = Number(access.port || appInfo.lanPort || 4789);
     const ips = Array.isArray(access.ips) ? access.ips : (Array.isArray(appInfo.lanServer?.ips) ? appInfo.lanServer.ips : []);
     const url = access.url || (running && ips[0] ? `http://${ips[0]}:${port}/mobile` : '');
+    const localRemoteUrl = access.remoteUrl || '';
     const tok = typeof appInfo.lanToken === 'string' && appInfo.lanToken ? appInfo.lanToken : lastMobileInfo.token;
     const masked = access.maskedToken || (tok ? `••••${tok.slice(-4)}` : '--');
-    lastMobileInfo = { running, url, token: tok, maskedToken: masked, port };
+    lastMobileInfo = { ...lastMobileInfo, running, url, localRemoteUrl, token: tok, maskedToken: masked, port };
 
     const badge = $('#mobile-srv-badge');
     const urlEl = $('#mobile-srv-url');
@@ -5183,17 +5207,20 @@
     }
     if (urlEl) {
       urlEl.textContent = running && url
-        ? `Link: ${url}`
-        : 'Ative o servidor local para abrir C1–C4 no navegador do celular.';
+        ? `Wi-Fi local: ${url}`
+        : 'Ative o servidor local (ou use o Mini-PC) para abrir C1–C4 no navegador do celular.';
     }
     if (btnToggle) btnToggle.textContent = running ? 'Desligar' : 'Ligar Servidor';
     if (btnCopyUrl) btnCopyUrl.disabled = !running || !url;
     if (btnCopyTok) btnCopyTok.disabled = !tok;
     if (maskEl) maskEl.textContent = masked;
+    updateRemoteMobileUrlDisplay();
     const quickMob = $('#btn-quick-mobile');
     if (quickMob) {
-      quickMob.classList.toggle('active', running);
-      quickMob.title = running && url ? `Painel Móvel ativo: ${url}` : 'Configurar acesso pelo celular (Painel Móvel)';
+      quickMob.classList.toggle('active', running || !!lastMobileInfo.remoteUrl);
+      quickMob.title = lastMobileInfo.remoteUrl
+        ? `Painel Móvel (Viagem): ${lastMobileInfo.remoteUrl}`
+        : (running && url ? `Painel Móvel ativo: ${url}` : 'Configurar acesso pelo celular (Painel Móvel)');
     }
     updateTabDots();
   }
@@ -5256,7 +5283,14 @@
     $('#btn-mobile-copy-url').onclick = () => {
       if (!lastMobileInfo.url) return;
       hub.copyText(lastMobileInfo.url);
-      showDeckToast('Link do Painel Móvel copiado!', 'ok');
+      showDeckToast('Link Wi-Fi do Painel Móvel copiado!', 'ok');
+    };
+  }
+  if ($('#btn-mobile-copy-remote')) {
+    $('#btn-mobile-copy-remote').onclick = () => {
+      if (!lastMobileInfo.remoteUrl) return;
+      hub.copyText(lastMobileInfo.remoteUrl);
+      showDeckToast(`Link fixo de viagem (${lastMobileInfo.remoteHost}) copiado!`, 'ok');
     };
   }
   if ($('#btn-mobile-copy-token')) {

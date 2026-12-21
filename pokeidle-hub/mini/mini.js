@@ -231,7 +231,9 @@
       return;
     }
     const ip = info.ips?.[0] || '127.0.0.1';
-    el.innerHTML = `<code>${esc(ip)}:${info.port}</code> · Token: <code>${esc(appInfo.lanToken)}</code>`;
+    const remoteUrl = appInfo?.mobileAccess?.remoteUrl || '';
+    const remoteHtml = remoteUrl ? ` · Viagem: <code>${esc(remoteUrl)}</code>` : '';
+    el.innerHTML = `<code>${esc(ip)}:${info.port}</code>${remoteHtml} · Token: <code>${esc(appInfo.lanToken)}</code>`;
   }
 
   async function boot() {
