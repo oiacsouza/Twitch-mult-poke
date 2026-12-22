@@ -1718,6 +1718,8 @@ function tickAutoSellMain() {
 function createEmptyTelemetry() {
   return {
     wsReady: false,
+    hasBaselineState: false,
+    wsClosedAt: 0,
     ecoActive: false,
     connectedAt: 0,
     lastWsMsgAt: 0,
@@ -2251,6 +2253,9 @@ function buildLocalAccountRoutineView(accId) {
   const zoneDisplay = rt.noCentro ? 'Centro Pokémon' : (rt.inTower ? 'Torre' : (rt.zone || acc?.telemetry?.zone || ''));
   const health = avaliarSaudeSnapshotConta({ id: accId }, acc, connected, rt);
 
+  const taxas = acc ? calcularTaxasConta(acc) : null;
+  const fs = taxas?.farmSession || {};
+
   return {
     id: accId,
     label: acc?.label || accId.toUpperCase(),
@@ -2258,6 +2263,7 @@ function buildLocalAccountRoutineView(accId) {
     source: IS_MINI ? 'mini-pc' : 'local',
     connected,
     videoMode: acc?.videoMode || 'headless',
+    ecoActive: !!acc?.telemetry?.ecoActive,
     wsReady,
     nick,
     level,
@@ -2276,6 +2282,7 @@ function buildLocalAccountRoutineView(accId) {
     xpProximo: acc?.telemetry?.player?.xpProximo != null ? Number(acc.telemetry.player.xpProximo) : null,
     connectedAt: Number(acc?.telemetry?.connectedAt || 0),
     lastWsMsgAt: Number(acc?.telemetry?.lastWsMsgAt || 0),
+    wsClosedAt: Number(acc?.telemetry?.wsClosedAt || 0),
     lastProgressAt: Number(acc?.telemetry?.lastProgressAt || 0),
     lastProgressKind: String(acc?.telemetry?.lastProgressKind || ''),
     recentEvents: Array.isArray(acc?.telemetry?.recentEvents) ? acc.telemetry.recentEvents.slice(0, 8) : [],
@@ -2283,8 +2290,15 @@ function buildLocalAccountRoutineView(accId) {
     bicicleta: rt.bicicleta || null,
     guildBonusPct: Number(rt.guildBonusPct) || 0,
     extBestXpSlug: String(rt.extBestXpSlug || ''),
-    goldH: acc ? calcularTaxasConta(acc).farmSession.goldH : null,
-    xpH: acc ? calcularTaxasConta(acc).farmSession.xpH : null,
+    automation: rt.automation || null,
+    session: {
+      shinies: Number(fs.shinies) || 0,
+      bosses: Number(fs.bosses) || 0,
+      tokens: Number(fs.tokens) || 0,
+      elapsedMs: Number(fs.elapsedMs) || 0,
+    },
+    goldH: taxas ? fs.goldH : null,
+    xpH: taxas ? fs.xpH : null,
     partyProgress,
     battlePass,
     idleHubVote,
@@ -2622,19 +2636,127 @@ function buildOverlaySnapshot() {
   };
 }
 
+// Cache ultra-leve de mercado para consultas sob demanda no Mini-PC (<200 KB, zero polling em 2o plano)
+const miniMarketCache = {
+  itemPrices: {},
+  itemListingsByItemId: {},
+  shinyListingsById: new Map(),
+  radarListingsById: new Map(),
+  itemsSyncedAt: 0,
+};
+
+function ingestMiniMarketData(evType, evData) {
+  if (!evData || typeof evData !== 'object') return;
+  const now = Date.now();
+  if (evType === 'flip-market-data' && evData.kind === 'items') {
+    const resumo = evData.resumo && typeof evData.resumo === 'object' ? evData.resumo : {};
+    const medias = evData.medias && typeof evData.medias === 'object' ? evData.medias : {};
+    const allIds = new Set([...Object.keys(resumo), ...Object.keys(medias)]);
+    for (const id of allIds) {
+      const r = resumo[id] || {};
+      const minG = Number(r.minGold);
+      const medG = Number(medias[id]?.gold?.media);
+      const minO = Number(r.minOrb);
+      const medO = Number(medias[id]?.orb?.media);
+      const minGold = Number.isFinite(minG) && minG > 0 ? Math.round(minG) : null;
+      const mediaGold = Number.isFinite(medG) && medG > 0 ? Math.round(medG) : null;
+      const minOrb = Number.isFinite(minO) && minO > 0 ? Math.round(minO) : null;
+      const mediaOrb = Number.isFinite(medO) && medO > 0 ? Math.round(medO) : null;
+      if (minGold != null || mediaGold != null || minOrb != null || mediaOrb != null) {
+        miniMarketCache.itemPrices[id] = {
+          minGold,
+          mediaGold,
+          refGold: mediaGold ?? minGold,
+          minOrb,
+          mediaOrb,
+          refOrb: minOrb ?? mediaOrb,
+          anuncios: Number.isFinite(Number(r.anuncios)) ? Number(r.anuncios) : null,
+          unidades: Number.isFinite(Number(r.unidades)) ? Number(r.unidades) : null,
+          updatedAt: now,
+        };
+      }
+    }
+    if (allIds.size > 0) miniMarketCache.itemsSyncedAt = now;
+  } else if (evType === 'strategy-item-offers' && Number(evData.itemId) > 0) {
+    const itemId = Number(evData.itemId);
+    const moeda = evData.moeda === 'orb' ? 'orb' : 'gold';
+    const prev = Array.isArray(miniMarketCache.itemListingsByItemId[itemId]) ? miniMarketCache.itemListingsByItemId[itemId] : [];
+    const kept = prev.filter((x) => x.moeda !== moeda && now - (x.seenAt || 0) < 20 * 60_000);
+    const mapped = (Array.isArray(evData.linhas) ? evData.linhas : []).slice(0, 10).map((l) => ({
+      id: Number(l.id) || 0,
+      itemId,
+      moeda,
+      preco: Math.round(Number(l.preco) || 0),
+      qtd: Math.max(1, Math.round(Number(l.qtd) || 1)),
+      vendedor: String(l.vendedor || l.vendedorNick || l.nick || ''),
+      seenAt: now,
+    })).filter((x) => x.preco > 0);
+    miniMarketCache.itemListingsByItemId[itemId] = [...kept, ...mapped].slice(0, 16);
+  } else if (evType === 'market-packet' && Array.isArray(evData.linhas)) {
+    const pdx = getPokedexMap();
+    for (const l of evData.linhas) {
+      const f = l?.ficha;
+      if (!f || (l.tipo && l.tipo !== 'pokemon') || l.id == null) continue;
+      if (l.estado && l.estado !== 'aberto') continue;
+      const preco = Math.round(Number(l.preco) || 0);
+      if (!(preco > 0)) continue;
+      const moeda = l.moeda === 'orb' ? 'orb' : (l.moeda === 'gold' ? 'gold' : null);
+      if (!moeda) continue;
+      const sid = Number(f.speciesId) || 0;
+      const rec = {
+        id: Number(l.id),
+        speciesId: sid,
+        nome: String(f.nome || pdx[sid]?.name || `#${sid || '?'}`),
+        moeda,
+        preco,
+        level: Math.max(1, Math.round(Number(f.level) || 1)),
+        nota: Number.isFinite(Number(f.nota)) ? Math.round(Number(f.nota) * 100) / 100 : null,
+        potencia: Number(f.potencia) || 1,
+        shiny: !!f.shiny,
+        tmElemental: f.tmElemental || null,
+        tmAoe: !!f.tmAoe,
+        vendedor: String(l.vendedor || l.vendedorNick || l.nick || ''),
+        seenAt: now,
+      };
+      if (rec.shiny) {
+        miniMarketCache.shinyListingsById.set(String(rec.id), rec);
+        if (miniMarketCache.shinyListingsById.size > 80) {
+          miniMarketCache.shinyListingsById.delete(miniMarketCache.shinyListingsById.keys().next().value);
+        }
+      }
+      miniMarketCache.radarListingsById.set(String(rec.id), rec);
+      if (miniMarketCache.radarListingsById.size > 60) {
+        miniMarketCache.radarListingsById.delete(miniMarketCache.radarListingsById.keys().next().value);
+      }
+    }
+  }
+}
+
+function obterContaConectadaParaMercado(preferId = 'c1') {
+  const pref = accounts.get(preferId);
+  if (pref?.connected && pref?.telemetry?.wsReady && pref.view && !pref.view.webContents.isDestroyed()) return pref;
+  for (const s of ACCOUNT_SLOTS) {
+    const a = accounts.get(s.id);
+    if (a?.connected && a?.telemetry?.wsReady && a.view && !a.view.webContents.isDestroyed()) return a;
+  }
+  return null;
+}
+
 let strategyBroadcastTimer = null;
-function buildStrategySnapshot(routinesSnapOverride = null) {
-  if (IS_MINI) return null;
+function buildStrategySnapshot(routinesSnapOverride = null, { allowOnMini = false } = {}) {
+  if (IS_MINI && !allowOnMini) return null;
   const rout = routinesSnapOverride || buildCombinedRoutinesSnapshot();
-  const svc = flipServiceInstance || getFlipService();
-  const marketItemPrices = svc ? svc.getMarketItemPrices() : {};
-  const itemListingsByItemId = svc ? svc.getItemListingsMap() : {};
-  const shinyListings = svc ? svc.getShinyListings() : [];
+  const svc = !IS_MINI ? (flipServiceInstance || getFlipService()) : null;
+  const nowMs = Date.now();
+  const marketItemPrices = svc ? svc.getMarketItemPrices() : miniMarketCache.itemPrices;
+  const itemListingsByItemId = svc ? svc.getItemListingsMap() : miniMarketCache.itemListingsByItemId;
+  const shinyListings = svc
+    ? svc.getShinyListings()
+    : [...miniMarketCache.shinyListingsById.values()].filter((x) => nowMs - (x.seenAt || 0) < 20 * 60_000);
   const salesBySpecies = svc?.cache?.salesBySpecies || {};
   const pdx = getPokedexMap();
   const localEv = getLatestServerEventFromLocal();
   const evento = localEv?.active ? localEv : (remoteMiniEventXp?.evento?.active ? remoteMiniEventXp.evento : localEv);
-  const nowMs = Date.now();
   const catalog = huntsCatalogCache.length >= (remoteMiniEventXp?.huntsCatalog?.length || 0)
     ? huntsCatalogCache
     : (remoteMiniEventXp?.huntsCatalog || []);
@@ -2674,7 +2796,7 @@ function buildStrategySnapshot(routinesSnapOverride = null) {
   return {
     updatedAt: nowMs,
     config: strategyPlanner.normalizarConfigEstrategia(strategyConfig),
-    itemsSyncedAt: svc?.runtime?.itemsSyncedAt || null,
+    itemsSyncedAt: svc ? (svc.runtime?.itemsSyncedAt || null) : (miniMarketCache.itemsSyncedAt || null),
     scanStatus: { ...strategyScanStatus },
     goals,
     xpOptimizer,
@@ -2702,11 +2824,11 @@ function broadcastStrategyState(immediate = false, routinesSnapOverride = null) 
   }, 450);
 }
 
-function iniciarScanShinyEstrategico() {
-  if (IS_MINI || IS_SMOKE) return { ok: false, error: 'Indisponível neste modo.' };
-  const c1 = accounts.get('c1');
-  if (!c1?.connected || !c1?.telemetry?.wsReady || !c1.view || c1.view.webContents.isDestroyed()) {
-    return { ok: false, error: 'Conecte a Conta 1 (C1) no Deck para varrer ofertas Shiny ao vivo.' };
+function iniciarScanShinyEstrategico({ allowMini = false } = {}) {
+  if (IS_SMOKE || (IS_MINI && !allowMini)) return { ok: false, error: 'Indisponível neste modo.' };
+  const target = obterContaConectadaParaMercado('c1');
+  if (!target) {
+    return { ok: false, error: 'Nenhuma conta conectada com WebSocket ativo para varrer ofertas Shiny.' };
   }
   if (strategyScanTimer) {
     clearTimeout(strategyScanTimer);
@@ -2720,11 +2842,12 @@ function iniciarScanShinyEstrategico() {
     }
   }
   let idx = 0;
+  const accIdScan = target.id;
   strategyScanStatus = { running: true, progress: `0/${queue.length}`, lastAt: Date.now() };
   broadcastStrategyState(true);
 
   const step = () => {
-    const acc = accounts.get('c1');
+    const acc = accounts.get(accIdScan) || obterContaConectadaParaMercado('c1');
     if (!acc?.connected || !acc?.telemetry?.wsReady || !acc.view || acc.view.webContents.isDestroyed() || idx >= queue.length) {
       strategyScanTimer = null;
       strategyScanStatus = { running: false, progress: `${idx}/${queue.length}`, lastAt: Date.now() };
@@ -2747,7 +2870,7 @@ function iniciarScanShinyEstrategico() {
     strategyScanTimer = setTimeout(step, 3700);
   };
   step();
-  return { ok: true, queued: queue.length };
+  return { ok: true, queued: queue.length, accountId: accIdScan };
 }
 
 function broadcastRoutinesState() {
@@ -3995,18 +4118,71 @@ function desconectarConta(accountId) {
   return true;
 }
 
+function confirmarTransferenciaLocalSeProgresso(acc) {
+  if (!IS_MINI || !acc?.id || !acc?.telemetry?.wsReady) return;
+  const entry = miniTransferVerifyByAccount[acc.id];
+  if (!entry || entry.status !== 'pendente') return;
+  const lastProg = Number(acc.telemetry.lastProgressAt || 0);
+  if (lastProg > entry.startedAt && lastProg > entry.baselineProgressAt) {
+    const rt = getRoutineRuntime(acc.id);
+    const kindTxt = acc.telemetry.lastProgressKind || 'jogo';
+    entry.status = 'concluido';
+    entry.phase = 'confirmed';
+    entry.verifiedAt = Date.now();
+    entry.detail = `Farm confirmado: progresso real (${kindTxt}) observado em ${rt.nick || acc.id.toUpperCase()} no Mini-PC.`;
+    limparTimersTransferenciaConta(acc.id);
+    broadcastRoutinesState();
+  }
+}
+
+function recarregarSessaoParaMini(acc) {
+  if (!acc?.view || acc.view.webContents.isDestroyed()) return false;
+  const wc = acc.view.webContents;
+  acc.videoMode = 'headless';
+  acc.muted = true;
+  acc.autoEcoDone = false;
+  acc.autoEcoTries = 0;
+  if (acc.telemetry) {
+    acc.telemetry.wsReady = false;
+    acc.telemetry.hasBaselineState = false;
+    acc.telemetry.wsClosedAt = 0;
+    acc.telemetry.loginRequired = false;
+    acc.telemetry.captchaRequired = false;
+    acc.telemetry.connectedAt = Date.now();
+  }
+  sincronizarVisibilidadeContas();
+  const curUrl = String(wc.getURL() || '');
+  if (curUrl.startsWith(GAME_URL)) {
+    wc.reload();
+  } else {
+    wc.loadURL(GAME_URL).catch(() => {});
+  }
+  broadcastAccountsState();
+  return true;
+}
+
 function atualizarTelemetriaConta(acc, type, payload) {
   const t = acc.telemetry;
   const now = Date.now();
   if (type === 'ws-status') {
+    const prevReady = !!t.wsReady;
     t.wsReady = payload?.readyState === 1;
-    if (t.wsReady) t.lastWsMsgAt = now;
+    if (t.wsReady) {
+      t.lastWsMsgAt = now;
+      t.wsClosedAt = 0;
+    } else if (prevReady || payload?.readyState === 3) {
+      t.wsClosedAt = now;
+    }
   } else if (type === 'page-health' && payload && typeof payload === 'object') {
     t.loginRequired = !!payload.loginRequired;
     t.captchaRequired = !!payload.captchaRequired;
     if (payload.pageUrl) t.pageUrl = String(payload.pageUrl);
     if (Number(payload.lastWsMsgAt) > t.lastWsMsgAt) t.lastWsMsgAt = Number(payload.lastWsMsgAt);
-    if (typeof payload.wsReady === 'boolean') t.wsReady = payload.wsReady;
+    if (typeof payload.wsReady === 'boolean') {
+      if (t.wsReady && !payload.wsReady) t.wsClosedAt = now;
+      t.wsReady = payload.wsReady;
+      if (t.wsReady) t.wsClosedAt = 0;
+    }
     if (payload.initialized && t.wsReady) {
       t.loginRequired = false;
       t.captchaRequired = false;
@@ -4018,18 +4194,27 @@ function atualizarTelemetriaConta(acc, type, payload) {
     const oldNick = t.player.nick;
     const oldXp = Number(t.player.xp) || 0;
     const oldGold = Number(t.player.gold) || 0;
+    const oldLevel = Number(t.player.level) || 0;
     for (const k of ['nick', 'level', 'gold', 'diamonds', 'orbs', 'xp', 'xpNivel', 'xpProximo']) {
       if (payload[k] !== undefined && payload[k] !== null) t.player[k] = payload[k];
     }
     t.lastWsMsgAt = now;
-    const newXp = Number(t.player.xp) || 0;
-    const newGold = Number(t.player.gold) || 0;
-    if (newXp > oldXp) {
-      t.lastProgressAt = now;
-      t.lastProgressKind = 'xp';
-    } else if (newGold > oldGold) {
-      t.lastProgressAt = now;
-      t.lastProgressKind = 'gold';
+    if (type === 'player-state') {
+      // `welcome` apenas hidrata a foto inicial do servidor — nunca conta como progresso real de farm!
+      t.hasBaselineState = true;
+    } else if (t.hasBaselineState && t.wsReady) {
+      const newXp = Number(t.player.xp) || 0;
+      const newGold = Number(t.player.gold) || 0;
+      const newLevel = Number(t.player.level) || 0;
+      if (newXp > oldXp || newLevel > oldLevel) {
+        t.lastProgressAt = now;
+        t.lastProgressKind = 'xp';
+        confirmarTransferenciaLocalSeProgresso(acc);
+      } else if (newGold > oldGold) {
+        t.lastProgressAt = now;
+        t.lastProgressKind = 'gold';
+        confirmarTransferenciaLocalSeProgresso(acc);
+      }
     }
     if (t.player.nick) {
       t.loginRequired = false;
@@ -4059,8 +4244,11 @@ function atualizarTelemetriaConta(acc, type, payload) {
     }
   } else if (type === 'battle-events' && Array.isArray(payload)) {
     t.lastWsMsgAt = now;
-    t.lastProgressAt = now;
-    t.lastProgressKind = 'batalha';
+    if (t.wsReady && payload.length > 0) {
+      t.lastProgressAt = now;
+      t.lastProgressKind = 'batalha';
+      confirmarTransferenciaLocalSeProgresso(acc);
+    }
     for (const e of payload) {
       const tipo = e.tipo || e.ev;
       if (tipo === 'capturado') {
@@ -4240,8 +4428,11 @@ ipcMain.on('game:event', (ev, payload) => {
     }
   } else if (evType === 'item-drops' && Array.isArray(evData) && evData.length) {
     const rt = getRoutineRuntime(acc.id);
-    acc.telemetry.lastProgressAt = Date.now();
-    acc.telemetry.lastProgressKind = 'drop';
+    if (acc.telemetry.wsReady) {
+      acc.telemetry.lastProgressAt = Date.now();
+      acc.telemetry.lastProgressKind = 'drop';
+      confirmarTransferenciaLocalSeProgresso(acc);
+    }
     const firstDrop = evData[0];
     if (firstDrop && (firstDrop.nome || firstDrop.itemId)) {
       registrarEventoRecenteConta(acc, 'drop', `+${Number(firstDrop.qtd || 1)}x ${firstDrop.nome || `Item #${firstDrop.itemId}`}`);
@@ -4463,7 +4654,11 @@ ipcMain.on('game:event', (ev, payload) => {
       broadcastHouseSellerState();
     }
   }
-  if (!IS_MINI && flipServiceInstance) {
+  if (IS_MINI) {
+    if (evType === 'market-packet' || evType === 'flip-market-data' || evType === 'strategy-item-offers') {
+      ingestMiniMarketData(evType, evData);
+    }
+  } else if (flipServiceInstance) {
     if (evType === 'market-packet' && evData) {
       flipServiceInstance.onMarketPacket(evData);
       broadcastStrategyState(false);
@@ -5620,7 +5815,7 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
         persistirEstadoContasConfig();
         return { activeAccountId, accounts: getAccountsSnapshot() };
       },
-      runCommand: async ({ action, accountId, active, enabled } = {}) => {
+      runCommand: async ({ action, cmd, args, accountId, active, enabled } = {}) => {
         if (action === 'all-headless') {
           for (const a of accounts.values()) {
             a.videoMode = 'headless';
@@ -5673,7 +5868,24 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
           return { ok: true, reloaded, accounts: getAccountsSnapshot() };
         }
         const acc = getAccount(accountId || activeAccountId);
-        if (action === 'reload' && acc?.view && !acc.view.webContents.isDestroyed()) {
+        const ALLOWED_REMOTE_CMDS = new Set([
+          'select-hunt',
+          'set-automation',
+          'toggle-game-eco',
+          'set-game-eco',
+          'flip-fetch-items',
+          'flip-fetch-listings',
+          'strategy-fetch-item-offers',
+          'open-market-deal',
+        ]);
+        if (cmd && ALLOWED_REMOTE_CMDS.has(String(cmd)) && acc?.view && !acc.view.webContents.isDestroyed()) {
+          acc.view.webContents.send('game:command', String(cmd), args && typeof args === 'object' ? args : {});
+          return { ok: true, dispatched: String(cmd), accountId: acc.id };
+        }
+        if (action === 'reclaim-session' && acc?.view && !acc.view.webContents.isDestroyed()) {
+          recarregarSessaoParaMini(acc);
+          persistirEstadoContasConfig();
+        } else if (action === 'reload' && acc?.view && !acc.view.webContents.isDestroyed()) {
           acc.view.webContents.reload();
         } else if (action === 'toggle-eco' && acc?.view && !acc.view.webContents.isDestroyed()) {
           acc.autoEcoManualOff = !!acc.telemetry?.ecoActive;
@@ -5700,6 +5912,7 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
       handleEventXp: (body) => handleEventXpAction(body || {}, true),
       getMobileState: () => buildMobileState(),
       returnToMini: (accountId) => executarRetornoFarmParaMini(accountId),
+      mobileAction: (body) => handleMobileAction(body),
       handleRoutines: async (body = {}) => {
         const action = String(body?.action || '');
         const accId = String(body?.accountId || activeAccountId).toLowerCase();
@@ -5836,16 +6049,109 @@ async function sincronizarMiniPcEmSegundoPlano() {
   }
 }
 
+function buildMobileMarketSnapshot(strategySnap) {
+  const now = Date.now();
+  const svc = !IS_MINI ? flipServiceInstance : null;
+  let achadinhos = [];
+  if (svc) {
+    const flipSnap = svc.getSnapshot();
+    achadinhos = (flipSnap.opportunities || []).slice(0, 20).map((o) => ({
+      anuncioId: Number(o.anuncioId) || 0,
+      speciesId: Number(o.speciesId) || 0,
+      nome: String(o.speciesName || o.finalName || ''),
+      finalName: String(o.finalName || o.speciesName || ''),
+      level: Number(o.level) || 1,
+      nota: o.notaAtual != null ? Math.round(Number(o.notaAtual) * 100) / 100 : null,
+      potencia: Number(o.potencia) || 1,
+      shiny: false,
+      moeda: o.moeda === 'orb' ? 'orb' : 'gold',
+      preco: Math.round(Number(o.buyPrice) || 0),
+      discountPct: o.achadinho?.discountPct != null ? Math.round(Number(o.achadinho.discountPct)) : null,
+      netProfitGold: o.netProfitGold != null ? Math.round(Number(o.netProfitGold)) : null,
+      roiPct: o.roiPct != null ? Math.round(Number(o.roiPct)) : null,
+      tier: String(o.achadinho?.tier || 'OK'),
+      passesNota: !!o.passesNota,
+      motivo: String(o.motivoOportunidade || ''),
+      canBuyNow: !!(o.decision?.shouldBuy || (o.moeda === 'gold' && o.anuncioId > 0)),
+      source: 'flip',
+    }));
+  } else {
+    achadinhos = [...miniMarketCache.radarListingsById.values()]
+      .filter((x) => now - (x.seenAt || 0) < 20 * 60_000)
+      .slice(0, 20)
+      .map((r) => ({
+        anuncioId: r.id,
+        speciesId: r.speciesId,
+        nome: r.nome,
+        finalName: r.nome,
+        level: r.level,
+        nota: r.nota,
+        potencia: r.potencia,
+        shiny: !!r.shiny,
+        tmElemental: r.tmElemental || null,
+        tmAoe: !!r.tmAoe,
+        moeda: r.moeda,
+        preco: r.preco,
+        discountPct: null,
+        netProfitGold: null,
+        roiPct: null,
+        tier: r.shiny ? 'SHINY' : (r.tmElemental || r.tmAoe ? 'TM' : 'VITRINE'),
+        passesNota: r.nota == null ? true : r.nota >= 3.7,
+        motivo: r.shiny
+          ? `Shiny na vitrine (${r.vendedor || 'vendedor'})`
+          : (r.tmElemental ? `Com Z-Move ${r.tmElemental}` : (r.tmAoe ? 'Com TM AoE' : 'Oferta capturada na vitrine')),
+        canBuyNow: false,
+        source: 'vitrine',
+      }));
+  }
+
+  return {
+    itemsSyncedAt: strategySnap?.itemsSyncedAt || null,
+    scanStatus: strategySnap?.scanStatus || { running: false, progress: '' },
+    canBuyFlip: !IS_MINI && !!svc,
+    canOpenInDeck: !IS_MINI,
+    achadinhos,
+    zmove: strategySnap?.buyRadar?.zmove || null,
+    bikes: strategySnap?.buyRadar?.bikes || null,
+    shinyFarmers: strategySnap?.buyRadar?.shinyFarmers || null,
+  };
+}
+
 function buildMobileState() {
   const combined = buildCombinedRoutinesSnapshot();
   const localMetrics = getMetricsSnapshot();
+  const strategySnap = buildStrategySnapshot(combined, { allowOnMini: true });
+  const marketSnap = buildMobileMarketSnapshot(strategySnap);
+  const eventXpSnap = buildCombinedEventXpSnapshot();
+  const autoSellSnap = getAllAutoSellSnapshot();
+  const autoSellSummary = {};
+  for (const id of autosell.ALLOWED_AUTOSELL_ACCOUNTS) {
+    const e = autoSellSnap?.accounts?.[id];
+    if (e) {
+      autoSellSummary[id] = {
+        enabled: !!e.rule?.enabled,
+        usedSlots: Array.isArray(e.myListings) ? e.myListings.length : 0,
+        eligibleCount: Array.isArray(e.eligible) ? e.eligible.length : 0,
+        startPrice: e.rule?.startPrice || 50_000_000,
+        floorPrice: e.rule?.floorPrice || 5_000_000,
+      };
+    }
+  }
+
   const miniMetrics = IS_MINI ? {
     hostname: os.hostname(),
     mode: 'mini',
     ramMb: localMetrics.ramMb ?? null,
     cpuPct: localMetrics.cpuPct ?? null,
+    sysCpuPct: localMetrics.sysCpuPct ?? null,
+    tempC: localMetrics.tempC ?? null,
+    sysRamUsedMb: localMetrics.sysRamUsedMb ?? null,
+    sysRamTotalMb: localMetrics.sysRamTotalMb ?? null,
     lowPower: true,
   } : (remoteMiniRoutines?.miniMetrics || null);
+
+  // Resume drops raros recentes (últimos 25) para exibição mobile leve
+  const rareDrops = (combined.drops?.recent || []).filter((d) => d && d.isOutlandRare).slice(0, 25);
 
   return mobileStatus.montarEstadoMobile({
     isMini: IS_MINI,
@@ -5863,13 +6169,352 @@ function buildMobileState() {
       hostname: miniMetrics?.hostname || '',
       ramMb: miniMetrics?.ramMb ?? null,
       cpuPct: miniMetrics?.cpuPct ?? null,
+      sysCpuPct: miniMetrics?.sysCpuPct ?? null,
+      tempC: miniMetrics?.tempC ?? null,
+      sysRamUsedMb: miniMetrics?.sysRamUsedMb ?? null,
+      sysRamTotalMb: miniMetrics?.sysRamTotalMb ?? null,
       mode: miniMetrics?.mode || 'mini',
       lowPower: miniMetrics?.lowPower ?? true,
     },
     accounts: combined.accounts,
     transfers: miniTransferVerifyByAccount,
+    strategy: strategySnap,
+    market: marketSnap,
+    drops: {
+      recent: rareDrops,
+      totalRecentCount: rareDrops.length,
+    },
+    eventXp: {
+      enabled: !!eventXpSnap?.config?.enabled,
+      overrideMode: eventXpSnap?.config?.overrideMode || 'auto',
+      ruleMode: eventXpSnap?.config?.ruleMode || 'xp_gt_farm',
+      minXpPct: Number(eventXpSnap?.config?.minXpPct) || 20,
+      accounts: eventXpSnap?.accounts || {},
+    },
+    autoSell: autoSellSummary,
+    capabilities: {
+      canReturnToMini: IS_MINI || !!(remoteMiniConfig.endpoint && remoteMiniConfig.token),
+      canControlAutomations: true,
+      canSwitchZone: true,
+      canSyncMarket: true,
+      canBuyFlip: !IS_MINI && !!flipServiceInstance,
+      canOpenInDeck: !IS_MINI,
+      canPeekScreen: true,
+    },
     nowMs: Date.now(),
   });
+}
+
+async function dispatchGameCommandLocalOrMini(accId, cmd, args = {}) {
+  const id = String(accId || 'c1').toLowerCase();
+  const acc = accounts.get(id);
+  if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+    if (!acc.telemetry?.wsReady && cmd !== 'reload' && cmd !== 'toggle-game-eco') {
+      return { ok: false, error: `${id.toUpperCase()} está com WebSocket desconectado — tente recarregar a conta primeiro.` };
+    }
+    if (cmd === 'reload') {
+      acc.view.webContents.reload();
+    } else {
+      acc.view.webContents.send('game:command', cmd, args);
+    }
+    return { ok: true, host: IS_MINI ? 'mini-pc' : 'pc' };
+  }
+  if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+    const payload = cmd === 'reload'
+      ? { accountId: id, action: 'reload' }
+      : { accountId: id, cmd, args };
+    const r = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/command', 'POST', payload);
+    return { ok: !!r?.ok, host: 'mini-pc', error: r?.error || null };
+  }
+  return { ok: false, error: `Conta ${id.toUpperCase()} está offline.` };
+}
+
+async function handleMobileAction(body = {}) {
+  const action = String(body?.action || '').trim();
+  const accId = String(body?.accountId || 'c1').trim().toLowerCase();
+  const validAcc = ['c1', 'c2', 'c3', 'c4'].includes(accId);
+
+  if (action === 'return-to-mini') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    return executarRetornoFarmParaMini(accId);
+  }
+
+  if (action === 'return-stopped-to-mini') {
+    const st = buildMobileState();
+    const candidates = (st.accounts || [])
+      .filter((a) => a.host !== 'pc' && a.progressStatus !== 'farm_confirmado' && !a.transfer?.inFlight)
+      .map((a) => a.id);
+    if (!candidates.length) {
+      return { ok: true, confirmed: true, message: 'Todas as contas elegíveis já estão confirmadas ou em retomada no Mini-PC.', state: st };
+    }
+    const firstId = candidates[0];
+    await executarRetornoFarmParaMini(firstId);
+    candidates.slice(1).forEach((id, idx) => {
+      setTimeout(() => {
+        executarRetornoFarmParaMini(id).catch(() => {});
+      }, (idx + 1) * 4000);
+    });
+    return {
+      ok: true,
+      pending: true,
+      queued: candidates,
+      message: `Retomada escalonada enviada para ${candidates.map((x) => x.toUpperCase()).join(', ')} (4s entre contas) — aguarde 🟢 Farm confirmado.`,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'reload-account') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const r = await dispatchGameCommandLocalOrMini(accId, 'reload');
+    return {
+      ...r,
+      pending: !!r.ok,
+      confirmed: false,
+      message: r.ok ? `Recarga enviada para ${accId.toUpperCase()} — aguardando progresso real.` : r.error,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'disconnect-account') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    if (body?.confirmed !== true) {
+      return { ok: false, statusCode: 400, error: 'Confirmação explícita necessária para desconectar a conta.' };
+    }
+    const acc = accounts.get(accId);
+    if (acc?.connected) {
+      desconectarConta(accId);
+      persistirEstadoContasConfig();
+      return { ok: true, confirmed: true, message: `${accId.toUpperCase()} desconectada.`, state: buildMobileState() };
+    }
+    if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const r = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/disconnect', 'POST', { accountId: accId });
+      return { ok: !!r?.ok, confirmed: !!r?.ok, message: r?.ok ? `${accId.toUpperCase()} desconectada no Mini-PC.` : (r?.error || 'Falha'), state: buildMobileState() };
+    }
+    return { ok: false, error: `${accId.toUpperCase()} já está desconectada.`, state: buildMobileState() };
+  }
+
+  if (action === 'toggle-eco') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const r = await dispatchGameCommandLocalOrMini(accId, 'toggle-game-eco', {});
+    return { ...r, pending: !!r.ok, message: r.ok ? `Alternando Modo Eco/Ultra em ${accId.toUpperCase()}...` : r.error, state: buildMobileState() };
+  }
+
+  if (action === 'set-automation') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const rawPatch = body?.patch && typeof body.patch === 'object' ? body.patch : {};
+    const ALLOWED_AUTO = ['autoPotion', 'autoRevive', 'autoVoltarHunt', 'pvpAutoFila', 'autoBallAteCapturar', 'autoBallSemParar'];
+    const patch = {};
+    for (const k of ALLOWED_AUTO) {
+      if (typeof rawPatch[k] === 'boolean') patch[k] = rawPatch[k];
+    }
+    if (!Object.keys(patch).length) return { ok: false, statusCode: 400, error: 'Nenhuma opção de automação válida informada.' };
+    const r = await dispatchGameCommandLocalOrMini(accId, 'set-automation', patch);
+    return { ...r, pending: !!r.ok, message: r.ok ? `Automação enviada para ${accId.toUpperCase()} — sincronizando confirmação do jogo.` : r.error, state: buildMobileState() };
+  }
+
+  if (action === 'claim-battle-pass') {
+    const targets = body?.accountId ? (validAcc ? [accId] : []) : ACCOUNT_SLOTS.map((s) => s.id);
+    if (!targets.length) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const results = {};
+    for (const id of targets) results[id] = await acionarPasseConta(id);
+    broadcastRoutinesState();
+    const okCount = Object.values(results).filter((x) => x?.ok).length;
+    return {
+      ok: okCount > 0,
+      pending: okCount > 0,
+      results,
+      message: okCount > 0 ? `Pedido de resgate do Passe enviado para ${okCount} conta(s).` : 'Nenhuma conta elegível/conectada para resgatar Passe.',
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'check-idlehub-vote') {
+    const targets = body?.accountId ? (validAcc ? [accId] : []) : ACCOUNT_SLOTS.map((s) => s.id);
+    if (!targets.length) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    for (const id of targets) await verificarVotoIdleHubConta(id);
+    return { ok: true, pending: true, message: 'Verificação IdleHub solicitada.', state: buildMobileState() };
+  }
+
+  if (action === 'select-hunt') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const slug = String(body?.slug || '').trim();
+    if (!slug || !/^[a-z0-9_-]{2,48}$/i.test(slug)) {
+      return { ok: false, statusCode: 400, error: 'Zona/slug inválido.' };
+    }
+    const r = await dispatchGameCommandLocalOrMini(accId, 'select-hunt', { slug });
+    return {
+      ...r,
+      pending: !!r.ok,
+      confirmed: false,
+      message: r.ok ? `Mudança de zona (${slug}) enviada para ${accId.toUpperCase()} — confirme na zona exibida em instantes.` : r.error,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'set-event-xp') {
+    const sub = String(body?.subAction || 'toggle-enabled');
+    const r = await handleEventXpAction({
+      action: sub,
+      accountId: body?.accountId || undefined,
+      mode: body?.mode,
+      config: body?.config,
+    }, false);
+    return { ok: r?.ok !== false, confirmed: r?.ok !== false, message: 'Configuração de Evento XP atualizada.', error: r?.error || null, state: buildMobileState() };
+  }
+
+  if (action === 'autosell-action') {
+    const targetAcc = String(body?.accountId || 'c2').toLowerCase();
+    if (!autosell.ehContaPermitidaAutoVenda(targetAcc)) {
+      return { ok: false, statusCode: 400, error: 'Auto-Venda Outland é permitida apenas em C2 e C3.' };
+    }
+    const sub = String(body?.subAction || 'sync');
+    if (!['toggle-enabled', 'sync', 'step-now'].includes(sub)) {
+      return { ok: false, statusCode: 400, error: 'Ação de Auto-Venda inválida.' };
+    }
+    const r = await handleAutoSellAction({ action: sub, accountId: targetAcc });
+    return { ok: r?.ok !== false, message: `Auto-Venda ${targetAcc.toUpperCase()}: ação "${sub}" enviada.`, error: r?.error || null, state: buildMobileState() };
+  }
+
+  if (action === 'strategy-set-config') {
+    const patch = body?.config && typeof body.config === 'object' ? body.config : {};
+    strategyConfig = strategyPlanner.normalizarConfigEstrategia({
+      goals: {
+        ...strategyConfig.goals,
+        ...(patch.goals || {}),
+        zmove_tyra: { ...strategyConfig.goals.zmove_tyra, ...(patch.goals?.zmove_tyra || {}) },
+        bicicletas: { ...strategyConfig.goals.bicicletas, ...(patch.goals?.bicicletas || {}) },
+        xp_levels: {
+          ...strategyConfig.goals.xp_levels,
+          ...(patch.goals?.xp_levels || {}),
+          targets: { ...strategyConfig.goals.xp_levels.targets, ...(patch.goals?.xp_levels?.targets || {}) },
+        },
+        shiny_farmers: { ...strategyConfig.goals.shiny_farmers, ...(patch.goals?.shiny_farmers || {}) },
+        mega_tyra: { ...strategyConfig.goals.mega_tyra, ...(patch.goals?.mega_tyra || {}) },
+      },
+      outland: {
+        ...strategyConfig.outland,
+        ...(patch.outland || {}),
+        accountMinFarmPct: { ...strategyConfig.outland.accountMinFarmPct, ...(patch.outland?.accountMinFarmPct || {}) },
+      },
+      buyRadar: {
+        ...strategyConfig.buyRadar,
+        ...(patch.buyRadar || {}),
+      },
+    });
+    persistirEstadoContasConfig();
+    broadcastStrategyState(true);
+    return { ok: true, confirmed: true, message: 'Estratégia / Outland atualizada!', state: buildMobileState() };
+  }
+
+  if (action === 'market-sync-items') {
+    const target = obterContaConectadaParaMercado('c1');
+    if (!target) {
+      if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+        await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/command', 'POST', { accountId: 'c2', cmd: 'flip-fetch-items', args: { minGapMs: 2500 } });
+        return { ok: true, pending: true, message: 'Sincronização de mercado enviada ao Mini-PC.', state: buildMobileState() };
+      }
+      return { ok: false, error: 'Nenhuma conta online com WebSocket pronto para consultar market.itens.' };
+    }
+    if (!IS_MINI && flipServiceInstance) flipServiceInstance.runtime.itemsSyncedAt = 0;
+    target.view.webContents.send('game:command', 'flip-fetch-items', { minGapMs: 2500 });
+    setTimeout(() => {
+      if (target.view && !target.view.webContents.isDestroyed()) {
+        target.view.webContents.send('game:command', 'strategy-fetch-item-offers', { itemId: strategyPlanner.ITEM_IDS.ZMOVE_FRAG, moeda: 'orb' });
+      }
+    }, 3200);
+    setTimeout(() => {
+      if (target.view && !target.view.webContents.isDestroyed()) {
+        target.view.webContents.send('game:command', 'strategy-fetch-item-offers', { itemId: strategyPlanner.ITEM_IDS.ZMOVE_FRAG, moeda: 'gold' });
+      }
+    }, 6400);
+    return { ok: true, pending: true, message: `Consultando market.itens + Z-Move via ${target.id.toUpperCase()}...`, state: buildMobileState() };
+  }
+
+  if (action === 'market-scan-shiny') {
+    const r = iniciarScanShinyEstrategico({ allowMini: true });
+    return { ...r, pending: !!r.ok, message: r.ok ? `Varrendo ${r.queued} espécies Shiny Farmers via ${(r.accountId || 'c1').toUpperCase()} (somente alerta)...` : r.error, state: buildMobileState() };
+  }
+
+  if (action === 'market-scan-radar') {
+    const target = obterContaConectadaParaMercado('c1');
+    if (!target) return { ok: false, error: 'Nenhuma conta conectada para varrer a vitrine.' };
+    target.view.webContents.send('game:command', 'flip-fetch-listings', {
+      busca: String(body?.busca || '').trim().slice(0, 40),
+      moeda: body?.moeda === 'orb' ? 'orb' : 'gold',
+      ordem: 'recentes',
+      soShiny: !!body?.soShiny,
+      soP5: false,
+      pausarSeAberto: true,
+      minGapMs: 3000,
+    });
+    return { ok: true, pending: true, message: `Varrendo vitrine via ${target.id.toUpperCase()}...`, state: buildMobileState() };
+  }
+
+  if (action === 'market-open-deal') {
+    const deal = {
+      anuncioId: Number(body?.anuncioId) || 0,
+      nome: String(body?.nome || '').trim(),
+      speciesId: Number(body?.speciesId) || 0,
+      tipo: String(body?.tipo || 'pokemon').toLowerCase(),
+      itemId: Number(body?.itemId) || 0,
+      sourceAccountId: String(body?.accountId || 'c1').toLowerCase(),
+    };
+    if (!IS_MINI) {
+      const r = await abrirAnuncioNoMercadoMain(deal);
+      return { ...r, message: r?.ok ? (r.note || 'Anúncio aberto no Deck principal!') : (r?.error || 'Não foi possível abrir no Deck.'), state: buildMobileState() };
+    }
+    const target = obterContaConectadaParaMercado(deal.sourceAccountId);
+    if (!target) return { ok: false, error: 'Nenhuma conta conectada no Mini-PC para abrir no Mercado.' };
+    target.view.webContents.send('game:command', 'open-market-deal', deal);
+    return { ok: true, pending: true, message: `Comando "Ver" enviado para ${target.id.toUpperCase()} no Mini-PC (use "Ver Tela" se quiser visualizar).`, state: buildMobileState() };
+  }
+
+  if (action === 'flip-buy') {
+    if (body?.confirmed !== true) {
+      return { ok: false, statusCode: 400, error: 'Compra bloqueada: confirmação explícita obrigatória.' };
+    }
+    if (IS_MINI || !flipServiceInstance) {
+      return { ok: false, statusCode: 400, error: 'Compra direta Flip disponível quando acessado pelo PC Principal (com C1 no Deck).' };
+    }
+    const anuncioId = Number(body?.anuncioId) || 0;
+    if (anuncioId <= 0) return { ok: false, statusCode: 400, error: 'Anúncio inválido.' };
+    const r = flipServiceInstance.buyOpportunityManual(anuncioId);
+    return {
+      ...r,
+      confirmed: false,
+      pending: !!r?.ok,
+      message: r?.ok ? `Pedido de compra #${anuncioId} enviado à C1 — aguardando confirmação do servidor.` : (r?.error || 'Falha ao enviar compra.'),
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'clean-cache') {
+    if (IS_MINI) {
+      await limparCacheHttpParticoes();
+      return { ok: true, confirmed: true, message: 'Cache HTTP limpo no Mini-PC (sessões preservadas).', state: buildMobileState() };
+    }
+    if (remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const r = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/command', 'POST', { action: 'clean-cache' });
+      return { ok: !!r?.ok, confirmed: !!r?.ok, message: r?.ok ? 'Cache HTTP limpo no Mini-PC.' : (r?.error || 'Falha'), state: buildMobileState() };
+    }
+    await limparCacheHttpParticoes();
+    return { ok: true, confirmed: true, message: 'Cache HTTP limpo localmente.', state: buildMobileState() };
+  }
+
+  if (action === 'peek-snapshot') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const acc = accounts.get(accId);
+    if (acc?.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+      const snap = await capturarSnapshotConta(accId);
+      return snap;
+    }
+    if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      return lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, `/api/snapshot?accountId=${encodeURIComponent(accId)}`, 'GET', null, 8000);
+    }
+    return { ok: false, error: `${accId.toUpperCase()} está offline.` };
+  }
+
+  return { ok: false, statusCode: 400, error: `Ação móvel desconhecida: ${action}` };
 }
 
 function iniciarVerificacaoLocalMini(accountId, baselineProgressAt = 0) {
@@ -5919,7 +6564,10 @@ function iniciarVerificacaoLocalMini(accountId, baselineProgressAt = 0) {
       broadcastRoutinesState();
       return;
     }
-    const progressed = lastProg > entry.startedAt && lastProg > entry.baselineProgressAt && (Date.now() - lastProg) <= mobileStatus.PROGRESS_FRESH_MS;
+    const progressed = !!acc?.telemetry?.wsReady
+      && lastProg > entry.startedAt
+      && lastProg > entry.baselineProgressAt
+      && (Date.now() - lastProg) <= mobileStatus.PROGRESS_FRESH_MS;
     if (progressed) {
       entry.status = 'concluido';
       entry.phase = 'confirmed';
@@ -5929,18 +6577,30 @@ function iniciarVerificacaoLocalMini(accountId, baselineProgressAt = 0) {
       broadcastRoutinesState();
       return;
     }
+    // Se na checagem intermediária (28s) o WS caiu/não abriu (ex: aba do celular ainda estava fechando), faz 1 nova retomada automática
+    if (idx === 2 && !entry.autoRetried && !acc?.telemetry?.wsReady) {
+      entry.autoRetried = true;
+      recarregarSessaoParaMini(acc);
+      entry.detail = `Tentativa 2: reconectando sessão de ${code} no Mini-PC (certifique-se de ter fechado a aba do PokeIdle no celular)...`;
+      broadcastRoutinesState();
+      return;
+    }
     if (isLast) {
-      entry.status = h?.state === 'ws_offline' ? 'falha' : 'atencao';
-      entry.phase = h?.state === 'ws_offline' ? 'ws_offline' : 'awaiting_progress';
-      entry.detail = h?.state === 'ws_offline'
-        ? (h.detail || `${code} não abriu WebSocket no Mini-PC.`)
-        : `Jogo conectado em ${rt.nick || code}, mas sem progresso real (XP/Gold/batalha) em 70s.`;
+      entry.status = h?.state === 'ws_offline' || !acc?.telemetry?.wsReady ? 'falha' : 'atencao';
+      entry.phase = !acc?.telemetry?.wsReady ? 'ws_offline' : 'awaiting_progress';
+      entry.detail = !acc?.telemetry?.wsReady
+        ? `${code} não manteve WebSocket no Mini-PC — verifique se fechou a aba do jogo no celular (ou abra Ver Tela) e tente novamente.`
+        : (rt.noCentro
+          ? `${rt.nick || code} está conectado no Centro Pokémon (sem farm ativo) — volte para a hunt na aba Controle.`
+          : `Jogo conectado em ${rt.nick || code}, mas sem progresso real (XP/Gold/batalha) em 70s.`);
       limparTimersTransferenciaConta(accountId);
       broadcastRoutinesState();
       return;
     }
     if (acc?.telemetry?.wsReady) {
-      entry.detail = `Jogo aberto em ${rt.nick || code} — aguardando progresso real (XP/Gold/batalha)...`;
+      entry.detail = rt.noCentro
+        ? `Conectado em ${rt.nick || code} (Centro Pokémon) — aguardando voltar para a hunt e gerar progresso real...`
+        : `Jogo conectado em ${rt.nick || code} — aguardando progresso real (XP/Gold/batalha)...`;
     }
     broadcastRoutinesState();
   }, ms));
@@ -6024,7 +6684,8 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baseline
       return;
     }
 
-    const progressedAfterTransfer = lastProg > entry.startedAt
+    const progressedAfterTransfer = !!rem?.wsReady
+      && lastProg > entry.startedAt
       && lastProg > entry.baselineProgressAt
       && (Date.now() - lastProg) <= mobileStatus.PROGRESS_FRESH_MS;
 
@@ -6039,6 +6700,14 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baseline
       if (accountId === 'c1' && rem.pvpAutoFila === false) {
         notificarAlertaMiniPc(accountId, 'pvp_auto_off', '⚠️ C1 no Mini-PC com Fila PvP OFF', 'Farm ativo, mas Fila Automática PvP está desligada.', false);
       }
+      broadcastRoutinesState();
+      return;
+    }
+
+    if (idx === 2 && !entry.autoRetried && !rem?.wsReady) {
+      entry.autoRetried = true;
+      await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reclaim-session', accountId }).catch(() => {});
+      entry.detail = `Tentativa 2: reconectando sessão de ${code} no Mini-PC (verifique se fechou a aba do jogo no celular)...`;
       broadcastRoutinesState();
       return;
     }
@@ -6071,7 +6740,8 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baseline
   }, ms));
 }
 
-async function executarTransferenciaParaMini(accountId, endpoint, token) {
+async function executarTransferenciaParaMini(accountId, endpoint, token, opts = {}) {
+  const forceReload = !!opts.forceReload;
   if (!accounts.has(accountId)) return { ok: false, statusCode: 400, error: 'Conta inválida' };
   const existing = miniTransferVerifyByAccount[accountId];
   if (mobileReturnInFlightByAccount.has(accountId) || (existing?.status === 'pendente' && (Date.now() - (existing.startedAt || 0)) < mobileStatus.TRANSFER_STALE_MS)) {
@@ -6126,14 +6796,18 @@ async function executarTransferenciaParaMini(accountId, endpoint, token) {
     const remPingAcc = Array.isArray(ping?.accounts) ? ping.accounts.find((a) => a.id === accountId) : null;
     const remAlreadyConnected = !!remPingAcc?.connected;
     if (!wasLocalConnected && remAlreadyConnected) {
-      await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'video-headless', accountId }).catch(() => {});
-      const remHealth = remPingAcc?.health?.state || '';
-      const remLastProg = Number(remPingAcc?.telemetry?.lastProgressAt || remBefore?.lastProgressAt || 0);
-      const staleOnMini = !remLastProg || (Date.now() - remLastProg) > mobileStatus.PROGRESS_FRESH_MS;
-      if (staleOnMini || remHealth === 'ws_offline' || remHealth === 'stalled' || remHealth === 'need_login') {
-        r = await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reload', accountId });
+      if (forceReload) {
+        r = await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reclaim-session', accountId });
       } else {
-        r = { ok: true, reloaded: false, alreadyConnected: true };
+        await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'video-headless', accountId }).catch(() => {});
+        const remHealth = remPingAcc?.health?.state || '';
+        const remLastProg = Number(remPingAcc?.telemetry?.lastProgressAt || remBefore?.lastProgressAt || 0);
+        const staleOnMini = !remLastProg || (Date.now() - remLastProg) > mobileStatus.PROGRESS_FRESH_MS;
+        if (staleOnMini || !remPingAcc?.telemetry?.wsReady || remHealth === 'ws_offline' || remHealth === 'stalled' || remHealth === 'need_login') {
+          r = await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reclaim-session', accountId });
+        } else {
+          r = { ok: true, reloaded: false, alreadyConnected: true };
+        }
       }
     } else {
       r = await lanBridge.callLanApi(endpoint, token, '/api/connect', 'POST', {
@@ -6176,7 +6850,7 @@ async function executarRetornoFarmParaMini(accountId) {
     if (!remoteMiniConfig.endpoint || !remoteMiniConfig.token) {
       return { ok: false, statusCode: 400, error: 'Mini-PC não configurado no PC Principal (configure IP e Token na aba Mini-PC).' };
     }
-    const r = await executarTransferenciaParaMini(accountId, remoteMiniConfig.endpoint, remoteMiniConfig.token);
+    const r = await executarTransferenciaParaMini(accountId, remoteMiniConfig.endpoint, remoteMiniConfig.token, { forceReload: true });
     return { ...r, state: buildMobileState() };
   }
 
@@ -6200,14 +6874,9 @@ async function executarRetornoFarmParaMini(accountId) {
       await conectarConta(accountId, { makeActive: false, videoMode: 'headless', muted: true });
       persistirEstadoContasConfig();
     } else {
-      acc.videoMode = 'headless';
-      acc.muted = true;
-      sincronizarVisibilidadeContas();
+      // Sempre força retomada limpa da sessão no Mini-PC (ex.: usuário acabou de jogar em outra aba do celular e fechou a aba)
+      recarregarSessaoParaMini(acc);
       persistirEstadoContasConfig();
-      const stale = !baselineProgressAt || (Date.now() - baselineProgressAt) > mobileStatus.PROGRESS_FRESH_MS;
-      if (!acc.telemetry?.wsReady || stale || acc.telemetry?.loginRequired) {
-        acc.view.webContents.reload();
-      }
     }
     iniciarVerificacaoLocalMini(accountId, baselineProgressAt);
     return {

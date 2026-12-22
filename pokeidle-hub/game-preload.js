@@ -2305,9 +2305,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           postToPreload('ws-status', { readyState: 1 });
           emitirSaudePagina(true);
         });
-        ws.addEventListener('close', () => {
+        ws.addEventListener('close', (ev) => {
           if (activeSocket === ws) activeSocket = null;
-          postToPreload('ws-status', { readyState: 3 });
+          postToPreload('ws-status', {
+            readyState: 3,
+            code: Number(ev?.code) || 0,
+            reason: String(ev?.reason || '').slice(0, 120),
+          });
           emitirSaudePagina(true);
         });
         ws.addEventListener('message', (ev) => {

@@ -52,6 +52,10 @@ async function run() {
         accounts: [{ id: 'c1', progressStatus: 'nao_confirmado' }],
       }),
       returnToMini: (accountId) => ({ ok: true, accountId, duplicate: false }),
+      mobileAction: (body) => {
+        if (body.action === 'flip-buy' && body.confirmed !== true) return { ok: false, statusCode: 400, error: 'Confirmação obrigatória' };
+        return { ok: true, action: body.action, pending: true };
+      },
     },
   });
 
@@ -140,6 +144,14 @@ async function run() {
     const mobRet = await lan.callLanApi(endpoint, secret, '/api/mobile/return-to-mini', 'POST', { accountId: 'c2' });
     assert.strictEqual(mobRet.ok, true);
     assert.strictEqual(mobRet.accountId, 'c2');
+
+    const mobActUnauth = await lan.callLanApi(endpoint, 'wrong-token', '/api/mobile/action', 'POST', { action: 'clean-cache' });
+    assert.strictEqual(mobActUnauth.ok, false);
+    const mobActBuyBlocked = await lan.callLanApi(endpoint, secret, '/api/mobile/action', 'POST', { action: 'flip-buy', anuncioId: 1 });
+    assert.strictEqual(mobActBuyBlocked.ok, false);
+    const mobActOk = await lan.callLanApi(endpoint, secret, '/api/mobile/action', 'POST', { action: 'clean-cache' });
+    assert.strictEqual(mobActOk.ok, true);
+    assert.strictEqual(mobActOk.action, 'clean-cache');
 
     // Helpers de rede / Tailscale (URL fixa fora de casa sem mudar ao reiniciar)
     assert.strictEqual(lan.isTailscaleIp('100.64.0.1'), true);

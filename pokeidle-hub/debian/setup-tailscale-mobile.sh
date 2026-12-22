@@ -34,7 +34,11 @@ fi
 
 echo "[4/4] Configurando rota HTTPS privada fixa (tailscale serve -> 127.0.0.1:$PORT)..."
 SERVE_OK=0
-if sudo tailscale serve --bg "$PORT" >/dev/null 2>&1; then
+if command -v timeout >/dev/null 2>&1; then
+  if timeout 12 sudo tailscale serve --bg "$PORT" 2>&1; then
+    SERVE_OK=1
+  fi
+elif sudo tailscale serve --bg "$PORT" 2>&1; then
   SERVE_OK=1
 fi
 

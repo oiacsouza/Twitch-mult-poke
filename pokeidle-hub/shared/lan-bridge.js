@@ -344,6 +344,16 @@ function createLanServer({ port = 4789, host = '0.0.0.0', token, handlers }) {
         return sendJson(res, status, { ok: r?.ok !== false, ...r });
       }
 
+      if (req.method === 'POST' && pathname === '/api/mobile/action') {
+        if (!handlers.mobileAction) {
+          return sendJson(res, 404, { ok: false, error: 'Ações móveis indisponíveis neste host' });
+        }
+        const body = await readJsonBody(req);
+        const r = await handlers.mobileAction(body);
+        const status = r?.ok === false ? (Number(r.statusCode) || 400) : 200;
+        return sendJson(res, status, { ok: r?.ok !== false, ...r });
+      }
+
       return sendJson(res, 404, { ok: false, error: 'Endpoint não encontrado' });
     } catch (e) {
       const status = Number(e?.statusCode) || 500;
