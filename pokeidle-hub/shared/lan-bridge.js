@@ -5,30 +5,32 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 
 const MOBILE_DIR = path.join(__dirname, '..', 'mobile');
 const MOBILE_STATIC_FILES = {
   '/mobile': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/mobile/': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/mobile/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/mobile/mobile.css': { file: 'mobile.css', type: 'text/css; charset=utf-8' },
   '/mobile/mobile.js': { file: 'mobile.js', type: 'application/javascript; charset=utf-8' },
   '/mobile/manifest.json': { file: 'manifest.json', type: 'application/manifest+json; charset=utf-8' },
   '/mobile/icon.svg': { file: 'icon.svg', type: 'image/svg+xml' },
 };
 
-function sendMobileStatic(res, entry) {
+function sendMobileStatic(res, entry, headOnly = false) {
   const fullPath = path.join(MOBILE_DIR, entry.file);
   try {
     const content = fs.readFileSync(fullPath);
     res.writeHead(200, {
       'Content-Type': entry.type,
+      'Content-Length': content.length,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'",
     });
-    res.end(content);
+    res.end(headOnly ? undefined : content);
   } catch {
     sendJson(res, 404, { ok: false, error: 'Asset mobile não encontrado' });
   }
@@ -69,25 +71,74 @@ function getLanIps() {
 }
 
 let tailscaleCache = { at: 0, port: 0, info: null };
+let tailscaleRefreshInFlight = false;
 
-/**
- * Detecta Tailscale local (IP fixo 100.x + DNS/HTTPS via `tailscale serve`) com cache de 60s.
- * Levíssimo: não roda em loop nem cria daemon; falha silenciosamente se Tailscale não estiver instalado.
- */
-function detectTailscaleInfo(port = 4789, force = false) {
-  const now = Date.now();
-  const p = Number(port) || 4789;
-  if (!force && tailscaleCache.info && tailscaleCache.port === p && now - tailscaleCache.at < 60_000) {
-    return tailscaleCache.info;
-  }
+function buildFallbackTailscaleInfo() {
   const { tailscaleIps } = getNetworkAddresses();
-  const info = {
+  return {
     installed: false,
     online: tailscaleIps.length > 0,
     ip: tailscaleIps[0] || '',
     dnsName: '',
     serveActive: false,
   };
+}
+
+/**
+ * Atualiza cache do Tailscale em segundo plano sem bloquear o event loop do Electron.
+ */
+function refreshTailscaleInfoAsync(port = 4789) {
+  const p = Number(port) || 4789;
+  if (tailscaleRefreshInFlight) return;
+  tailscaleRefreshInFlight = true;
+  const info = buildFallbackTailscaleInfo();
+  execFile('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 1500, windowsHide: true }, (err, stdout) => {
+    if (err || !stdout) {
+      tailscaleCache = { at: Date.now(), port: p, info };
+      tailscaleRefreshInFlight = false;
+      return;
+    }
+    try {
+      const parsed = JSON.parse(stdout || '{}');
+      info.installed = true;
+      const self = parsed?.Self || {};
+      const state = String(parsed?.BackendState || '');
+      info.online = state === 'Running' || info.online;
+      const tsIps = Array.isArray(self.TailscaleIPs) ? self.TailscaleIPs.filter((x) => /^\d+\./.test(String(x))) : [];
+      if (tsIps[0]) info.ip = tsIps[0];
+      const dns = String(self.DNSName || '').replace(/\.+$/, '');
+      if (dns) info.dnsName = dns;
+    } catch {}
+    if (info.online && info.dnsName) {
+      execFile('tailscale', ['serve', 'status', '--json'], { encoding: 'utf8', timeout: 1500, windowsHide: true }, (err2, serveRaw) => {
+        if (!err2 && serveRaw && (serveRaw.includes(`:${p}`) || serveRaw.includes(`127.0.0.1:${p}`) || serveRaw.includes(`localhost:${p}`))) {
+          info.serveActive = true;
+        }
+        tailscaleCache = { at: Date.now(), port: p, info };
+        tailscaleRefreshInFlight = false;
+      });
+    } else {
+      tailscaleCache = { at: Date.now(), port: p, info };
+      tailscaleRefreshInFlight = false;
+    }
+  });
+}
+
+/**
+ * Detecta Tailscale local (IP fixo 100.x + DNS/HTTPS via `tailscale serve`) com cache de 60s.
+ * Quando `nonBlocking = true`, retorna o cache/IP de rede imediatamente e atualiza o CLI em background.
+ */
+function detectTailscaleInfo(port = 4789, force = false, { nonBlocking = false } = {}) {
+  const now = Date.now();
+  const p = Number(port) || 4789;
+  if (!force && tailscaleCache.info && tailscaleCache.port === p && now - tailscaleCache.at < 60_000) {
+    return tailscaleCache.info;
+  }
+  if (nonBlocking) {
+    refreshTailscaleInfoAsync(p);
+    return (tailscaleCache.info && tailscaleCache.port === p) ? tailscaleCache.info : buildFallbackTailscaleInfo();
+  }
+  const info = buildFallbackTailscaleInfo();
   try {
     const raw = execFileSync('tailscale', ['status', '--json'], {
       encoding: 'utf8',
@@ -222,12 +273,12 @@ function createLanServer({ port = 4789, host = '0.0.0.0', token, handlers }) {
       const pathname = urlObj.pathname;
 
       // Painel móvel estático (shell HTML/CSS/JS sem segredos; dados só via /api/* autenticado).
-      if (req.method === 'GET' && pathname === '/') {
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/') {
         res.writeHead(302, { Location: '/mobile', 'Cache-Control': 'no-store' });
         return res.end();
       }
-      if (req.method === 'GET' && MOBILE_STATIC_FILES[pathname]) {
-        return sendMobileStatic(res, MOBILE_STATIC_FILES[pathname]);
+      if ((req.method === 'GET' || req.method === 'HEAD') && MOBILE_STATIC_FILES[pathname]) {
+        return sendMobileStatic(res, MOBILE_STATIC_FILES[pathname], req.method === 'HEAD');
       }
 
       const reqToken = req.headers['x-hub-token'] || String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
@@ -255,7 +306,8 @@ function createLanServer({ port = 4789, host = '0.0.0.0', token, handlers }) {
       if (req.method === 'POST' && pathname === '/api/command') {
         const body = await readJsonBody(req);
         const resCmd = await handlers.runCommand(body);
-        return sendJson(res, 200, { ok: true, ...resCmd });
+        const status = resCmd?.ok === false ? (Number(resCmd.statusCode) || 400) : 200;
+        return sendJson(res, status, { ok: resCmd?.ok !== false, ...resCmd });
       }
 
       if (req.method === 'GET' && pathname === '/api/snapshot') {
@@ -433,6 +485,7 @@ module.exports = {
   getNetworkAddresses,
   getLanIps,
   detectTailscaleInfo,
+  refreshTailscaleInfoAsync,
   buildMobileUrls,
   generateToken,
   createLanServer,

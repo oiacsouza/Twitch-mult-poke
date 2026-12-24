@@ -438,12 +438,15 @@
               <div class="stat-mini"><b id="f-bosses">0</b><span>Bosses</span></div>
               <div class="stat-mini"><b id="f-tokens">0</b><span>Tokens</span></div>
             </div>
-            <div class="row between" style="margin-top:9px;">
+            <div class="row between" style="margin-top:9px; gap:6px;">
               <label class="row">
                 <span class="muted">Meta Nível</span>
-                <input id="inp-target-lv" type="number" min="1" value="3100" style="width:78px;">
+                <input id="inp-target-lv" type="number" min="1" value="3100" style="width:74px;">
               </label>
-              <span class="muted" id="f-meta-status">Faltam -- níveis</span>
+              <div class="row" style="gap:5px;">
+                <span class="muted" id="f-meta-status">Faltam -- níveis</span>
+                <button type="button" id="btn-farm-open-xp-calc" class="sm cyan" title="Simular tempo até qualquer nível com seu XP atual e eventos">⏱️ Simular</button>
+              </div>
             </div>
           </div>
 
@@ -662,8 +665,14 @@
           </details>
         </div>
 
-        <!-- ABA 3: ANALISADOR, CALCULADORA & COMPARADOR A x B -->
+        <!-- ABA 3: ANALISADOR, CALCULADORA PvP, TEMPO P/ NÍVEL & COMPARADOR A x B -->
         <div class="tab-pane" id="tab-calc">
+          <div class="calc-subtabs" id="calc-subtabs">
+            <button type="button" class="chip-filter active" data-calc-sub="pvp">⚔️ Simulador PvP</button>
+            <button type="button" class="chip-filter" data-calc-sub="xp">⏱️ Tempo p/ Nível (XP)</button>
+          </div>
+
+          <div class="calc-subpane active" id="calc-sub-pvp">
           <div class="card">
             <div class="card-head">
               <span class="card-title">Análise Rápida (Clipboard)</span>
@@ -688,21 +697,42 @@
             <div class="card-head">
               <span class="card-title">Simulador PvP &amp; Outland</span>
               <div class="row">
-                <button id="btn-pin-a" class="sm" title="Fixar simulação atual no slot A">Fixar A</button>
-                <button id="btn-pin-b" class="sm" title="Fixar simulação atual no slot B">Fixar B</button>
+                <button id="btn-pin-a" class="sm" title="Fixar evolução e nível alvo atuais no slot A">Fixar A</button>
+                <button id="btn-pin-b" class="sm" title="Fixar evolução e nível alvo atuais no slot B">Fixar B</button>
               </div>
             </div>
             <div class="form-grid">
               <label class="field full">
-                <span>Espécie</span>
-                <input id="c-busca" type="text" list="dex-datalist" placeholder="Digite o nome...">
+                <span>Espécie (base ou final)</span>
+                <input id="c-busca" type="text" list="dex-datalist" placeholder="Digite o nome ou cole a ficha acima...">
                 <datalist id="dex-datalist"></datalist>
               </label>
-              <label class="field"><span>Nível</span><input id="c-lv" type="number" min="1" value="1500"></label>
+              <label class="field full">
+                <span>Simular evoluído como</span>
+                <select id="c-evo-target"></select>
+              </label>
+              <label class="field"><span>Nível Atual</span><input id="c-lv" type="number" min="1" value="1500"></label>
+              <label class="field"><span>Nível Alvo PvP</span><input id="c-target-lv" type="number" min="1" value="1500"></label>
+              <div class="field full">
+                <div class="row between" style="gap:4px;">
+                  <span>Atalhos de Nível Alvo</span>
+                  <div class="calc-lv-presets" id="calc-lv-presets">
+                    <button type="button" class="sm ghost calc-lv-btn active" data-lv-preset="actual">Atual</button>
+                    <button type="button" class="sm ghost calc-lv-btn" data-lv-preset="1500">1500</button>
+                    <button type="button" class="sm ghost calc-lv-btn" data-lv-preset="3000">3000</button>
+                    <button type="button" class="sm ghost calc-lv-btn" data-lv-preset="4000">4000</button>
+                    <button type="button" class="sm ghost calc-lv-btn" data-lv-preset="5000">5000</button>
+                  </div>
+                </div>
+              </div>
               <label class="field"><span>Potência (1–5)</span><input id="c-pot" type="number" min="1" max="5" value="1"></label>
-              <label class="field"><span>Qualidade</span><input id="c-qual" type="number" min="0.8" max="1.8" step="0.01" value="1.35"></label>
+              <label class="field"><span>Qualidade</span><input id="c-qual" type="number" min="0.8" max="1.8" step="0.001" value="1.35"></label>
               <label class="field"><span>Shiny</span>
                 <select id="c-shiny"><option value="0">Não</option><option value="1">Sim (×3)</option></select>
+              </label>
+              <label class="field" style="justify-content:flex-end;">
+                <span>TM Elemental</span>
+                <label class="chk" style="min-height:28px;"><input id="c-zmove" type="checkbox"><span>Com Z-Move (1800)</span></label>
               </label>
               <label class="field"><span>IV HP</span><input id="c-iv-hp" type="number" min="1" max="32" value="20"></label>
               <label class="field"><span>IV ATK</span><input id="c-iv-atk" type="number" min="1" max="32" value="20"></label>
@@ -711,6 +741,25 @@
               <label class="field"><span>IV SP.DEF</span><input id="c-iv-spd2" type="number" min="1" max="32" value="20"></label>
               <label class="field"><span>IV SPD</span><input id="c-iv-vel" type="number" min="1" max="32" value="20"></label>
             </div>
+            <details class="card-fold" id="fold-calc-refino" style="margin-top:7px;">
+              <summary>
+                <span class="row"><span class="fold-chevron">▶</span> Refino (+N na base)</span>
+                <span class="badge" id="calc-ref-badge">+0</span>
+              </summary>
+              <div class="fold-body">
+                <div class="calc-ref-grid">
+                  <label class="field"><span>Ref HP</span><input id="c-ref-hp" type="number" min="0" max="50" value="0"></label>
+                  <label class="field"><span>Ref ATK</span><input id="c-ref-atk" type="number" min="0" max="50" value="0"></label>
+                  <label class="field"><span>Ref DEF</span><input id="c-ref-def" type="number" min="0" max="50" value="0"></label>
+                  <label class="field"><span>Ref SP.A</span><input id="c-ref-spa" type="number" min="0" max="50" value="0"></label>
+                  <label class="field"><span>Ref SP.D</span><input id="c-ref-spd2" type="number" min="0" max="50" value="0"></label>
+                </div>
+                <div class="row between" style="margin-top:5px;">
+                  <span class="muted">Refino soma na base antes de IV/Qualidade/Shiny (SPD não usa refino).</span>
+                  <button type="button" id="btn-calc-ref-clear" class="sm ghost">Zerar</button>
+                </div>
+              </div>
+            </details>
             <div id="calc-result" style="margin-top:8px;"></div>
           </div>
 
@@ -720,6 +769,102 @@
               <button id="btn-swap-ab" class="sm ghost">⇄ Inverter</button>
             </div>
             <div id="cmp-ab-box" class="muted">Fixe um Pokémon em A e outro em B para comparar lado a lado.</div>
+          </div>
+          </div>
+
+          <div class="calc-subpane" id="calc-sub-xp">
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">⏱️ Calculadora de Tempo p/ Nível</span>
+                <button type="button" id="btn-xpcalc-sync" class="sm primary" title="Puxa nível atual, XP/h recente e evento ativo do jogo">📡 Usar ao vivo</button>
+              </div>
+              <div id="xpcalc-event-banner" class="xpcalc-ev-banner muted">
+                Verificando evento XP ativo no servidor...
+              </div>
+              <div class="form-grid">
+                <label class="field full">
+                  <span>Conta ou Pokémon (ao vivo · PC ou Mini-PC)</span>
+                  <select id="xpcalc-source">
+                    <option value="acc:c1">C1 Principal (Treinador)</option>
+                    <option value="acc:c2">C2 Outland (Treinador)</option>
+                    <option value="acc:c3">C3 Outland (Treinador)</option>
+                    <option value="acc:c4">C4 Shiny (Treinador)</option>
+                    <option value="manual">Manual (digitar livre)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Nível Atual</span>
+                  <input id="xpcalc-cur-lv" type="number" min="1" value="3000">
+                </label>
+                <label class="field">
+                  <span>Nível Alvo</span>
+                  <input id="xpcalc-tgt-lv" type="number" min="2" value="3500">
+                </label>
+                <div class="field full">
+                  <div class="row between" style="gap:4px;">
+                    <span>Atalhos de Nível Alvo</span>
+                    <div class="calc-lv-presets" id="xpcalc-tgt-presets">
+                      <button type="button" class="sm ghost calc-lv-btn" data-xp-tgt="+10">+10</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-xp-tgt="+50">+50</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-xp-tgt="+100">+100</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-xp-tgt="2000">2000</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-xp-tgt="3000">3000</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-xp-tgt="4000">4000</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-xp-tgt="5000">5000</button>
+                    </div>
+                  </div>
+                </div>
+                <label class="field">
+                  <span id="xpcalc-rate-label">XP que estou ganhando</span>
+                  <input id="xpcalc-rate" type="text" value="" placeholder="Ex: 1.2B, 450M, 25M">
+                </label>
+                <label class="field">
+                  <span>Unidade da taxa</span>
+                  <select id="xpcalc-unit">
+                    <option value="hour" selected>XP / hora</option>
+                    <option value="min">XP / minuto</option>
+                    <option value="sec">XP / segundo</option>
+                  </select>
+                </label>
+                <div class="field full" id="xpcalc-live-rate-row" style="display:none;">
+                  <div class="row between" style="gap:4px;">
+                    <span class="muted" id="xpcalc-live-rate-info">Taxa medida: --</span>
+                    <div class="calc-lv-presets" id="xpcalc-rate-mode-btns">
+                      <button type="button" class="sm ghost calc-lv-btn active" data-rate-mode="recent">Agora (3m)</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-rate-mode="session">Sessão</button>
+                    </div>
+                  </div>
+                </div>
+                <label class="field">
+                  <span>Evento XP ativo (%)</span>
+                  <input id="xpcalc-ev-pct" type="number" min="0" max="2000" step="10" value="0">
+                </label>
+                <label class="field">
+                  <span>Tempo restante evento (h)</span>
+                  <input id="xpcalc-ev-hours" type="number" min="0" max="720" step="0.25" value="0" placeholder="0 = contínuo">
+                </label>
+                <div class="field full">
+                  <label class="chk" title="Marque se o valor de XP acima já foi medido durante o evento (ex.: +250% ativo agora)">
+                    <input id="xpcalc-rate-has-ev" type="checkbox" checked>
+                    <span>A taxa de XP acima JÁ inclui esse evento (permite calcular pós-evento 0%)</span>
+                  </label>
+                </div>
+                <div class="field full">
+                  <div class="row between" style="gap:4px;">
+                    <span>Simular com outro evento</span>
+                    <div class="calc-lv-presets" id="xpcalc-sim-chips">
+                      <button type="button" class="sm ghost calc-lv-btn active" data-sim-ev="current">Atual</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-sim-ev="0">0%</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-sim-ev="50">+50%</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-sim-ev="100">+100%</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-sim-ev="250">+250%</button>
+                      <button type="button" class="sm ghost calc-lv-btn" data-sim-ev="500">+500%</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div id="xpcalc-result" style="margin-top:9px;"></div>
+            </div>
           </div>
         </div>
 

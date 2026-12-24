@@ -17,6 +17,14 @@
   const localSubmitting = new Set();
 
   const $ = (sel) => document.querySelector(sel);
+  const htmlSigCache = new WeakMap();
+
+  function setHtmlIfChanged(el, html) {
+    if (!el) return;
+    if (htmlSigCache.get(el) === html) return;
+    htmlSigCache.set(el, html);
+    el.innerHTML = html;
+  }
 
   function esc(v) {
     return String(v ?? '')
@@ -139,27 +147,40 @@
     $('#modal-actions').innerHTML = '';
   }
 
-  async function apiFetch(route, method = 'GET', body = null) {
+  async function apiFetch(route, method = 'GET', body = null, timeoutMs = null) {
     const headers = { 'x-hub-token': token };
+    const ms = Number(timeoutMs) || (method === 'GET' ? 10_000 : 20_000);
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
     const opts = { method, headers, cache: 'no-store' };
+    if (ctrl) opts.signal = ctrl.signal;
     if (body !== null && method !== 'GET') {
       headers['content-type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    const resp = await fetch(route, opts);
-    const data = await resp.json().catch(() => null);
-    if (resp.status === 401) {
-      const err = new Error('Token inválido ou expirado. Informe o token novamente.');
-      err.isAuth = true;
-      throw err;
+    try {
+      const resp = await fetch(route, opts);
+      const data = await resp.json().catch(() => null);
+      if (resp.status === 401) {
+        const err = new Error('Token inválido ou expirado. Informe o token novamente.');
+        err.isAuth = true;
+        throw err;
+      }
+      return { status: resp.status, ok: resp.ok && data?.ok !== false, data };
+    } catch (e) {
+      if (e?.name === 'AbortError') {
+        throw new Error(`Tempo esgotado (${Math.round(ms / 1000)}s) — verifique rede/Tailscale.`);
+      }
+      throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return { status: resp.status, ok: resp.ok && data?.ok !== false, data };
   }
 
   async function sendMobileAction(payload, { silent = false } = {}) {
     try {
       const res = await apiFetch('/api/mobile/action', 'POST', payload);
-      if (res.data?.state) renderState(res.data);
+      if (res.data?.state) renderState(res.data.state);
       if (!res.ok) {
         const errMsg = res.data?.error || 'Ação não concluída.';
         if (!silent) showToast(errMsg, 'err');
@@ -395,14 +416,14 @@
         .map((a) => a.code);
       if (stoppedIds.length >= 2 && state.capabilities?.canReturnToMini !== false) {
         batchBar.classList.remove('hidden');
-        batchBar.innerHTML = `<button type="button" class="btn sm primary" id="btn-return-all-stopped">Retomar ${stoppedIds.length} paradas no Mini-PC (${stoppedIds.join(', ')})</button>`;
+        setHtmlIfChanged(batchBar, `<button type="button" class="btn sm primary" id="btn-return-all-stopped">Retomar ${stoppedIds.length} paradas no Mini-PC (${stoppedIds.join(', ')})</button>`);
       } else {
         batchBar.classList.add('hidden');
-        batchBar.innerHTML = '';
+        setHtmlIfChanged(batchBar, '');
       }
     }
     const list = (state.accounts || []).filter((a) => dashFilter === 'all' || a.id === dashFilter);
-    $('#accounts-grid').innerHTML = list.map((a) => renderAccountCard(a, state)).join('');
+    setHtmlIfChanged($('#accounts-grid'), list.map((a) => renderAccountCard(a, state)).join(''));
   }
 
   function renderControleView(state) {
@@ -467,7 +488,7 @@
       ? `<div class="transfer-box ${esc(trCtrl.status)}" style="margin-bottom:8px;">${esc(trCtrl.detail || trCtrl.status)}</div>`
       : '';
 
-    $('#ctrl-body').innerHTML = `
+    const ctrlHtml = `
       <div class="card">
         <div class="card-title-row">
           <h3>${esc(acc.code)} · ${esc(acc.nick || 'Desconectada')} ${acc.level ? `(Nv ${fmtNum(acc.level)})` : ''}</h3>
@@ -517,7 +538,7 @@
         </div>
         <div class="btn-grid-2">
           <button type="button" class="btn sm green" data-ctrl-act="go-zone" data-slug="${esc(xpRow?.bestZone?.slug || '')}" ${canAuto && xpRow?.bestZone?.slug ? '' : 'disabled'}>Ir p/ Melhor XP</button>
-          <button type="button" class="btn sm" data-ctrl-act="go-zone" data-slug="outland_1" ${canAuto ? '' : 'disabled'}>Ir p/ Outland</button>
+          <button type="button" class="btn sm" data-ctrl-act="go-zone" data-slug="${esc(outRow?.outlandSlug || '__outland__')}" ${canAuto ? '' : 'disabled'}>Ir p/ Outland</button>
         </div>
       </div>
 
@@ -541,14 +562,19 @@
       ${evXpCard}
       ${autoSellCard}
     `;
+    setHtmlIfChanged($('#ctrl-body'), ctrlHtml);
   }
 
   function renderEstrategiaView(state) {
+    const stratHost = $('#strat-body');
     const st = state.strategy;
     if (!st) {
-      $('#strat-body').innerHTML = '<div class="card muted">Dados estratégicos indisponíveis no momento.</div>';
+      setHtmlIfChanged(stratHost, '<div class="card muted">Dados estratégicos indisponíveis no momento.</div>');
       return;
     }
+    // Preserva inputs enquanto o usuário digita no formulário de Outland durante o polling de 4s
+    const editingOutlandForm = !!(stratHost && document.activeElement && stratHost.contains(document.activeElement) && document.activeElement.closest?.('#frm-mob-outland'));
+    if (editingOutlandForm) return;
     const out = st.outland || {};
     const ev = out.evento || {};
     const cfg = st.config || {};
@@ -579,7 +605,7 @@
           </div>
           <div style="font-size:12px; color:var(--text-soft); margin-bottom:8px;">${esc(a.reason)}</div>
           <div class="btn-grid-2">
-            <button type="button" class="btn sm ${a.decision === 'ENTRAR' ? 'green' : ''}" data-strat-zone="${esc(a.id)}" data-slug="outland_1" ${a.connected ? '' : 'disabled'}>Ir p/ Outland</button>
+            <button type="button" class="btn sm ${a.decision === 'ENTRAR' ? 'green' : ''}" data-strat-zone="${esc(a.id)}" data-slug="${esc(a.outlandSlug || '__outland__')}" ${a.connected ? '' : 'disabled'}>Ir p/ Outland</button>
             <button type="button" class="btn sm ${a.decision === 'SAIR' ? 'cyan' : ''}" data-strat-zone="${esc(a.id)}" data-slug="${esc(bestSlug)}" ${a.connected && bestSlug ? '' : 'disabled'}>Ir p/ Melhor XP</button>
           </div>
         </div>
@@ -601,7 +627,7 @@
       </div>
     `).join('');
 
-    $('#strat-body').innerHTML = `
+    const stratHtml = `
       <div class="card">
         <div class="card-title-row">
           <h3>Planejador de Outland &amp; Vento de Farm</h3>
@@ -647,6 +673,7 @@
 
       ${goalsHtml}
     `;
+    setHtmlIfChanged(stratHost, stratHtml);
   }
 
   function renderMercadoView(state) {
@@ -675,11 +702,11 @@
     const host = $('#mkt-body');
     if (marketCategory === 'zmove') {
       const zm = mkt.zmove;
-      if (!zm) { host.innerHTML = '<div class="card muted">Sem dados do Z-Move. Toque em "Cotações".</div>'; return; }
+      if (!zm) { setHtmlIfChanged(host, '<div class="card muted">Sem dados do Z-Move. Toque em "Cotações".</div>'); return; }
       const offersHtml = (zm.openOffers || []).length
         ? `<div class="sub-section"><div class="sub-title"><span>Menores ofertas abertas</span><span>${zm.openOffers.length}</span></div><div class="event-list">${zm.openOffers.slice(0, 6).map((o) => `<div class="ev-item"><span class="ev-time">${o.moeda === 'orb' ? `${fmtNum(o.preco)} 💎` : fmtCompact(o.preco)}</span><span class="ev-text">×${o.qtd} · ${esc(o.vendedor || 'vendedor')}</span></div>`).join('')}</div></div>`
         : '';
-      host.innerHTML = `
+      setHtmlIfChanged(host, `
         <div class="card">
           <div class="card-title-row">
             <h3>Fragmento de Z-Move (#59194)</h3>
@@ -695,13 +722,13 @@
           ${offersHtml}
           <button type="button" class="btn sm cyan" style="margin-top:8px;" data-mkt-ver="zmove">Ver Detalhes / Abrir no Mercado</button>
         </div>
-      `;
+      `);
       return;
     }
 
     if (marketCategory === 'bikes') {
       const bk = mkt.bikes;
-      if (!bk) { host.innerHTML = '<div class="card muted">Toque em "Cotações" para ler preços de Bicicletas.</div>'; return; }
+      if (!bk) { setHtmlIfChanged(host, '<div class="card muted">Toque em "Cotações" para ler preços de Bicicletas.</div>'); return; }
       const craftCard = `
         <div class="card">
           <div class="card-title-row">
@@ -726,7 +753,7 @@
           <button type="button" class="btn sm" data-mkt-ver="bike" data-idx="${idx}">Ver Detalhes / Mercado</button>
         </div>
       `).join('');
-      host.innerHTML = craftCard + itemsHtml;
+      setHtmlIfChanged(host, craftCard + itemsHtml);
       return;
     }
 
@@ -764,17 +791,17 @@
           </div>
         </div>
       `;
-      host.innerHTML = offersHtml + guideHtml;
+      setHtmlIfChanged(host, offersHtml + guideHtml);
       return;
     }
 
     // Achadinhos / Radar
     const list = mkt.achadinhos || [];
     if (!list.length) {
-      host.innerHTML = '<div class="card muted">Nenhum achadinho ou oferta capturada ainda. Toque em <strong>"Vitrine"</strong> acima (ou acesse pelo PC Principal com Flip sincronizado).</div>';
+      setHtmlIfChanged(host, '<div class="card muted">Nenhum achadinho ou oferta capturada ainda. Toque em <strong>"Vitrine"</strong> acima (ou acesse pelo PC Principal com Flip sincronizado).</div>');
       return;
     }
-    host.innerHTML = list.map((o, idx) => `
+    setHtmlIfChanged(host, list.map((o, idx) => `
       <div class="card" style="${o.tier === 'INSANO' || o.tier === 'ACHADINHO' ? 'border-color:rgba(16,185,129,0.5);' : ''}">
         <div class="card-title-row">
           <h3>${o.shiny ? '✨ ' : ''}${esc(o.nome)} Nv ${o.level}</h3>
@@ -790,21 +817,21 @@
           ${mkt.canBuyFlip && o.canBuyNow ? `<button type="button" class="btn sm primary auto-w" data-mkt-buy="${idx}">Comprar</button>` : ''}
         </div>
       </div>
-    `).join('');
+    `).join(''));
   }
 
   function renderAlertasView(state) {
     const alerts = Array.isArray(state.alerts) ? state.alerts : [];
     if (!alerts.length) {
-      $('#alerts-body').innerHTML = `
+      setHtmlIfChanged($('#alerts-body'), `
         <div class="card">
           <strong style="color:#86efac;">Tudo em ordem!</strong>
           <div class="muted" style="margin-top:4px; font-size:12.5px;">Nenhum alerta crítico ou pendente no momento. Farm, Mini-PC e oportunidades continuam sendo monitorados.</div>
         </div>
-      `;
+      `);
       return;
     }
-    $('#alerts-body').innerHTML = alerts.map((al) => `
+    setHtmlIfChanged($('#alerts-body'), alerts.map((al) => `
       <div class="alert-card ${esc(al.severity)}">
         <div class="row between">
           <strong style="font-size:13.5px;">${esc(al.title)}</strong>
@@ -815,7 +842,7 @@
           <button type="button" class="btn sm auto-w" data-alert-jump="${esc(al.jumpTab || 'contas')}" data-alert-acc="${esc(al.accountId || '')}">Abrir →</button>
         </div>
       </div>
-    `).join('');
+    `).join(''));
   }
 
   function renderActiveView(state) {
@@ -1185,7 +1212,7 @@
       } else if (act === 'autosell-sync') {
         await sendMobileAction({ action: 'autosell-action', accountId: selectedCtrlAcc, subAction: 'sync' });
       } else if (act === 'autosell-step') {
-        await sendMobileAction({ action: 'autosell-action', accountId: selectedCtrlAcc, subAction: 'step-now' });
+        await sendMobileAction({ action: 'autosell-action', accountId: selectedCtrlAcc, subAction: 'step' });
       }
     });
 

@@ -330,4 +330,21 @@ const NOW = 1_700_000_000_000;
   assert.strictEqual(a.canReturnToMini, false);
 }
 
-console.log('mobile-status.test.js PASS (14/14 strict real-progress, phone-tab kick, XP%, alerts & transfer guards OK)');
+// 15. recentXpH (ritmo recente em evento +250%) tem prioridade sobre média antiga xpH, preservando sessionXpH
+{
+  const a = ms.avaliarConfirmacaoFarm({
+    id: 'c1',
+    connected: true,
+    wsReady: true,
+    source: 'mini-pc',
+    xpH: 400_000_000,
+    recentXpH: 1_400_000_000,
+    lastWsMsgAt: NOW - 2_000,
+    lastProgressAt: NOW - 5_000,
+  }, NOW, { isMini: true });
+  assert.strictEqual(a.xpH, 1_400_000_000);
+  assert.strictEqual(a.recentXpH, 1_400_000_000);
+  assert.strictEqual(a.sessionXpH, 400_000_000);
+}
+
+console.log('mobile-status.test.js PASS (15/15 strict real-progress, phone-tab kick, recentXpH, XP%, alerts & transfer guards OK)');

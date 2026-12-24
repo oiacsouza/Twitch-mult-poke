@@ -1498,3 +1498,163 @@ body.low-power .headless-panel { box-shadow: none !important; }
 .dec-pill.entrar, .dec-pill.manter { color: #6ee7b7; background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(52, 211, 153, 0.45); }
 .dec-pill.esperar { color: #93c5fd; background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(96, 165, 250, 0.4); }
 .dec-pill.sair { color: #fde68a; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(251, 191, 36, 0.45); }
+
+/* ── Simulador PvP com Evolução & Nível Alvo (#tab-calc) ────────────────── */
+.calc-lv-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.calc-lv-btn {
+  padding: 2px 7px !important;
+  font-size: 10px !important;
+  min-height: 22px !important;
+}
+.calc-lv-btn.active {
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.28), rgba(14, 165, 233, 0.22)) !important;
+  border-color: rgba(34, 211, 238, 0.65) !important;
+  color: #ecfeff !important;
+}
+.calc-ref-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.calc-hero-box {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(34, 211, 238, 0.08) 55%, rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(34, 211, 238, 0.36);
+  border-radius: 10px;
+  padding: 10px 11px;
+  margin-bottom: 8px;
+}
+.calc-hero-pwr {
+  font-size: 22px;
+  font-weight: 900;
+  color: #fff;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.calc-hero-sub {
+  font-size: 10.5px;
+  color: var(--text-soft);
+  margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.calc-section-title {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 9px 0 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.calc-evo-table tr.calc-evo-row { cursor: pointer; transition: background 0.12s ease; }
+.calc-evo-table tr.calc-evo-row:hover { background: rgba(34, 211, 238, 0.1); }
+.calc-evo-table tr.calc-evo-row.selected { background: rgba(16, 185, 129, 0.16); }
+.calc-evo-table tr.calc-evo-row.selected td:first-child { color: #6ee7b7; font-weight: 800; }
+.calc-team-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  background: rgba(7, 12, 23, 0.65);
+  border: 1px solid var(--border);
+  margin-bottom: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.calc-team-row.sim-entry {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.52);
+  color: #ecfeff;
+  font-weight: 700;
+}
+.calc-iv-box {
+  background: rgba(7, 12, 23, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  margin-top: 7px;
+  font-size: 10.5px;
+}
+
+/* ── Sub-abas da Calculadora & Tempo p/ Nível (XP & Eventos) ────────────── */
+.calc-subtabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.calc-subtabs .chip-filter {
+  text-align: center;
+  justify-content: center;
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.calc-subpane {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+.calc-subpane.active { display: flex; }
+
+.xpcalc-ev-banner {
+  background: rgba(7, 12, 23, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 10.5px;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.xpcalc-ev-banner.live {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(251, 191, 36, 0.12));
+  border-color: rgba(16, 185, 129, 0.48);
+  color: #ecfdf5;
+}
+.xpcalc-hero {
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.14), rgba(16, 185, 129, 0.1) 58%, rgba(15, 23, 42, 0.94));
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  border-radius: 10px;
+  padding: 10px 11px;
+  margin-bottom: 8px;
+}
+.xpcalc-hero-time {
+  font-size: 22px;
+  font-weight: 900;
+  color: #fff;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.xpcalc-split-box {
+  background: rgba(251, 191, 36, 0.09);
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  border-radius: 9px;
+  padding: 8px 10px;
+  margin-top: 7px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-soft);
+}
+.xpcalc-split-box.reached {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.44);
+  color: #d1fae5;
+}
+.xpcalc-ms-row { cursor: pointer; transition: background 0.12s ease; }
+.xpcalc-ms-row:hover { background: rgba(34, 211, 238, 0.1); }
+.xpcalc-ms-row.target { background: rgba(34, 211, 238, 0.16); font-weight: 700; }
+.xpcalc-ms-row.target td:first-child { color: #a5f3fc; }

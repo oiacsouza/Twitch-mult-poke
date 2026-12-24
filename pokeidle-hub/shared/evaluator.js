@@ -73,24 +73,804 @@
     return out;
   }
 
-  function calcularPoderPvp(pk, esp, levelOverride = null) {
-    if (!esp) return 0;
-    const nvEf = nivelPvp(levelOverride ?? pk?.level ?? 150);
+  function descontoSpeedPct(speedBase, ivSpeed) {
+    const base = Math.max(0, Number(speedBase) || 0);
+    const iv = Math.max(0, Math.min(32, Number(ivSpeed) || 0));
+    const potencial = base <= 120 ? (base / 20) : Math.min(7, 6 + (base - 120) / 40);
+    return Number(((potencial * iv) / 32).toFixed(2));
+  }
+
+  function normalizarRefino(ref) {
+    const src = ref && typeof ref === 'object' ? ref : {};
+    return {
+      hp: Math.max(0, Math.floor(Number(src.hp) || 0)),
+      atk: Math.max(0, Math.floor(Number(src.atk) || 0)),
+      def: Math.max(0, Math.floor(Number(src.def) || 0)),
+      spAtk: Math.max(0, Math.floor(Number(src.spAtk) || 0)),
+      spDef: Math.max(0, Math.floor(Number(src.spDef) || 0)),
+      speed: 0,
+    };
+  }
+
+  function getEspById(pokedexMap, speciesId) {
+    if (!pokedexMap) return null;
+    const id = Number(speciesId) || 0;
+    if (!id) return null;
+    return pokedexMap[id] || pokedexMap[String(id)] || null;
+  }
+
+  function calcularPoderPvpDetalhado(pk, esp, levelOverride = null, withZMoveOverride = null) {
+    if (!esp) return null;
+    const levelRaw = Math.max(1, Math.floor(Number(levelOverride ?? pk?.level ?? 150) || 1));
+    const nvEf = nivelPvp(levelRaw);
     const st = calcularStatsNoNivel(pk, esp, nvEf);
-    if (!st) return 0;
-    const move = pk?.tmElemental
-      ? { power: 1800, cooldownMs: 60000 }
-      : (esp.bestMove && esp.bestMove.power >= 100 ? esp.bestMove : { power: 600, cooldownMs: 60000 });
-    const atk = Math.max(st.atk, st.spAtk);
-    const def = (st.def + st.spDef) / 2;
-    const dps = (((2 * nvEf) / 5 + 2) * move.power * atk) / 50 / (Math.max(400, move.cooldownMs) / 1000);
-    const hpC = Math.max(24, Math.round(st.hp * 12));
-    return Math.max(1, Math.round((dps * hpC * def) / GINASIO_ESCALA_FORCA));
+    if (!st) return null;
+    const ivs = resolverIvs(pk);
+    const useZ = typeof withZMoveOverride === 'boolean' ? withZMoveOverride : !!pk?.tmElemental;
+    const baseMove = (esp.bestMove && Number(esp.bestMove.power) >= 100 && Number(esp.bestMove.power) < 600)
+      ? { power: Number(esp.bestMove.power), cooldownMs: Math.max(400, Number(esp.bestMove.cooldownMs) || 60000) }
+      : { power: 600, cooldownMs: 60000 };
+    const move = useZ ? { power: 1800, cooldownMs: 60000 } : baseMove;
+
+    const atkOff = Math.max(st.atk, st.spAtk);
+    const defMedia = (st.def + st.spDef) / 2;
+    const recargaBaseSeg = Math.max(0.4, move.cooldownMs / 1000);
+    const dps = (((2 * nvEf) / 5 + 2) * move.power * atkOff) / 50 / recargaBaseSeg;
+    const hpCombate = Math.max(24, Math.round(st.hp * 12));
+    const poder = Math.max(1, Math.round((dps * hpCombate * defMedia) / GINASIO_ESCALA_FORCA));
+
+    const speedDiscountPct = descontoSpeedPct(esp.speed, ivs.speed);
+    const recargaComSpeedSeg = Number((recargaBaseSeg * (1 - speedDiscountPct / 100)).toFixed(2));
+    const dpsComSpeed = (((2 * nvEf) / 5 + 2) * move.power * atkOff) / 50 / Math.max(0.4, recargaComSpeedSeg);
+    const poderComSpeed = Math.max(1, Math.round((dpsComSpeed * hpCombate * defMedia) / GINASIO_ESCALA_FORCA));
+
+    return {
+      level: levelRaw,
+      nivelPvp: nvEf,
+      stats: { ...st, hpCombate, defMedia },
+      forcaGolpe: move.power,
+      recargaBaseSeg,
+      speedDiscountPct,
+      recargaComSpeedSeg,
+      dps,
+      poder,
+      poderComSpeed,
+    };
+  }
+
+  function calcularPoderPvp(pk, esp, levelOverride = null) {
+    const det = calcularPoderPvpDetalhado(pk, esp, levelOverride, null);
+    return det ? det.poder : 0;
+  }
+
+  function listarDestinosEvolucao(speciesId, pokedexMap) {
+    const esp = getEspById(pokedexMap, speciesId);
+    if (!esp) return [];
+
+    const out = [];
+    const seen = new Set();
+    const pushEntry = (targetEsp, extra = {}) => {
+      if (!targetEsp || seen.has(targetEsp.id)) return;
+      seen.add(targetEsp.id);
+      out.push({
+        id: targetEsp.id,
+        name: targetEsp.name,
+        kind: extra.kind || (targetEsp.mega ? 'mega' : 'final'),
+        isSelf: !!extra.isSelf,
+        isFinal: !!extra.isFinal,
+        isMega: !!targetEsp.mega,
+        baseFinalId: extra.baseFinalId ?? null,
+        alc: targetEsp.alc ?? 1,
+        t1: targetEsp.t1 || null,
+        t2: targetEsp.t2 || null,
+        tipos: [targetEsp.t1, targetEsp.t2].filter(Boolean),
+        pasNome: targetEsp.pasNome || null,
+        bst: Number(targetEsp.bst) || 0,
+        bestMove: targetEsp.bestMove || null,
+        esp: targetEsp,
+      });
+    };
+
+    const evoFinaisIds = Array.isArray(esp.evoFinais) ? esp.evoFinais : [];
+    pushEntry(esp, {
+      isSelf: true,
+      isFinal: !esp.mega && evoFinaisIds.length === 0,
+      kind: esp.mega ? 'mega' : (evoFinaisIds.length > 0 ? 'base' : 'final'),
+    });
+
+    const finalForms = [];
+    for (const fid of evoFinaisIds) {
+      const fe = getEspById(pokedexMap, fid);
+      if (fe) {
+        finalForms.push(fe);
+        pushEntry(fe, { isFinal: !fe.mega, kind: fe.mega ? 'mega' : 'final' });
+      }
+    }
+
+    // Mega evoluções da própria espécie (se já for forma final)
+    if (Array.isArray(esp.megaIds)) {
+      for (const mid of esp.megaIds) {
+        const me = getEspById(pokedexMap, mid);
+        if (me) pushEntry(me, { isFinal: false, kind: 'mega', baseFinalId: esp.id });
+      }
+    }
+
+    // Mega evoluções de cada evolução final alcançável
+    for (const fe of finalForms) {
+      if (Array.isArray(fe.megaIds)) {
+        for (const mid of fe.megaIds) {
+          const me = getEspById(pokedexMap, mid);
+          if (me) pushEntry(me, { isFinal: false, kind: 'mega', baseFinalId: fe.id });
+        }
+      }
+    }
+
+    return out;
+  }
+
+  function resolverBaseDeMega(megaId, pokedexMap) {
+    const id = Number(megaId) || 0;
+    if (!id || !pokedexMap) return null;
+    for (const e of Object.values(pokedexMap)) {
+      if (Array.isArray(e?.megaIds) && e.megaIds.includes(id)) return e;
+    }
+    return null;
+  }
+
+  function calcularCustoPedrasEvolucao(fromSpeciesId, targetSpeciesId, isShiny, flipCatalog, bagItems = null, pokedexMap = null) {
+    const fromId = Number(fromSpeciesId) || 0;
+    const rawTargetId = Number(targetSpeciesId) || 0;
+    if (!fromId || !rawTargetId) return null;
+
+    const targetEsp = getEspById(pokedexMap, rawTargetId);
+    let needsMegaStone = !!targetEsp?.mega;
+    let evoTargetId = rawTargetId;
+    if (needsMegaStone) {
+      const baseEsp = resolverBaseDeMega(rawTargetId, pokedexMap);
+      if (baseEsp) evoTargetId = baseEsp.id;
+    }
+
+    const edges = flipCatalog?.edges && typeof flipCatalog.edges === 'object' ? flipCatalog.edges : null;
+    let pathEdges = [];
+    if (fromId !== evoTargetId && edges) {
+      // BFS curto (máx 4 passos evolutivos) para encontrar o caminho até a evolução alvo
+      const queue = [[fromId, []]];
+      const visited = new Set([fromId]);
+      while (queue.length) {
+        const [curId, acc] = queue.shift();
+        const nextList = Array.isArray(edges[String(curId)]) ? edges[String(curId)] : [];
+        for (const ed of nextList) {
+          const nid = Number(ed?.toId) || 0;
+          if (!nid) continue;
+          const nextAcc = [...acc, ed];
+          if (nid === evoTargetId) {
+            pathEdges = nextAcc;
+            queue.length = 0;
+            break;
+          }
+          if (!visited.has(nid) && nextAcc.length < 4) {
+            visited.add(nid);
+            queue.push([nid, nextAcc]);
+          }
+        }
+      }
+    }
+
+    const bag = bagItems && typeof bagItems === 'object' ? bagItems : null;
+    const readBag = (id) => {
+      if (!bag || id == null) return null;
+      const v = bag[id] ?? bag[String(id)];
+      return Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0;
+    };
+
+    const normalMap = new Map();
+    const shinyMap = new Map();
+    for (const ed of pathEdges) {
+      if (ed.stoneId) {
+        const k = String(ed.stoneId);
+        const cur = normalMap.get(k) || { stoneId: Number(ed.stoneId), stoneName: ed.stoneName || `Pedra #${ed.stoneId}`, count: 0 };
+        cur.count += 1;
+        normalMap.set(k, cur);
+      }
+      if (isShiny && ed.shinyStoneId) {
+        const k = String(ed.shinyStoneId);
+        const cur = shinyMap.get(k) || { stoneId: Number(ed.shinyStoneId), stoneName: ed.shinyStoneName || `Shiny Stone #${ed.shinyStoneId}`, count: 0 };
+        cur.count += 1;
+        shinyMap.set(k, cur);
+      }
+    }
+
+    const finalize = (m) => [...m.values()].map((s) => {
+      const owned = readBag(s.stoneId);
+      return {
+        ...s,
+        bagOwned: owned,
+        missing: owned == null ? null : Math.max(0, s.count - owned),
+      };
+    });
+
+    const normalStones = finalize(normalMap);
+    const shinyStones = finalize(shinyMap);
+    const totalNormal = normalStones.reduce((sum, s) => sum + s.count, 0);
+    const totalShiny = shinyStones.reduce((sum, s) => sum + s.count, 0);
+    const minEvoLevel = pathEdges.reduce((mx, e) => Math.max(mx, Number(e.level) || 0), 0);
+
+    const parts = [];
+    if (shinyStones.length) {
+      parts.push(shinyStones.map((s) => `${s.count}× ${s.stoneName}${s.missing != null ? (s.missing > 0 ? ` (faltam ${s.missing})` : ' ✓') : ''}`).join(' + '));
+    } else if (normalStones.length) {
+      parts.push(normalStones.map((s) => `${s.count}× ${s.stoneName}${s.missing != null ? (s.missing > 0 ? ` (faltam ${s.missing})` : ' ✓') : ''}`).join(' + '));
+    }
+    if (needsMegaStone) {
+      parts.push(isShiny ? '1× MEGA Shiny Stone' : '1× MEGA Stone');
+    }
+
+    return {
+      fromSpeciesId: fromId,
+      targetSpeciesId: rawTargetId,
+      stepsCount: pathEdges.length + (needsMegaStone ? 1 : 0),
+      evoStepsCount: pathEdges.length,
+      minEvoLevel,
+      needsMegaStone,
+      usesShinyStones: !!isShiny && shinyStones.length > 0,
+      totalNormal,
+      totalShiny,
+      normalStones,
+      shinyStones,
+      summaryText: parts.length ? parts.join(' + ') : (fromId === rawTargetId ? 'Já está nesta forma' : 'Sem dados de pedras para esta rota'),
+    };
+  }
+
+  function simularEvolucaoPvp(fichaOuPk, targetSpeciesId, targetLevel, optsOrDex, maybeDex) {
+    const hasOpts = maybeDex !== undefined;
+    const opts = hasOpts && optsOrDex && typeof optsOrDex === 'object' ? optsOrDex : {};
+    const pokedexMap = hasOpts ? maybeDex : optsOrDex;
+    if (!pokedexMap) return null;
+
+    const rawPk = fichaOuPk?.ficha || fichaOuPk || {};
+    const sourceSpeciesId = Number(rawPk.speciesId) || Number(targetSpeciesId) || 0;
+    const sourceEsp = getEspById(pokedexMap, sourceSpeciesId);
+    const targetId = Number(targetSpeciesId) || sourceSpeciesId;
+    const targetEsp = getEspById(pokedexMap, targetId) || sourceEsp;
+    if (!targetEsp) return null;
+
+    const lvAlvo = Math.max(1, Math.floor(Number(targetLevel ?? rawPk.level ?? 1500) || 1));
+    const pot = Math.max(1, Math.min(5, Math.round(Number(rawPk.potencia) || 1)));
+    const quality = Math.max(0.8, Math.min(1.8, Number(rawPk.quality ?? rawPk.qualidade) || 1));
+    const shiny = !!rawPk.shiny;
+    const ivs = resolverIvs(rawPk);
+    const ivSum = STAT_KEYS.reduce((s, k) => s + ivs[k], 0);
+    const refino = normalizarRefino(opts.refino !== undefined ? opts.refino : rawPk.refino);
+    const withZMove = typeof opts.withZMove === 'boolean' ? opts.withZMove : !!rawPk.tmElemental;
+    const tmElemental = withZMove ? (rawPk.tmElemental || targetEsp.t1 || 'Z-MOVE') : null;
+
+    const pkSim = {
+      speciesId: targetEsp.id,
+      nome: targetEsp.name,
+      level: lvAlvo,
+      potencia: pot,
+      quality,
+      shiny,
+      ivs,
+      refino,
+      tmElemental,
+      tmAoe: !!rawPk.tmAoe,
+    };
+
+    const detSemZ = calcularPoderPvpDetalhado(pkSim, targetEsp, lvAlvo, false);
+    const detComZ = calcularPoderPvpDetalhado(pkSim, targetEsp, lvAlvo, true);
+    const detAtivo = withZMove ? detComZ : detSemZ;
+    const statsBrutos = calcularStatsNoNivel(pkSim, targetEsp, lvAlvo);
+    const atkOutland1521 = calcularAtkOutland(pkSim, targetEsp, 1521);
+    const pwr1500 = calcularPoderPvpDetalhado(pkSim, targetEsp, 1500, withZMove)?.poder || 0;
+    const cdInvestidaSeg = Number(((2000 - ivs.speed * 10) / 1000).toFixed(2));
+
+    const statOfensivo = detAtivo.stats.spAtk >= detAtivo.stats.atk ? 'spAtk' : 'atk';
+    const rotuloStatOfensivo = statOfensivo === 'spAtk' ? 'SP.ATK' : 'ATK';
+
+    // Análise de perda de Poder (%) por IVs baixos nos stats relevantes da espécie alvo (HP, Ofensivo, DEF, SP.DEF)
+    const relevantKeys = [
+      { key: 'hp', label: 'HP' },
+      { key: statOfensivo, label: rotuloStatOfensivo },
+      { key: 'def', label: 'DEF' },
+      { key: 'spDef', label: 'SP.DEF' },
+    ];
+    const ivs25All = { ...ivs };
+    const ivs32All = { ...ivs };
+    for (const item of relevantKeys) {
+      ivs25All[item.key] = Math.max(ivs[item.key], 25);
+      ivs32All[item.key] = 32;
+    }
+    const pwrIv25 = calcularPoderPvpDetalhado({ ...pkSim, ivs: ivs25All }, targetEsp, lvAlvo, withZMove)?.poder || detAtivo.poder;
+    const pwrIv32 = calcularPoderPvpDetalhado({ ...pkSim, ivs: ivs32All }, targetEsp, lvAlvo, withZMove)?.poder || detAtivo.poder;
+    const calcLossPct = (cur, ref) => (ref > 0 && ref > cur ? Number((((ref - cur) / ref) * 100).toFixed(1)) : 0);
+
+    const perStatLoss = [];
+    const ivWarnings = [];
+    for (const item of relevantKeys) {
+      const ivVal = ivs[item.key];
+      const p25 = ivVal < 25
+        ? calcularPoderPvpDetalhado({ ...pkSim, ivs: { ...ivs, [item.key]: 25 } }, targetEsp, lvAlvo, withZMove)?.poder || detAtivo.poder
+        : detAtivo.poder;
+      const p32 = ivVal < 32
+        ? calcularPoderPvpDetalhado({ ...pkSim, ivs: { ...ivs, [item.key]: 32 } }, targetEsp, lvAlvo, withZMove)?.poder || detAtivo.poder
+        : detAtivo.poder;
+      const loss25Pct = calcLossPct(detAtivo.poder, p25);
+      const loss32Pct = calcLossPct(detAtivo.poder, p32);
+      const entry = {
+        key: item.key,
+        label: item.label,
+        iv: ivVal,
+        loss25Pct,
+        loss32Pct,
+        diff25: Math.max(0, p25 - detAtivo.poder),
+        diff32: Math.max(0, p32 - detAtivo.poder),
+      };
+      perStatLoss.push(entry);
+      if ((item.key === 'hp' || item.key === statOfensivo) && ivVal < 16) {
+        ivWarnings.push(`${item.label} IV ${ivVal} baixo: perde ${loss25Pct}% de Poder vs IV 25 (${loss32Pct}% vs IV 32)`);
+      } else if ((item.key === 'def' || item.key === 'spDef') && ivVal < 12) {
+        ivWarnings.push(`${item.label} IV ${ivVal} baixo: perde ${loss25Pct}% vs IV 25 (${loss32Pct}% vs IV 32)`);
+      }
+    }
+
+    const ivLoss = {
+      pwrIv25,
+      pwrIv32,
+      vs25Pct: calcLossPct(detAtivo.poder, pwrIv25),
+      vs32Pct: calcLossPct(detAtivo.poder, pwrIv32),
+      stats: perStatLoss,
+      warnings: ivWarnings,
+    };
+
+    const evolutionCost = opts.flipCatalog
+      ? calcularCustoPedrasEvolucao(sourceSpeciesId, targetEsp.id, shiny, opts.flipCatalog, opts.bagItems || null, pokedexMap)
+      : null;
+
+    // Comparação direta contra o time PvP atual (somente leitura)
+    let teamComparison = null;
+    if (Array.isArray(opts.pvpTeamMembers) && opts.pvpTeamMembers.length) {
+      const entries = [];
+      for (const m of opts.pvpTeamMembers) {
+        if (!m) continue;
+        const mEsp = getEspById(pokedexMap, m.speciesId);
+        if (!mEsp) continue;
+        const mLv = Math.max(1, Number(m.level) || 1);
+        const mDet = calcularPoderPvpDetalhado(m, mEsp, mLv, !!m.tmElemental);
+        if (!mDet) continue;
+        entries.push({
+          id: m.id ?? m.idStr ?? null,
+          speciesId: mEsp.id,
+          nome: m.nome || mEsp.name,
+          level: mLv,
+          nivelPvp: mDet.nivelPvp,
+          alc: mEsp.alc ?? m.alc ?? 1,
+          shiny: !!m.shiny,
+          hasZMove: !!m.tmElemental,
+          poder: mDet.poder,
+          hasExactIvs: !!(m.ivs && (Array.isArray(m.ivs) ? m.ivs.length >= 6 : typeof m.ivs === 'object')),
+        });
+      }
+      if (entries.length) {
+        entries.sort((a, b) => b.poder - a.poder);
+        const weakest = entries[entries.length - 1];
+        const strongerCount = entries.filter((e) => e.poder > detAtivo.poder).length;
+        const beatsCount = entries.filter((e) => detAtivo.poder > e.poder).length;
+        const rank = strongerCount + 1;
+        const diffVsWeakest = detAtivo.poder - weakest.poder;
+        const pctVsWeakest = weakest.poder > 0 ? Number(((diffVsWeakest / weakest.poder) * 100).toFixed(1)) : 0;
+        teamComparison = {
+          rank,
+          totalTeam: entries.length,
+          beatsCount,
+          weakest,
+          diffVsWeakest,
+          pctVsWeakest,
+          entries,
+        };
+      }
+    }
+
+    const preco = Math.max(0, Number(opts.preco ?? rawPk.preco) || 0);
+    const moeda = opts.moeda || rawPk.moeda || 'orb';
+    const cb = calcularCustoBeneficio(pwr1500, preco, moeda);
+    const hasAnyRefino = STAT_KEYS.some((k) => refino[k] > 0);
+
+    const summaryForCompare = {
+      anuncioId: rawPk.anuncioId ?? null,
+      vendedor: rawPk.vendedor ?? '',
+      preco,
+      moeda,
+      speciesId: targetEsp.id,
+      nome: targetEsp.name,
+      sourceSpeciesId,
+      sourceName: sourceEsp ? sourceEsp.name : (rawPk.nome || `#${sourceSpeciesId}`),
+      isSimulatedEvo: sourceSpeciesId !== targetEsp.id,
+      level: lvAlvo,
+      nivelPvp: detAtivo.nivelPvp,
+      potencia: pot,
+      quality,
+      shiny,
+      nota: rawPk.nota != null ? Number(rawPk.nota) : null,
+      tmElemental,
+      tmAoe: !!rawPk.tmAoe,
+      ivs,
+      refino: hasAnyRefino ? refino : null,
+      ivSum,
+      alc: targetEsp.alc ?? 1,
+      pas: targetEsp.pasNome || null,
+      bst: targetEsp.bst ?? 0,
+      tipos: [targetEsp.t1, targetEsp.t2].filter(Boolean),
+      outland: !!targetEsp.outland,
+      mega: !!targetEsp.mega,
+      pwrAtual: detAtivo.poder,
+      pwrSemZMove: detSemZ.poder,
+      pwrComZMove: detComZ.poder,
+      pwrComSpeed: detAtivo.poderComSpeed,
+      pwr1500,
+      atk1521: atkOutland1521,
+      cdInvestidaSeg,
+      custoBeneficio: cb.valor,
+      custoBeneficioTxt: cb.texto,
+    };
+
+    return {
+      sourceSpeciesId,
+      sourceName: sourceEsp ? sourceEsp.name : (rawPk.nome || `#${sourceSpeciesId}`),
+      targetSpeciesId: targetEsp.id,
+      targetName: targetEsp.name,
+      targetEsp,
+      isEvolved: sourceSpeciesId !== targetEsp.id,
+      isMega: !!targetEsp.mega,
+      level: lvAlvo,
+      nivelPvp: detAtivo.nivelPvp,
+      potencia: pot,
+      quality,
+      shiny,
+      lendario: !!targetEsp.lendario,
+      ivs,
+      ivSum,
+      refino,
+      alc: targetEsp.alc ?? 1,
+      tipos: [targetEsp.t1, targetEsp.t2].filter(Boolean),
+      pasNome: targetEsp.pasNome || null,
+      bst: Number(targetEsp.bst) || 0,
+      bestMove: targetEsp.bestMove || null,
+      statOfensivo,
+      rotuloStatOfensivo,
+      stats: detAtivo.stats,
+      statsBrutos,
+      atkOutland1521,
+      cdInvestidaSeg,
+      withZMove,
+      recargaBaseSeg: detAtivo.recargaBaseSeg,
+      speedDiscountPct: detAtivo.speedDiscountPct,
+      recargaComSpeedSeg: detAtivo.recargaComSpeedSeg,
+      poderSemZMove: detSemZ.poder,
+      poderComZMove: detComZ.poder,
+      poderAtivo: detAtivo.poder,
+      poderSemZMoveComSpeed: detSemZ.poderComSpeed,
+      poderComZMoveComSpeed: detComZ.poderComSpeed,
+      poderAtivoComSpeed: detAtivo.poderComSpeed,
+      poder1500: pwr1500,
+      ivLoss,
+      evolutionCost,
+      teamComparison,
+      summaryForCompare,
+    };
   }
 
   function calcularAtkOutland(pk, esp, levelAlvo = 1521) {
     const st = calcularStatsNoNivel(pk, esp, levelAlvo);
     return st ? st.atk : 0;
+  }
+
+  // ── Calculadora de Tempo p/ Nível (Curva Oficial de XP & Eventos) ─────────
+  const OUTLAND_TIER_LEVELS = new Map([
+    [150, 1], [500, 2], [750, 3], [1000, 4], [1250, 5], [1500, 6],
+    [1800, 7], [2000, 8], [2250, 9], [2500, 10], [3000, 11], [3250, 12],
+    [3500, 13], [4000, 14], [5000, 15], [6000, 16], [7500, 17], [10000, 18],
+  ]);
+
+  /**
+   * Curva oficial exata de XP acumulado no PokeIdle (idêntica para Treinador e Pokémon):
+   * xpTotal(L) = round((50 / 3) * (L^3 - 6L^2 + 17L - 12))
+   */
+  function xpTotalParaNivel(level) {
+    const L = Math.max(1, Math.floor(Number(level) || 1));
+    if (L <= 1) return 0;
+    return Math.round((50 / 3) * (L ** 3 - 6 * L ** 2 + 17 * L - 12));
+  }
+
+  /**
+   * Inversa exata de `xpTotalParaNivel(L)`: dado um XP acumulado total, retorna nível e progresso na barra.
+   */
+  function nivelParaXpTotal(xpTotal) {
+    const xp = Math.max(0, Number(xpTotal) || 0);
+    if (xp < xpTotalParaNivel(2)) {
+      const faixa = xpTotalParaNivel(2);
+      return {
+        level: 1,
+        xpNivel: 0,
+        xpProximo: faixa,
+        dentro: xp,
+        faixa,
+        pct: faixa > 0 ? Math.min(100, Number(((xp / faixa) * 100).toFixed(1))) : 0,
+      };
+    }
+    let lo = 1;
+    let hi = Math.max(10, Math.ceil(Math.cbrt((3 * xp) / 50)) + 12);
+    while (xpTotalParaNivel(hi) <= xp) hi *= 2;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (xpTotalParaNivel(mid) <= xp) lo = mid;
+      else hi = mid;
+    }
+    const xpNivel = xpTotalParaNivel(lo);
+    const xpProximo = xpTotalParaNivel(lo + 1);
+    const dentro = Math.max(0, xp - xpNivel);
+    const faixa = Math.max(1, xpProximo - xpNivel);
+    return {
+      level: lo,
+      xpNivel,
+      xpProximo,
+      dentro,
+      faixa,
+      pct: Math.min(100, Number(((dentro / faixa) * 100).toFixed(1))),
+    };
+  }
+
+  /**
+   * Interpreta taxas de XP digitadas em formatos naturais ("450M", "1.2B", "850K", "1,5 bi", "350000000")
+   * e converte para XP/hora conforme a unidade ('hour' | 'min' | 'sec').
+   */
+  function parseTaxaXp(raw, unit = 'hour') {
+    let val = 0;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      val = Math.max(0, raw);
+    } else {
+      const s = String(raw ?? '').trim().toLowerCase().replace(/\s+/g, '');
+      if (!s) return 0;
+      const m = s.match(/^([0-9]+(?:[.,][0-9]+)?)\s*(t|tri|b|bi|m|mi|k|mil)?$/i);
+      if (m) {
+        const base = parseFloat(m[1].replace(',', '.'));
+        if (!Number.isFinite(base)) return 0;
+        const suf = (m[2] || '').toLowerCase();
+        const mult = (suf === 't' || suf === 'tri') ? 1e12
+          : (suf === 'b' || suf === 'bi') ? 1e9
+            : (suf === 'm' || suf === 'mi') ? 1e6
+              : (suf === 'k' || suf === 'mil') ? 1e3
+                : 1;
+        val = Math.max(0, base * mult);
+      } else {
+        // Número formatado com separador de milhar (ex.: 1.250.000 ou 1,250,000)
+        const digits = s.replace(/[^\d]/g, '');
+        val = digits ? Math.max(0, Number(digits)) : 0;
+      }
+    }
+    if (!(val > 0)) return 0;
+    const u = String(unit || 'hour').toLowerCase();
+    const scale = u === 'sec' || u === 's' ? 3600 : (u === 'min' || u === 'm' ? 60 : 1);
+    return Math.round(val * scale);
+  }
+
+  /**
+   * Calcula XP/hora recente usando janela deslizante de amostras `{ at, xp }` (padrão 3 min, mín 15s).
+   * Evita que um evento recém-iniciado (ex: +250% XP) fique diluído pela média antiga da sessão.
+   */
+  function calcularXpHRecente(samples, nowMs = Date.now(), windowMs = 3 * 60_000, minSpanMs = 15_000) {
+    if (!Array.isArray(samples) || samples.length < 2) {
+      return { xpH: null, spanMs: 0, sampleCount: Array.isArray(samples) ? samples.length : 0 };
+    }
+    const cutoff = nowMs - Math.max(30_000, Number(windowMs) || 180_000);
+    const valid = samples.filter((s) => s && Number.isFinite(s.at) && Number.isFinite(s.xp) && s.at >= cutoff);
+    if (valid.length < 2) {
+      return { xpH: null, spanMs: 0, sampleCount: valid.length };
+    }
+    const first = valid[0];
+    const last = valid[valid.length - 1];
+    const spanMs = Math.max(0, last.at - first.at);
+    if (spanMs < minSpanMs) {
+      return { xpH: null, spanMs, sampleCount: valid.length };
+    }
+    const deltaXp = Math.max(0, last.xp - first.xp);
+    return {
+      xpH: Math.round(deltaXp / (spanMs / 3_600_000)),
+      spanMs,
+      sampleCount: valid.length,
+    };
+  }
+
+  /**
+   * Calcula tempo exato para atingir um nível alvo usando a taxa de XP atual e eventos do servidor.
+   * No PokeIdle, eventos de XP (ex: +250% = 3,5×) multiplicam sobre todos os outros boosts (VIP, Twitch/Kick, Guild).
+   */
+  function calcularTempoParaNivelXp({
+    currentLevel = 1,
+    currentXp = null,
+    targetLevel = 1000,
+    xpRatePerHour = 0,
+    eventBonusPct = 0,
+    rateIncludesEvent = true,
+    eventRemainingHours = 0,
+    simEventBonusPct = null,
+    nowMs = Date.now(),
+  } = {}) {
+    const curLv = Math.max(1, Math.floor(Number(currentLevel) || 1));
+    const tgtLv = Math.max(1, Math.floor(Number(targetLevel) || curLv));
+    const xpCurFloor = xpTotalParaNivel(curLv);
+    const xpCurNext = xpTotalParaNivel(curLv + 1);
+    const rawXpNum = Number(currentXp);
+    const currentXpUsed = (currentXp != null && Number.isFinite(rawXpNum) && rawXpNum >= xpCurFloor)
+      ? Math.round(rawXpNum)
+      : xpCurFloor;
+    const curProgress = nivelParaXpTotal(currentXpUsed);
+    const effectiveCurLv = Math.max(curLv, curProgress.level);
+    const xpTarget = xpTotalParaNivel(tgtLv);
+    const xpMissing = Math.max(0, xpTarget - currentXpUsed);
+    const levelsMissing = Math.max(0, tgtLv - effectiveCurLv);
+    const alreadyReached = xpMissing === 0;
+
+    const rateIn = Math.max(0, Number(xpRatePerHour) || 0);
+    const evPct = Math.max(0, Number(eventBonusPct) || 0);
+    const evMult = 1 + evPct / 100;
+    const remEventH = Math.max(0, Number(eventRemainingHours) || 0);
+    const hasSimOverride = simEventBonusPct !== null && simEventBonusPct !== undefined && simEventBonusPct !== '' && Number.isFinite(Number(simEventBonusPct));
+    const simPct = hasSimOverride ? Math.max(0, Number(simEventBonusPct)) : null;
+
+    // Taxa base sem evento (0%) e taxa com o evento efetivo escolhido
+    const baseXpPerHour = rateIn > 0
+      ? (rateIncludesEvent && evPct > 0 ? rateIn / evMult : rateIn)
+      : 0;
+    const activeEventXpPerHour = baseXpPerHour * evMult;
+    const effectiveEventPct = simPct !== null ? simPct : evPct;
+    const effectiveMult = 1 + effectiveEventPct / 100;
+    const effectiveXpPerHour = simPct !== null
+      ? baseXpPerHour * effectiveMult
+      : (rateIncludesEvent ? rateIn : activeEventXpPerHour);
+
+    const nextLevelXpMissing = Math.max(0, xpTotalParaNivel(effectiveCurLv + 1) - currentXpUsed);
+    const nextLevelHours = effectiveXpPerHour > 0 ? nextLevelXpMissing / effectiveXpPerHour : null;
+
+    const constantHours = alreadyReached
+      ? 0
+      : (effectiveXpPerHour > 0 ? xpMissing / effectiveXpPerHour : null);
+    const constantEtaAt = constantHours != null ? Math.round(nowMs + constantHours * 3_600_000) : null;
+    const levelsPerHour = constantHours != null && constantHours > 0
+      ? Number((levelsMissing / constantHours).toFixed(2))
+      : null;
+
+    const noEventHours = alreadyReached
+      ? 0
+      : (baseXpPerHour > 0 ? xpMissing / baseXpPerHour : null);
+    const noEventEtaAt = noEventHours != null ? Math.round(nowMs + noEventHours * 3_600_000) : null;
+
+    // Cenário realista combinando o tempo restante do evento + pós-evento no ritmo base (0%)
+    let eventSplit = null;
+    if (effectiveEventPct > 0 && remEventH > 0 && effectiveXpPerHour > 0 && baseXpPerHour > 0) {
+      const xpDuringEvent = effectiveXpPerHour * remEventH;
+      const endState = nivelParaXpTotal(currentXpUsed + xpDuringEvent);
+      const levelsGainedInEvent = Math.max(0, endState.level - effectiveCurLv);
+      if (alreadyReached) {
+        eventSplit = {
+          eventPct: effectiveEventPct,
+          eventRemainingHours: remEventH,
+          xpDuringEvent: Math.round(xpDuringEvent),
+          levelAtEventEnd: endState.level,
+          pctAtEventEnd: endState.pct,
+          levelsGainedInEvent,
+          reachesDuringEvent: true,
+          realisticHours: 0,
+          realisticEtaAt: nowMs,
+          hoursAfterEvent: 0,
+          hoursSavedVsNoEvent: 0,
+        };
+      } else if (xpDuringEvent >= xpMissing) {
+        const realisticHours = xpMissing / effectiveXpPerHour;
+        const hoursSavedVsNoEvent = noEventHours != null ? Math.max(0, noEventHours - realisticHours) : 0;
+        eventSplit = {
+          eventPct: effectiveEventPct,
+          eventRemainingHours: remEventH,
+          xpDuringEvent: Math.round(xpDuringEvent),
+          levelAtEventEnd: endState.level,
+          pctAtEventEnd: endState.pct,
+          levelsGainedInEvent,
+          reachesDuringEvent: true,
+          realisticHours,
+          realisticEtaAt: Math.round(nowMs + realisticHours * 3_600_000),
+          hoursAfterEvent: 0,
+          hoursSavedVsNoEvent,
+        };
+      } else {
+        const xpAfterEvent = xpMissing - xpDuringEvent;
+        const hoursAfterEvent = xpAfterEvent / baseXpPerHour;
+        const realisticHours = remEventH + hoursAfterEvent;
+        const hoursSavedVsNoEvent = noEventHours != null ? Math.max(0, noEventHours - realisticHours) : 0;
+        eventSplit = {
+          eventPct: effectiveEventPct,
+          eventRemainingHours: remEventH,
+          xpDuringEvent: Math.round(xpDuringEvent),
+          levelAtEventEnd: endState.level,
+          pctAtEventEnd: endState.pct,
+          levelsGainedInEvent,
+          reachesDuringEvent: false,
+          realisticHours,
+          realisticEtaAt: Math.round(nowMs + realisticHours * 3_600_000),
+          hoursAfterEvent,
+          hoursSavedVsNoEvent,
+        };
+      }
+    }
+
+    // Marcos úteis (próximos degraus + Tiers Outland + nível alvo)
+    const presetCandidates = [
+      effectiveCurLv + 10,
+      effectiveCurLv + 50,
+      effectiveCurLv + 100,
+      500, 1000, 1500, 1800, 2000, 2250, 2500, 3000, 3250, 3500, 4000, 5000, 6000, 7500, 10000,
+      tgtLv,
+    ];
+    const uniq = [...new Set(presetCandidates.filter((l) => l > effectiveCurLv))].sort((a, b) => a - b);
+    // Mantém o alvo sempre incluso e limita a 7 marcos mais relevantes próximos
+    const picked = [];
+    for (const lv of uniq) {
+      if (lv === tgtLv || picked.length < 6) {
+        if (!picked.includes(lv)) picked.push(lv);
+      }
+    }
+    if (tgtLv > effectiveCurLv && !picked.includes(tgtLv)) {
+      picked[picked.length - 1] = tgtLv;
+    }
+    picked.sort((a, b) => a - b);
+
+    const milestones = picked.map((lv) => {
+      const need = Math.max(0, xpTotalParaNivel(lv) - currentXpUsed);
+      const constH = effectiveXpPerHour > 0 ? need / effectiveXpPerHour : null;
+      let realH = constH;
+      if (eventSplit && effectiveXpPerHour > 0 && baseXpPerHour > 0) {
+        const xpEv = effectiveXpPerHour * remEventH;
+        realH = need <= xpEv ? (need / effectiveXpPerHour) : (remEventH + (need - xpEv) / baseXpPerHour);
+      }
+      return {
+        level: lv,
+        xpMissing: need,
+        constantHours: constH,
+        realisticHours: realH,
+        isTarget: lv === tgtLv,
+        outlandTier: OUTLAND_TIER_LEVELS.get(lv) || null,
+      };
+    });
+
+    return {
+      currentLevel: effectiveCurLv,
+      targetLevel: tgtLv,
+      currentXpUsed,
+      xpCurFloor,
+      xpCurNext,
+      currentPct: curProgress.pct,
+      xpTarget,
+      xpMissing,
+      levelsMissing,
+      alreadyReached,
+      eventBonusPct: evPct,
+      eventMult: evMult,
+      rateIncludesEvent: !!rateIncludesEvent,
+      eventRemainingHours: remEventH,
+      effectiveEventPct,
+      effectiveMult,
+      baseXpPerHour: Math.round(baseXpPerHour),
+      activeEventXpPerHour: Math.round(activeEventXpPerHour),
+      effectiveXpPerHour: Math.round(effectiveXpPerHour),
+      nextLevelXpMissing,
+      nextLevelHours,
+      constantHours,
+      constantEtaAt,
+      levelsPerHour,
+      noEventHours,
+      noEventEtaAt,
+      eventSplit,
+      milestones,
+    };
   }
 
   function calcularCustoBeneficio(pwr1500, preco, moeda) {
@@ -800,9 +1580,19 @@
 
   return {
     nivelPvp,
+    descontoSpeedPct,
     calcularStatsNoNivel,
     calcularPoderPvp,
+    calcularPoderPvpDetalhado,
     calcularAtkOutland,
+    xpTotalParaNivel,
+    nivelParaXpTotal,
+    parseTaxaXp,
+    calcularXpHRecente,
+    calcularTempoParaNivelXp,
+    listarDestinosEvolucao,
+    calcularCustoPedrasEvolucao,
+    simularEvolucaoPvp,
     resumoFicha,
     compararFichas,
     efetividadeTipo,

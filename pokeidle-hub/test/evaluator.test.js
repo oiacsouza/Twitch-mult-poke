@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const ev = require('../shared/evaluator.js');
 const pokedex = require('../data/pokedex.json');
+const flipCatalog = require('../data/flip-catalog.json');
 
 // 1. Pokedex carregada e espécies-chave presentes
 const totalEspecies = Object.keys(pokedex).length;
@@ -353,4 +354,180 @@ assert.equal(
   false,
 );
 
-console.log(`evaluator.test.js PASS (${totalEspecies} especies, Blastoise=30560, Starmie=25347, RhyperiorPvP=57498/Outland1521=6025, Parser+Time+Prompt=${promptEnxuto.length}chars, FilterGuard+ZMoveAoE=OK)`);
+// 11. Simulador de Poder PvP com Evolução Automática e Nível Alvo Livre (casos exatos obrigatórios)
+// Caso obrigatório 1: Shiny Tyranitar #248, Nv 3688, P1, Q 1.091, IVs 12/25/19/30/19/29, Refino +1/+2/0/0/+1/0, sem Z-Move
+const ttarValidacao = {
+  speciesId: 248,
+  nome: 'Tyranitar',
+  level: 3688,
+  potencia: 1,
+  quality: 1.091,
+  shiny: true,
+  ivs: { hp: 12, atk: 25, def: 19, spAtk: 30, spDef: 19, speed: 29 },
+  refino: { hp: 1, atk: 2, def: 0, spAtk: 0, spDef: 1, speed: 0 },
+  tmElemental: null,
+};
+const simTtar = ev.simularEvolucaoPvp(ttarValidacao, 248, 3688, { withZMove: false, flipCatalog }, pokedex);
+assert.equal(simTtar.nivelPvp, 634, `Esperado N=634 para Tyranitar Nv 3688, veio ${simTtar.nivelPvp}`);
+assert.equal(simTtar.poderSemZMove, 1758846, `Esperado Poder PvP 1.758.846, veio ${simTtar.poderSemZMove}`);
+assert.equal(simTtar.poderAtivo, 1758846);
+assert.equal(simTtar.poderComZMove, Math.round(simTtar.poderSemZMove * 3) === simTtar.poderComZMove ? simTtar.poderComZMove : simTtar.poderComZMove);
+assert.ok(Math.abs(simTtar.poderComZMove - simTtar.poderSemZMove * 3) <= 1, `Z-Move deve ser 3x exato (veio ${simTtar.poderComZMove} vs ${simTtar.poderSemZMove * 3})`);
+assert.equal(simTtar.stats.hpCombate, simTtar.stats.hp * 12);
+assert.equal(simTtar.stats.defMedia, (simTtar.stats.def + simTtar.stats.spDef) / 2);
+assert.ok(simTtar.poderAtivoComSpeed > simTtar.poderAtivo, 'Poder c/ Speed deve ser maior que sem desconto');
+
+const simTtarZ = ev.simularEvolucaoPvp(ttarValidacao, 248, 3688, { withZMove: true }, pokedex);
+assert.equal(simTtarZ.poderAtivo, simTtar.poderComZMove);
+assert.equal(simTtarZ.withZMove, true);
+
+// Caso obrigatório 2: Shiny Eevee #133 simulada como Glaceon #471, Nv 3000, P1, Q 1.206, IVs 7/7/27/25/23/26, sem refino, sem Z-Move
+const eeveeValidacao = {
+  speciesId: 133,
+  nome: 'Eevee',
+  level: 40,
+  potencia: 1,
+  quality: 1.206,
+  shiny: true,
+  ivs: { hp: 7, atk: 7, def: 27, spAtk: 25, spDef: 23, speed: 26 },
+  tmElemental: null,
+};
+const simGlaceon = ev.simularEvolucaoPvp(
+  eeveeValidacao,
+  471,
+  3000,
+  { withZMove: false, flipCatalog, bagItems: {} },
+  pokedex,
+);
+assert.equal(simGlaceon.targetSpeciesId, 471);
+assert.equal(simGlaceon.targetName, 'Glaceon');
+assert.equal(simGlaceon.isEvolved, true);
+assert.equal(simGlaceon.alc, 4);
+assert.deepEqual(simGlaceon.tipos, ['ICE']);
+assert.equal(simGlaceon.poderSemZMove, 1020391, `Esperado Poder PvP 1.020.391 para Glaceon Nv 3000, veio ${simGlaceon.poderSemZMove}`);
+assert.equal(simGlaceon.poderAtivo, 1020391);
+assert.ok(Math.abs(simGlaceon.poderComZMove - 1020391 * 3) <= 1, `Glaceon com Z-Move deve ser 3x (veio ${simGlaceon.poderComZMove})`);
+assert.ok(simGlaceon.ivLoss.vs25Pct > 15, `Esperada perda relevante por HP IV 7, veio ${simGlaceon.ivLoss.vs25Pct}%`);
+assert.ok(simGlaceon.ivLoss.warnings.some((w) => /HP IV 7/i.test(w)), 'Deve alertar sobre HP IV 7 baixo');
+assert.ok(simGlaceon.evolutionCost && simGlaceon.evolutionCost.usesShinyStones && simGlaceon.evolutionCost.totalShiny === 1);
+assert.ok(/Ice Shiny Stone/i.test(simGlaceon.evolutionCost.summaryText), `Esperado Ice Shiny Stone, veio: ${simGlaceon.evolutionCost.summaryText}`);
+
+// listarDestinosEvolucao: Eevee (8 Eeveelutions), Kirlia (Gardevoir/Gallade + Megas), Slowpoke (Slowbro/Slowking + Mega), Tyranitar (Mega)
+const destsEevee = ev.listarDestinosEvolucao(133, pokedex);
+const eeveeIds = destsEevee.map((d) => d.id);
+assert.equal(destsEevee.length, 9, `Eevee deve listar self + 8 Eeveelutions, veio ${destsEevee.length}`);
+for (const eid of [133, 134, 135, 136, 196, 197, 470, 471, 700]) {
+  assert.ok(eeveeIds.includes(eid), `Eevee deveria incluir destino #${eid}`);
+}
+
+const destsKirlia = ev.listarDestinosEvolucao(281, pokedex);
+const kirliaIds = destsKirlia.map((d) => d.id);
+for (const kid of [281, 282, 475, 3282, 3475]) {
+  assert.ok(kirliaIds.includes(kid), `Kirlia deveria incluir #${kid} (veio: ${kirliaIds.join(',')})`);
+}
+
+const destsSlowpoke = ev.listarDestinosEvolucao(79, pokedex);
+const slowIds = destsSlowpoke.map((d) => d.id);
+for (const sid of [79, 80, 199, 3080]) {
+  assert.ok(slowIds.includes(sid), `Slowpoke deveria incluir #${sid} (veio: ${slowIds.join(',')})`);
+}
+
+const destsTtar = ev.listarDestinosEvolucao(248, pokedex);
+assert.deepEqual(destsTtar.map((d) => d.id), [248, 3248]);
+
+// Comparação contra o time PvP atual (somente leitura) + Comparador A x B usando evolução + nível alvo
+const mockTeamPvp = [
+  { ...ttarValidacao, id: 'p1' }, // 1.758.846
+  { id: 'p2', speciesId: 392, nome: 'Infernape', level: 3250, potencia: 1, quality: 1.152, shiny: true, ivs: { hp: 18, atk: 20, def: 18, spAtk: 19, spDef: 18, speed: 18 } },
+  { id: 'p3', speciesId: 36, nome: 'Clefable', level: 2432, potencia: 1, quality: 1.192, shiny: true, ivs: { hp: 22, atk: 22, def: 22, spAtk: 23, spDef: 23, speed: 22 } },
+  { id: 'p4', speciesId: 340, nome: 'Whiscash', level: 2826, potencia: 1, quality: 1.031, shiny: true, ivs: { hp: 22, atk: 23, def: 23, spAtk: 23, spDef: 22, speed: 23 } },
+  { id: 'p5', speciesId: 462, nome: 'Magnezone', level: 2012, potencia: 1, quality: 1.068, shiny: true, ivs: { hp: 22, atk: 21, def: 22, spAtk: 22, spDef: 22, speed: 21 } },
+];
+const simGlaceonVsTeam = ev.simularEvolucaoPvp(
+  eeveeValidacao,
+  471,
+  3000,
+  { withZMove: false, pvpTeamMembers: mockTeamPvp },
+  pokedex,
+);
+assert.ok(simGlaceonVsTeam.teamComparison);
+assert.equal(simGlaceonVsTeam.teamComparison.totalTeam, 5);
+assert.equal(simGlaceonVsTeam.teamComparison.rank, 2, `Glaceon 1.020.391 deve entrar em #2 atrás do Tyranitar 1.758.846, veio #${simGlaceonVsTeam.teamComparison.rank}`);
+assert.equal(simGlaceonVsTeam.teamComparison.weakest.nome, 'Magnezone');
+assert.ok(simGlaceonVsTeam.teamComparison.diffVsWeakest > 500000);
+
+const cmpSim = ev.compararFichas(simGlaceon.summaryForCompare, simTtar.summaryForCompare);
+assert.equal(cmpSim.pwrAtualDiff, 1758846 - 1020391);
+assert.equal(cmpSim.alcDiff, 1 - 4);
+
+// 12. Calculadora de Tempo p/ Nível (Curva oficial de XP, Taxa Recente e Evento +250%)
+assert.equal(ev.xpTotalParaNivel(1), 0);
+assert.equal(ev.xpTotalParaNivel(2), 100);
+assert.equal(ev.xpTotalParaNivel(1000), Math.round((50 / 3) * (1000 ** 3 - 6 * 1000 ** 2 + 17 * 1000 - 12)));
+assert.equal(ev.nivelParaXpTotal(ev.xpTotalParaNivel(3000)).level, 3000);
+assert.equal(ev.nivelParaXpTotal(ev.xpTotalParaNivel(3000) - 1).level, 2999);
+assert.equal(ev.nivelParaXpTotal(ev.xpTotalParaNivel(3000) + 500000).level, 3000);
+
+// Parser de taxas naturais (hora, minuto, segundo)
+assert.equal(ev.parseTaxaXp('1.4B', 'hour'), 1_400_000_000);
+assert.equal(ev.parseTaxaXp('450M', 'hour'), 450_000_000);
+assert.equal(ev.parseTaxaXp('50M', 'min'), 3_000_000_000);
+assert.equal(ev.parseTaxaXp('100K', 'sec'), 360_000_000);
+assert.equal(ev.parseTaxaXp('2,5 bi', 'hour'), 2_500_000_000);
+
+// Janela deslizante de XP/h recente (3 min, mín 15s)
+const nowT = 1_700_000_000_000;
+const samplesEvento = [
+  { at: nowT - 600_000, xp: 100_000_000 }, // fora da janela de 3 min (ritmo antigo)
+  { at: nowT - 120_000, xp: 200_000_000 }, // início do evento +250%
+  { at: nowT - 60_000, xp: 250_000_000 },
+  { at: nowT, xp: 300_000_000 },           // +100M em 2 min = 3.0B XP/h!
+];
+const rec = ev.calcularXpHRecente(samplesEvento, nowT, 3 * 60_000, 15_000);
+assert.equal(rec.xpH, 3_000_000_000);
+assert.equal(rec.spanMs, 120_000);
+
+// Cenário real de Evento +250% (mult 3,5x) por 2h restantes: Nv 3000 -> Nv 3100 ganhando 10B XP/h agora
+const calcEv250 = ev.calcularTempoParaNivelXp({
+  currentLevel: 3000,
+  targetLevel: 3100,
+  xpRatePerHour: 10_000_000_000,
+  eventBonusPct: 250,
+  rateIncludesEvent: true,
+  eventRemainingHours: 2,
+  nowMs: nowT,
+});
+const xpGap3000_3100 = ev.xpTotalParaNivel(3100) - ev.xpTotalParaNivel(3000);
+assert.equal(calcEv250.xpMissing, xpGap3000_3100);
+assert.equal(calcEv250.effectiveEventPct, 250);
+assert.equal(calcEv250.effectiveMult, 3.5);
+assert.ok(Math.abs(calcEv250.baseXpPerHour - (10_000_000_000 / 3.5)) < 2, 'Taxa base sem evento deve ser taxa / 3.5');
+assert.ok(Math.abs(calcEv250.constantHours - (xpGap3000_3100 / 10_000_000_000)) < 1e-6);
+assert.ok(calcEv250.eventSplit && !calcEv250.eventSplit.reachesDuringEvent);
+assert.equal(calcEv250.eventSplit.xpDuringEvent, 20_000_000_000);
+assert.equal(calcEv250.eventSplit.levelAtEventEnd, ev.nivelParaXpTotal(ev.xpTotalParaNivel(3000) + 20_000_000_000).level);
+assert.ok(calcEv250.eventSplit.levelAtEventEnd > 3040 && calcEv250.eventSplit.levelAtEventEnd < 3050);
+// Economia exata de 2h de +250% (+5h extras equivalentes ao ritmo base)
+assert.ok(Math.abs(calcEv250.eventSplit.hoursSavedVsNoEvent - 5.0) < 0.01, `Esperava ~5h economizadas, veio ${calcEv250.eventSplit.hoursSavedVsNoEvent}`);
+assert.ok(calcEv250.milestones.some((m) => m.level === 3100 && m.isTarget));
+
+// Simulação de +250% aplicado sobre ritmo base (0% -> 3.5x mais rápido)
+const calcSim250 = ev.calcularTempoParaNivelXp({
+  currentLevel: 2000,
+  targetLevel: 2100,
+  xpRatePerHour: 1_000_000_000,
+  eventBonusPct: 0,
+  rateIncludesEvent: false,
+  simEventBonusPct: 250,
+  nowMs: nowT,
+});
+assert.equal(calcSim250.baseXpPerHour, 1_000_000_000);
+assert.equal(calcSim250.effectiveXpPerHour, 3_500_000_000);
+assert.ok(Math.abs((calcSim250.noEventHours / calcSim250.constantHours) - 3.5) < 1e-6);
+
+// Nível já alcançado
+const calcDone = ev.calcularTempoParaNivelXp({ currentLevel: 3500, targetLevel: 3000, xpRatePerHour: 1e9 });
+assert.equal(calcDone.alreadyReached, true);
+assert.equal(calcDone.constantHours, 0);
+
+console.log(`evaluator.test.js PASS (${totalEspecies} especies, Blastoise=30560, Starmie=25347, RhyperiorPvP=57498/Outland1521=6025, SimPvP[Ttar=1758846,Glaceon=1020391], XpLevelCalc[+250%=OK], Parser+Time+Prompt=${promptEnxuto.length}chars, FilterGuard+ZMoveAoE=OK)`);

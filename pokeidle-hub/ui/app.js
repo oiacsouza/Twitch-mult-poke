@@ -12,6 +12,7 @@
 
   let pokedex = {};
   let dexByName = new Map();
+  let flipCatalogData = null;
   let config = {
     regras: JSON.parse(JSON.stringify(ev.PRESETS_PADRAO)),
     intervaloMs: 25000,
@@ -96,6 +97,7 @@
         bosses: 0,
         tokens: 0,
         events: [],
+        xpSamples: [],
       },
     };
   }
@@ -123,7 +125,20 @@
   let slotB = null;
   let currentCalcSummary = null;
   let currentCalcAnalysis = null;
+  let currentCalcSim = null;
   let currentCalcRefino = null;
+  let calcLastSourceSpeciesId = 0;
+  let calcTargetLvMode = 'actual'; // 'actual' | '1500' | '3000' | '4000' | '5000' | 'custom'
+  let calcSubTab = 'pvp'; // 'pvp' | 'xp'
+  let xpCalcState = {
+    sourceKey: 'acc:c1',
+    rateMode: 'recent', // 'recent' | 'session'
+    simEventPct: null,  // null = usar evento atual; number = simular % fixo
+    liveExactXp: null,
+    userEditedRate: false,
+    userEditedLevel: false,
+    userEditedEvent: false,
+  };
   let teamProfile = { ...ev.PERFIL_TIME_PADRAO };
 
   const $ = (s) => document.querySelector(s);
@@ -358,11 +373,11 @@
 
     renderAccountBar();
     updatePlayerBar();
-    renderFarmPanel();
+    if (isTabActive('farm') || currentVideoMode === 'headless') renderFarmPanel();
     renderHeadlessPartyXpAndPvp();
-    updateDecayBanner();
-    renderMiniPcPanel();
-    renderAutoSellPanel();
+    if (isTabActive('pvp')) updateDecayBanner();
+    if (isTabActive('minipc')) renderMiniPcPanel();
+    if (isTabActive('autosell')) renderAutoSellPanel();
   }
 
   function calcAccRates(st) {
@@ -380,27 +395,62 @@
     let xpHStr = '--';
     let goldHStr = '--';
     let etaStr = '--';
+    const now = Date.now();
+    const recent = ev.calcularXpHRecente(sess.xpSamples, now, 3 * 60_000, 15_000);
+    const recentXpH = recent.xpH;
+    const recentXpSpanMs = recent.spanMs;
     if (sess.anchored && elapsedMs >= 15000) {
       const horas = elapsedMs / 3600000;
       xpH = xpGanho / horas;
       goldH = goldDelta / horas;
       xpHStr = fmtCompact(xpH);
       goldHStr = (goldH >= 0 ? '+' : '') + fmtCompact(goldH);
+      const effectiveXpH = (recentXpH != null && recentXpH > 0) ? recentXpH : xpH;
       const faltaXp = Math.max(0, Number(p.xpProximo || 0) - Number(p.xp || 0));
-      if (xpH > 0 && faltaXp > 0) etaStr = fmtDuracao((faltaXp / xpH) * 3600000);
+      if (effectiveXpH > 0 && faltaXp > 0) etaStr = fmtDuracao((faltaXp / effectiveXpH) * 3600000);
       else if (faltaXp === 0 && p.nick) etaStr = 'Pronto';
     }
-    return { dentro, faixa, pct, elapsedMs, xpH, goldH, xpHStr, goldHStr, etaStr };
+    return { dentro, faixa, pct, elapsedMs, xpH, recentXpH, recentXpSpanMs, goldH, xpHStr, goldHStr, etaStr };
   }
 
+  let accountBarDelegated = false;
   function renderAccountBar() {
     const host = $('#account-tabs');
     if (!host) return;
     const list = accountsMeta.accounts || [];
     if (!list.length) return;
-    host.innerHTML = '';
+    if (!accountBarDelegated) {
+      accountBarDelegated = true;
+      host.addEventListener('click', async (ev) => {
+        const closeEl = ev.target.closest('.acc-close');
+        const btn = ev.target.closest('.acc-card-tab[data-slot]');
+        if (!btn) return;
+        const accId = btn.dataset.slot;
+        const mode = btn.dataset.mode;
+        if (closeEl && mode === 'local') {
+          ev.stopPropagation();
+          const r = await hub.disconnectAccount(accId);
+          applyAccountsState(r);
+          syncGameBounds();
+          return;
+        }
+        if (mode === 'offline') {
+          const r = await hub.connectAccount(accId, { videoMode: 'normal', makeActive: true });
+          applyAccountsState(r);
+          syncGameBounds();
+        } else if (mode === 'mini') {
+          switchTab('minipc');
+          refreshMiniState(false);
+        } else {
+          const r = await hub.switchAccount(accId);
+          applyAccountsState(r);
+          syncGameBounds();
+        }
+      });
+    }
     const routById = new Map((routinesState?.accounts || []).map((a) => [a.id, a]));
     const now = Date.now();
+    const parts = [];
 
     for (const acc of list) {
       const st = getAccState(acc.id);
@@ -446,62 +496,35 @@
         ? `${lv > 0 ? `Nv ${fmtNum(lv)}` : ''}${goldHVal != null ? ` · 🪙${fmtCompact(goldHVal)}/h` : (xpHVal != null ? ` · ${fmtCompact(xpHVal)} XP/h` : (rt?.zoneDisplay ? ` · ${rt.zoneDisplay}` : ''))}`.replace(/^\s*·\s*/, '')
         : acc.role;
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.slot = acc.id;
-      btn.className = 'acc-card-tab'
+      const modeAttr = !acc.connected && !onMini ? 'offline' : (onMini ? 'mini' : 'local');
+      const cls = 'acc-card-tab'
         + (acc.id === activeAccountId && acc.connected ? ' active' : '')
         + (!acc.connected && !onMini ? ' offline' : '')
         + (onMini ? ' remote-mini' : '');
       const closeHtml = acc.connected && acc.id !== 'c1' ? '<span class="acc-close" title="Desconectar">✕</span>' : '';
-      btn.title = acc.connected
+      const title = acc.connected
         ? `${code}: ${nick} (${farmTxt}) — clique para focar`
         : (onMini ? `${code}: rodando no Mini-PC (${nick}) — clique para abrir aba Mini-PC` : `Conectar ${code} (${acc.label}) nesta janela`);
-      btn.innerHTML = `
-        <div class="acc-card-top">
-          <span class="acc-card-id">
-            <span class="acc-slot-tag">${code}</span>
-            <span class="acc-card-nick">${escHtml(nick)}</span>
-          </span>
-          <span class="acc-card-right">${hostBadge}${closeHtml}</span>
-        </div>
-        <div class="acc-card-bottom">
-          <span class="acc-farm-state ${farmCls}"><span class="acc-dot ${dotCls}"></span>${escHtml(farmTxt)}</span>
-          <span class="acc-card-metrics">${escHtml(metricTxt || acc.role)}</span>
-        </div>
-      `;
-
-      if (!acc.connected && !onMini) {
-        btn.onclick = async () => {
-          const r = await hub.connectAccount(acc.id, { videoMode: 'normal', makeActive: true });
-          applyAccountsState(r);
-          syncGameBounds();
-        };
-      } else if (onMini) {
-        btn.onclick = () => {
-          switchTab('minipc');
-          refreshMiniState(false);
-        };
-      } else {
-        btn.onclick = async () => {
-          const r = await hub.switchAccount(acc.id);
-          applyAccountsState(r);
-          syncGameBounds();
-        };
-        const closeEl = btn.querySelector('.acc-close');
-        if (closeEl) {
-          closeEl.onclick = async (e) => {
-            e.stopPropagation();
-            const r = await hub.disconnectAccount(acc.id);
-            applyAccountsState(r);
-            syncGameBounds();
-          };
-        }
-      }
-      host.appendChild(btn);
+      parts.push(`
+        <button type="button" data-slot="${escHtml(acc.id)}" data-mode="${modeAttr}" class="${cls}" title="${escHtml(title)}">
+          <div class="acc-card-top">
+            <span class="acc-card-id">
+              <span class="acc-slot-tag">${code}</span>
+              <span class="acc-card-nick">${escHtml(nick)}</span>
+            </span>
+            <span class="acc-card-right">${hostBadge}${closeHtml}</span>
+          </div>
+          <div class="acc-card-bottom">
+            <span class="acc-farm-state ${farmCls}"><span class="acc-dot ${dotCls}"></span>${escHtml(farmTxt)}</span>
+            <span class="acc-card-metrics">${escHtml(metricTxt || acc.role)}</span>
+          </div>
+        </button>
+      `);
     }
+    setHtmlIfChanged(host, parts.join(''));
   }
 
+  let overviewDelegated = false;
   function renderAccountsOverview() {
     const hlHost = $('#hl-accounts-overview');
     const farmHost = $('#farm-accounts-list');
@@ -509,11 +532,52 @@
     const list = accountsMeta.accounts || [];
     if (!list.length) return;
 
+    const showHl = !!hlHost && currentVideoMode === 'headless';
+    const showFarm = !!farmHost && isTabActive('farm');
+    if (!showHl && !showFarm && !totalEl) return;
+
+    if (!overviewDelegated) {
+      overviewDelegated = true;
+      if (hlHost) {
+        hlHost.addEventListener('click', async (ev) => {
+          const card = ev.target.closest('.acc-mini-card[data-acc]');
+          if (!card) return;
+          const accId = card.dataset.acc;
+          if (card.dataset.mode === 'mini') {
+            switchTab('minipc');
+            refreshMiniState(false);
+            return;
+          }
+          const r = card.dataset.mode === 'local'
+            ? await hub.switchAccount(accId)
+            : await hub.connectAccount(accId, { videoMode: 'headless', makeActive: true });
+          applyAccountsState(r);
+          syncGameBounds();
+        });
+      }
+      if (farmHost) {
+        farmHost.addEventListener('click', async (ev) => {
+          const btn = ev.target.closest('.acc-act[data-act]');
+          if (!btn) return;
+          const accId = btn.dataset.acc;
+          const act = btn.dataset.act;
+          let r = null;
+          if (act === 'connect') r = await hub.connectAccount(accId, { videoMode: 'headless', makeActive: false });
+          else if (act === 'focus') r = await hub.switchAccount(accId);
+          else if (act === 'toggle-video') {
+            const cur = getAccMeta(accId);
+            const nextMode = cur?.videoMode === 'headless' ? 'normal' : 'headless';
+            r = await hub.setPerfMode({ accountId: accId, videoMode: nextMode, muted: nextMode === 'headless' });
+          }
+          if (r) { applyAccountsState(r); syncGameBounds(); }
+        });
+      }
+    }
+
     let totalGoldH = 0;
     let connectedCount = 0;
-
-    if (hlHost) hlHost.innerHTML = '';
-    if (farmHost) farmHost.innerHTML = '';
+    const hlParts = [];
+    const farmParts = [];
 
     const routById = new Map((routinesState?.accounts || []).map((a) => [a.id, a]));
     const now = Date.now();
@@ -529,11 +593,11 @@
         if (gH !== null) totalGoldH += gH;
       }
 
-      if (hlHost) {
-        const card = document.createElement('div');
+      if (showHl) {
         const lastProg = Number(acc.telemetry?.lastProgressAt || rt?.lastProgressAt || rt?.health?.lastProgressAt || 0);
         const fresh = lastProg > 0 && (now - lastProg) <= 90_000;
-        card.className = 'acc-mini-card' + (acc.id === activeAccountId && acc.connected ? ' active' : '') + (!acc.connected && !onMini ? ' offline' : '');
+        const cls = 'acc-mini-card' + (acc.id === activeAccountId && acc.connected ? ' active' : '') + (!acc.connected && !onMini ? ' offline' : '');
+        const modeAttr = onMini ? 'mini' : (acc.connected ? 'local' : 'offline');
         const statusStr = onMini
           ? (fresh ? '🟢 Mini-PC · Farmando' : '🟡 Mini-PC')
           : (!acc.connected
@@ -542,65 +606,43 @@
         const nickDisp = st.player.nick || rt?.nick || acc.label;
         const lvDisp = Number(st.player.level || rt?.level || 0);
         const gStr = acc.connected ? rates.goldHStr : (rt?.goldH != null ? fmtCompact(rt.goldH) : '--');
-        card.innerHTML = `
-          <div class="row between">
-            <b>${code} · ${escHtml(nickDisp)}</b>
-            <span class="muted">${statusStr}</span>
+        hlParts.push(`
+          <div class="${cls}" data-acc="${escHtml(acc.id)}" data-mode="${modeAttr}">
+            <div class="row between">
+              <b>${code} · ${escHtml(nickDisp)}</b>
+              <span class="muted">${statusStr}</span>
+            </div>
+            <div class="muted" style="margin-top:3px;">
+              ${(acc.connected || onMini)
+                ? `Nv ${fmtNum(lvDisp)} · 🪙/h: <b>${gStr}</b>${rt?.zoneDisplay ? ` · ${escHtml(rt.zoneDisplay)}` : ` · ✨${st.farmSession.shinies} 🥉${st.farmSession.tokens}`}`
+                : `${escHtml(acc.role)} · Clique para conectar`}
+            </div>
           </div>
-          <div class="muted" style="margin-top:3px;">
-            ${(acc.connected || onMini)
-              ? `Nv ${fmtNum(lvDisp)} · 🪙/h: <b>${gStr}</b>${rt?.zoneDisplay ? ` · ${escHtml(rt.zoneDisplay)}` : ` · ✨${st.farmSession.shinies} 🥉${st.farmSession.tokens}`}`
-              : `${escHtml(acc.role)} · Clique para conectar`}
-          </div>
-        `;
-        card.onclick = async () => {
-          if (onMini) {
-            switchTab('minipc');
-            refreshMiniState(false);
-            return;
-          }
-          const r = acc.connected
-            ? await hub.switchAccount(acc.id)
-            : await hub.connectAccount(acc.id, { videoMode: 'headless', makeActive: true });
-          applyAccountsState(r);
-          syncGameBounds();
-        };
-        hlHost.appendChild(card);
+        `);
       }
 
-      if (farmHost) {
-        const row = document.createElement('div');
-        row.className = 'rule-item' + (!acc.connected ? ' off' : '');
+      if (showFarm) {
         const actionBtn = !acc.connected
-          ? `<button class="sm primary acc-act" data-act="connect">Conectar (Sem Vídeo)</button>`
-          : `<button class="sm acc-act" data-act="focus">Ver</button><button class="sm acc-act" data-act="toggle-video">${acc.videoMode === 'headless' ? '🖥️ Vídeo' : '🙈 Ocultar'}</button>`;
-        row.innerHTML = `
-          <div class="row between">
-            <span><b>${code}</b> · ${escHtml(st.player.nick || acc.label)} <span class="muted">(${escHtml(acc.role)})</span></span>
-            <div class="row">${actionBtn}</div>
+          ? `<button class="sm primary acc-act" data-acc="${escHtml(acc.id)}" data-act="connect">Conectar (Sem Vídeo)</button>`
+          : `<button class="sm acc-act" data-acc="${escHtml(acc.id)}" data-act="focus">Ver</button><button class="sm acc-act" data-acc="${escHtml(acc.id)}" data-act="toggle-video">${acc.videoMode === 'headless' ? '🖥️ Vídeo' : '🙈 Ocultar'}</button>`;
+        farmParts.push(`
+          <div class="rule-item${!acc.connected ? ' off' : ''}">
+            <div class="row between">
+              <span><b>${code}</b> · ${escHtml(st.player.nick || acc.label)} <span class="muted">(${escHtml(acc.role)})</span></span>
+              <div class="row">${actionBtn}</div>
+            </div>
+            <div class="muted" style="margin-top:3px;">
+              ${acc.connected
+                ? `${st.wsReady ? '🟢' : '🟡'} Nv <b>${fmtNum(st.player.level)}</b> · XP/h: <b>${rates.xpHStr}</b> · 🪙/h: <b>${rates.goldHStr}</b> · ✨${st.farmSession.shinies} · 🥉${st.farmSession.tokens}`
+                : 'Desconectada (sessão salva preservada)'}
+            </div>
           </div>
-          <div class="muted" style="margin-top:3px;">
-            ${acc.connected
-              ? `${st.wsReady ? '🟢' : '🟡'} Nv <b>${fmtNum(st.player.level)}</b> · XP/h: <b>${rates.xpHStr}</b> · 🪙/h: <b>${rates.goldHStr}</b> · ✨${st.farmSession.shinies} · 🥉${st.farmSession.tokens}`
-              : 'Desconectada (sessão salva preservada)'}
-          </div>
-        `;
-        row.querySelectorAll('.acc-act').forEach((btn) => {
-          btn.onclick = async () => {
-            const act = btn.dataset.act;
-            let r = null;
-            if (act === 'connect') r = await hub.connectAccount(acc.id, { videoMode: 'headless', makeActive: false });
-            else if (act === 'focus') r = await hub.switchAccount(acc.id);
-            else if (act === 'toggle-video') {
-              const nextMode = acc.videoMode === 'headless' ? 'normal' : 'headless';
-              r = await hub.setPerfMode({ accountId: acc.id, videoMode: nextMode, muted: nextMode === 'headless' });
-            }
-            if (r) { applyAccountsState(r); syncGameBounds(); }
-          };
-        });
-        farmHost.appendChild(row);
+        `);
       }
     }
+
+    if (showHl) setHtmlIfChanged(hlHost, hlParts.join(''));
+    if (showFarm) setHtmlIfChanged(farmHost, farmParts.join(''));
 
     if (totalEl) {
       const sign = totalGoldH >= 0 ? '+' : '';
@@ -621,6 +663,7 @@
       bosses: 0,
       tokens: 0,
       events: [],
+      xpSamples: Number(st.player.xp) > 0 ? [{ at: Date.now(), xp: Number(st.player.xp) }] : [],
     };
     renderFarmPanel();
   }
@@ -630,7 +673,27 @@
     const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     st.farmSession.events.unshift({ kind, text, hora });
     if (st.farmSession.events.length > 50) st.farmSession.events.pop();
-    renderFarmPanel();
+    scheduleFarmPanelRender();
+  }
+
+  let farmRenderTimer = null;
+  let lastFarmRenderAt = 0;
+  function scheduleFarmPanelRender() {
+    if (!isTabActive('farm') && currentVideoMode !== 'headless') return;
+    const now = Date.now();
+    if (now - lastFarmRenderAt >= 1000) {
+      lastFarmRenderAt = now;
+      renderFarmPanel();
+      return;
+    }
+    if (farmRenderTimer) return;
+    farmRenderTimer = setTimeout(() => {
+      farmRenderTimer = null;
+      if (isTabActive('farm') || currentVideoMode === 'headless') {
+        lastFarmRenderAt = Date.now();
+        renderFarmPanel();
+      }
+    }, Math.max(200, 1000 - (now - lastFarmRenderAt)));
   }
 
   function handlePlayerUpdate(accountId, payload, isWelcome) {
@@ -645,18 +708,41 @@
       st.pvpLive = { ...st.pvpLive, ...payload.pvp };
     }
 
+    const now = Date.now();
     if (st.player.nick && (!st.farmSession.anchored || (isWelcome && oldNick && oldNick !== st.player.nick))) {
       st.farmSession.anchored = true;
-      st.farmSession.startAt = Date.now();
+      st.farmSession.startAt = now;
       st.farmSession.startXp = Number(st.player.xp) || 0;
       st.farmSession.startGold = Number(st.player.gold) || 0;
       st.farmSession.startLevel = Number(st.player.level) || 0;
+      st.farmSession.xpSamples = [];
+    }
+    const curXpVal = Number(st.player.xp);
+    if (st.player.nick && Number.isFinite(curXpVal) && curXpVal > 0) {
+      if (!Array.isArray(st.farmSession.xpSamples)) st.farmSession.xpSamples = [];
+      const arr = st.farmSession.xpSamples;
+      const last = arr[arr.length - 1];
+      if (last && curXpVal < last.xp) {
+        arr.length = 0;
+        arr.push({ at: now, xp: curXpVal });
+      } else if (!last || (now - last.at) >= 5000) {
+        arr.push({ at: now, xp: curXpVal });
+        const cutoff = now - 5 * 60_000;
+        while (arr.length > 2 && arr[0].at < cutoff) arr.shift();
+        if (arr.length > 60) arr.splice(0, arr.length - 60);
+      } else if (curXpVal !== last.xp) {
+        last.at = now;
+        last.xp = curXpVal;
+      }
     }
 
     if (accId === activeAccountId) updatePlayerBar();
     if (isWelcome || !oldNick) renderAccountBar();
-    if (isTabActive('farm')) renderFarmPanel();
-    if (accId === 'c1') updateDecayBanner();
+    scheduleFarmPanelRender();
+    if (isTabActive('calc') && calcSubTab === 'xp' && xpCalcState.sourceKey === `acc:${accId}`) {
+      syncXpCalcFromLive(false);
+    }
+    if (accId === 'c1' && isTabActive('pvp')) updateDecayBanner();
   }
 
   function handleBattleEvents(accountId, evs) {
@@ -704,18 +790,20 @@
         addFarmEvent('info', `🆙 Treinador subiu para o Nível ${fmtNum(e.level)}!`, accId);
       }
     }
-    renderFarmPanel();
+    scheduleFarmPanelRender();
   }
 
+  let lastPlayerBarTxt = '';
   function updatePlayerBar() {
     const st = getAccState(activeAccountId);
     const p = st.player;
     const code = activeAccountId.toUpperCase();
-    if (!p.nick) {
-      $('#pill-player').textContent = `[${code}] Faça login no jogo`;
-      return;
-    }
-    $('#pill-player').textContent = `[${code}] ${p.nick} · Nv ${fmtNum(p.level)} · 🪙 ${fmtCompact(p.gold)} · 💎 ${fmtNum(p.orbs)}`;
+    const txt = !p.nick
+      ? `[${code}] Faça login no jogo`
+      : `[${code}] ${p.nick} · Nv ${fmtNum(p.level)} · 🪙 ${fmtCompact(p.gold)} · 💎 ${fmtNum(p.orbs)}`;
+    if (txt === lastPlayerBarTxt) return;
+    lastPlayerBarTxt = txt;
+    $('#pill-player').textContent = txt;
   }
 
   function renderFarmPanel() {
@@ -724,7 +812,7 @@
     const sess = st.farmSession;
     const meta = getAccMeta(activeAccountId);
     const code = activeAccountId.toUpperCase();
-    const { dentro, faixa, pct, elapsedMs, xpHStr, goldHStr, etaStr } = calcAccRates(st);
+    const { dentro, faixa, pct, elapsedMs, xpH, recentXpH, xpHStr, goldHStr, etaStr } = calcAccRates(st);
 
     const accTitle = $('#farm-acc-title');
     if (accTitle) accTitle.textContent = `Farm Sessão — ${code} (${p.nick || meta?.label || 'Conta'})`;
@@ -740,8 +828,12 @@
 
     $('#farm-elapsed').textContent = sess.anchored ? fmtDuracao(elapsedMs) : '0m';
 
-    $('#f-xp-h').textContent = xpHStr;
-    $('#hl-xp-h').textContent = xpHStr;
+    const displayXpH = (recentXpH != null && recentXpH > 0) ? fmtCompact(recentXpH) : xpHStr;
+    $('#f-xp-h').textContent = displayXpH;
+    $('#f-xp-h').title = recentXpH != null && xpH != null
+      ? `Agora (últ. 3m): ${fmtCompact(recentXpH)}/h · Média sessão: ${fmtCompact(xpH)}/h`
+      : '';
+    $('#hl-xp-h').textContent = displayXpH;
     $('#f-gold-h').textContent = goldHStr;
     $('#hl-gold-h').textContent = goldHStr;
     $('#f-eta-lv').textContent = etaStr;
@@ -756,27 +848,35 @@
 
     const target = Math.max(1, Number(config.targetLevel) || 3100);
     const faltaLv = p.level > 0 ? Math.max(0, target - Number(p.level)) : null;
+    const rateNow = (recentXpH != null && recentXpH > 0) ? recentXpH : xpH;
+    let metaEtaTxt = '';
+    if (faltaLv > 0 && rateNow > 0) {
+      const metaCalc = ev.calcularTempoParaNivelXp({
+        currentLevel: p.level,
+        currentXp: p.xp,
+        targetLevel: target,
+        xpRatePerHour: rateNow,
+      });
+      if (metaCalc.constantHours != null) metaEtaTxt = ` · ~${fmtHoursLong(metaCalc.constantHours)}`;
+    }
     $('#f-meta-status').textContent = faltaLv === null
       ? 'Faltam -- níveis'
       : faltaLv === 0
         ? `🎉 Meta Nv ${fmtNum(target)} alcançada!`
-        : `Faltam ${fmtNum(faltaLv)} níveis p/ Nv ${fmtNum(target)}`;
+        : `Faltam ${fmtNum(faltaLv)} nv${metaEtaTxt}`;
     $('#hl-meta-left').textContent = faltaLv === null ? '--' : (faltaLv === 0 ? 'Meta OK!' : `${fmtNum(faltaLv)} Nv`);
     $('#hl-trainer-line').textContent = p.nick
       ? `[${code}] ${p.nick} · Nv ${fmtNum(p.level)} · 🪙 ${fmtCompact(p.gold)} · 💎 ${fmtNum(p.orbs)}`
       : `Faça login na conta ${code} em Vídeo Normal e depois alterne para Sem Vídeo.`;
 
     const evHost = $('#farm-events-list');
-    if (!sess.events.length) {
-      evHost.innerHTML = `<div class="muted">Capturas shiny, Bronze Boss Tokens e derrotas de boss (${code}) aparecerão aqui.</div>`;
-    } else {
-      evHost.innerHTML = '';
-      for (const item of sess.events.slice(0, 25)) {
-        const div = document.createElement('div');
-        div.className = `event-row ${item.kind === 'shiny' ? 'shiny' : item.kind === 'boss' ? 'boss' : ''}`;
-        div.innerHTML = `<span>${escHtml(item.text)}</span><span class="muted">${escHtml(item.hora)}</span>`;
-        evHost.appendChild(div);
-      }
+    if (evHost && isTabActive('farm')) {
+      const evHtml = !sess.events.length
+        ? `<div class="muted">Capturas shiny, Bronze Boss Tokens e derrotas de boss (${code}) aparecerão aqui.</div>`
+        : sess.events.slice(0, 25).map((item) =>
+            `<div class="event-row ${item.kind === 'shiny' ? 'shiny' : item.kind === 'boss' ? 'boss' : ''}"><span>${escHtml(item.text)}</span><span class="muted">${escHtml(item.hora)}</span></div>`
+          ).join('');
+      setHtmlIfChanged(evHost, evHtml);
     }
 
     renderAccountsOverview();
@@ -1090,44 +1190,154 @@
         clickEv.stopPropagation();
         slotA = r;
         renderComparison();
+        setCalcSubTab('pvp');
         switchTab('calc');
       };
       el.querySelector('.btn-b').onclick = (clickEv) => {
         clickEv.stopPropagation();
         slotB = r;
         renderComparison();
+        setCalcSubTab('pvp');
         switchTab('calc');
       };
       el.querySelector('.btn-calc').onclick = (clickEv) => {
         clickEv.stopPropagation();
-        loadInCalc(r);
+        loadInCalc(r, { fromRadar: true });
+        setCalcSubTab('pvp');
         switchTab('calc');
       };
       host.appendChild(el);
     }
   }
 
-  // ── Calculadora PvP / Outland & Comparador A x B ──────────────────────────
-  function loadInCalc(r) {
-    currentCalcRefino = r.refino || null;
+  // ── Calculadora PvP / Outland, Simulador de Evolução & Comparador A x B ──
+  function setCalcRefinoInputs(ref) {
+    const r = ref && typeof ref === 'object' ? ref : {};
+    const map = [
+      ['#c-ref-hp', Number(r.hp) || 0],
+      ['#c-ref-atk', Number(r.atk) || 0],
+      ['#c-ref-def', Number(r.def) || 0],
+      ['#c-ref-spa', Number(r.spAtk) || 0],
+      ['#c-ref-spd2', Number(r.spDef) || 0],
+    ];
+    let total = 0;
+    for (const [sel, val] of map) {
+      const el = $(sel);
+      const clean = Math.max(0, Math.floor(val));
+      if (el) el.value = String(clean);
+      total += clean;
+    }
+    const badge = $('#calc-ref-badge');
+    if (badge) badge.textContent = `+${total}`;
+    currentCalcRefino = total > 0
+      ? { hp: map[0][1], atk: map[1][1], def: map[2][1], spAtk: map[3][1], spDef: map[4][1], speed: 0 }
+      : null;
+  }
+
+  function readCalcRefinoFromInputs() {
+    const hp = Math.max(0, Math.floor(Number($('#c-ref-hp')?.value) || 0));
+    const atk = Math.max(0, Math.floor(Number($('#c-ref-atk')?.value) || 0));
+    const def = Math.max(0, Math.floor(Number($('#c-ref-def')?.value) || 0));
+    const spAtk = Math.max(0, Math.floor(Number($('#c-ref-spa')?.value) || 0));
+    const spDef = Math.max(0, Math.floor(Number($('#c-ref-spd2')?.value) || 0));
+    const total = hp + atk + def + spAtk + spDef;
+    const badge = $('#calc-ref-badge');
+    if (badge) badge.textContent = `+${total}`;
+    currentCalcRefino = total > 0 ? { hp, atk, def, spAtk, spDef, speed: 0 } : null;
+    return currentCalcRefino;
+  }
+
+  function updateCalcLvPresetButtons() {
+    document.querySelectorAll('#calc-lv-presets .calc-lv-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.lvPreset === calcTargetLvMode);
+    });
+  }
+
+  function populateCalcEvolutionSelect(sourceEsp, preferredTargetId = null) {
+    const sel = $('#c-evo-target');
+    if (!sel) return [];
+    const dests = sourceEsp ? ev.listarDestinosEvolucao(sourceEsp.id, pokedex) : [];
+    if (!dests.length) {
+      sel.innerHTML = '<option value="">--</option>';
+      return [];
+    }
+    const prevVal = Number(preferredTargetId || sel.value || 0);
+    sel.innerHTML = dests.map((d) => {
+      const kindTag = d.isSelf
+        ? (d.isMega ? 'Mega atual' : (d.isFinal ? 'Forma atual' : 'Pré-evo atual'))
+        : (d.isMega ? 'MEGA' : 'Final');
+      return `<option value="${d.id}">${escHtml(d.name)} (${kindTag} · ${alcTag(d.alc)})</option>`;
+    }).join('');
+
+    const hasPrev = dests.some((d) => d.id === prevVal);
+    if (preferredTargetId && hasPrev) {
+      sel.value = String(prevVal);
+    } else if (!preferredTargetId && calcLastSourceSpeciesId === sourceEsp.id && hasPrev) {
+      sel.value = String(prevVal);
+    } else {
+      // Ao mudar de espécie: se há evolução final, pré-seleciona automaticamente (1 única final -> ela; várias -> 1ª final)
+      const finals = dests.filter((d) => !d.isSelf && d.isFinal);
+      if (finals.length === 1) {
+        sel.value = String(finals[0].id);
+      } else if (finals.length > 1) {
+        sel.value = String(finals[0].id);
+      } else {
+        sel.value = String(sourceEsp.id);
+      }
+    }
+    calcLastSourceSpeciesId = sourceEsp.id;
+    return dests;
+  }
+
+  function loadInCalc(r, opts = {}) {
+    calcLastSourceSpeciesId = 0; // força recalcular opções de evolução para a nova espécie
     $('#c-busca').value = r.nome;
     $('#c-lv').value = r.level;
     $('#c-pot').value = r.potencia;
     $('#c-qual').value = Number(r.quality || 1).toFixed(3);
     $('#c-shiny').value = r.shiny ? '1' : '0';
+    if ($('#c-zmove')) $('#c-zmove').checked = !!r.tmElemental;
     $('#c-iv-hp').value = r.ivs.hp;
     $('#c-iv-atk').value = r.ivs.atk;
     $('#c-iv-def').value = r.ivs.def;
     $('#c-iv-spa').value = r.ivs.spAtk;
     $('#c-iv-spd2').value = r.ivs.spDef;
     $('#c-iv-vel').value = r.ivs.speed;
+    setCalcRefinoInputs(r.refino || null);
     if (r.preco != null) $('#c-preco').value = String(r.preco || 0);
     if (r.moeda === 'orb' || r.moeda === 'gold') $('#c-moeda').value = r.moeda;
+
+    // Preserva nível alvo fixado (ex.: 3000) ao enviar do Radar ou colar outra ficha; se estava em 'Atual', acompanha r.level
+    if (calcTargetLvMode === 'actual') {
+      if ($('#c-target-lv')) $('#c-target-lv').value = String(r.level || 1500);
+    } else if (opts.resetTargetToActual) {
+      calcTargetLvMode = 'actual';
+      if ($('#c-target-lv')) $('#c-target-lv').value = String(r.level || 1500);
+    }
+    updateCalcLvPresetButtons();
     updateCalc();
   }
 
   function alcTag(alc) {
     return Number(alc) >= 2 ? `${alc}🏹` : '1🗡️';
+  }
+
+  function renderTypeChipsHtml(tipos) {
+    return (Array.isArray(tipos) ? tipos : []).filter(Boolean).map((t) => {
+      const low = String(t).toLowerCase();
+      return `<span class="type-chip type-${escHtml(low)}">${escHtml(t)}</span>`;
+    }).join('');
+  }
+
+  function getCalcBagItemsC1() {
+    const c1 = (routinesState?.accounts || []).find((a) => a && a.id === 'c1');
+    if (c1?.items && typeof c1.items === 'object') return c1.items;
+    return null;
+  }
+
+  function getCalcPvpTeamMembers() {
+    const members = Array.isArray(pvpAgentState?.members) ? pvpAgentState.members : [];
+    return members.filter((m) => m && Number(m.speciesId) > 0 && Number(m.level) > 0);
   }
 
   function renderLocalVerdict(resumo, analise) {
@@ -1162,51 +1372,210 @@
     if (!esp) {
       currentCalcSummary = null;
       currentCalcAnalysis = null;
+      currentCalcSim = null;
+      calcLastSourceSpeciesId = 0;
+      if ($('#c-evo-target')) $('#c-evo-target').innerHTML = '<option value="">--</option>';
       host.innerHTML = '<div class="muted">Espécie não encontrada.</div>';
       renderLocalVerdict(null, null);
       return;
     }
 
+    const dests = populateCalcEvolutionSelect(esp);
+    const targetId = Number($('#c-evo-target')?.value) || esp.id;
+    const curLv = Math.max(1, Math.floor(Number($('#c-lv').value) || 1));
+    if (calcTargetLvMode === 'actual' && $('#c-target-lv')) {
+      $('#c-target-lv').value = String(curLv);
+    }
+    const targetLv = Math.max(1, Math.floor(Number($('#c-target-lv')?.value) || curLv));
+    const withZMove = !!$('#c-zmove')?.checked;
+    const refino = readCalcRefinoFromInputs();
     const preco = Math.max(0, Number($('#c-preco')?.value) || 0);
     const moeda = $('#c-moeda')?.value || 'orb';
+
     const pk = {
       speciesId: esp.id,
-      level: Math.max(1, Number($('#c-lv').value) || 1500),
+      nome: esp.name,
+      level: curLv,
       potencia: Math.max(1, Math.min(5, Number($('#c-pot').value) || 1)),
       quality: Math.max(0.8, Math.min(1.8, Number($('#c-qual').value) || 1)),
       shiny: $('#c-shiny').value === '1',
-      refino: currentCalcRefino,
+      tmElemental: withZMove ? (esp.t1 || 'Z-MOVE') : null,
+      refino,
       ivs: {
-        hp: Number($('#c-iv-hp').value) || 1,
-        atk: Number($('#c-iv-atk').value) || 1,
-        def: Number($('#c-iv-def').value) || 1,
-        spAtk: Number($('#c-iv-spa').value) || 1,
-        spDef: Number($('#c-iv-spd2').value) || 1,
-        speed: Number($('#c-iv-vel').value) || 1,
+        hp: Math.max(1, Math.min(32, Number($('#c-iv-hp').value) || 1)),
+        atk: Math.max(1, Math.min(32, Number($('#c-iv-atk').value) || 1)),
+        def: Math.max(1, Math.min(32, Number($('#c-iv-def').value) || 1)),
+        spAtk: Math.max(1, Math.min(32, Number($('#c-iv-spa').value) || 1)),
+        spDef: Math.max(1, Math.min(32, Number($('#c-iv-spd2').value) || 1)),
+        speed: Math.max(1, Math.min(32, Number($('#c-iv-vel').value) || 1)),
       },
     };
 
-    currentCalcSummary = ev.resumoFicha({ preco, moeda, ficha: pk }, pokedex);
+    const sim = ev.simularEvolucaoPvp(pk, targetId, targetLv, {
+      withZMove,
+      refino,
+      preco,
+      moeda,
+      flipCatalog: flipCatalogData,
+      bagItems: getCalcBagItemsC1(),
+      pvpTeamMembers: getCalcPvpTeamMembers(),
+    }, pokedex);
+
+    currentCalcSim = sim;
+    currentCalcSummary = sim ? sim.summaryForCompare : ev.resumoFicha({ preco, moeda, ficha: pk }, pokedex);
     currentCalcAnalysis = ev.analisarParaTime(currentCalcSummary, teamProfile, pokedex);
     renderLocalVerdict(currentCalcSummary, currentCalcAnalysis);
-    const pwr2000 = ev.calcularPoderPvp(pk, esp, 2000);
+    if (!sim) return;
+
+    const evoTagHtml = sim.isEvolved
+      ? `<span class="badge on">${escHtml(sim.sourceName)} → ${escHtml(sim.targetName)}</span>`
+      : '';
+    const megaBadge = sim.isMega ? '<span class="badge mega">MEGA</span>' : '';
+    const zBadge = sim.withZMove ? '<span class="badge zmove">⚡ Z-Move</span>' : '';
+    const secondaryZTxt = sim.withZMove
+      ? `Sem Z-Move: <b>${fmtNum(sim.poderSemZMove)}</b>`
+      : `Com Z-Move (3×): <b style="color:#a5f3fc;">${fmtNum(sim.poderComZMove)}</b>`;
+
+    // Mini-tabela comparativa quando houver múltiplas evoluções ou Megas
+    let multiEvoHtml = '';
+    if (dests.length > 1) {
+      const rows = dests.map((d) => {
+        const s = ev.simularEvolucaoPvp(pk, d.id, targetLv, { withZMove, refino }, pokedex);
+        return { d, s };
+      }).filter((x) => x.s).sort((a, b) => {
+        if (a.d.isSelf !== b.d.isSelf && !a.d.isFinal && !a.d.isMega) return 1;
+        if (a.d.isSelf !== b.d.isSelf && !b.d.isFinal && !b.d.isMega) return -1;
+        return b.s.poderSemZMove - a.s.poderSemZMove;
+      });
+      multiEvoHtml = `
+        <div class="calc-section-title">
+          <span>Evoluções &amp; Megas no Nv ${fmtNum(targetLv)} (N=${sim.nivelPvp})</span>
+          <span>clique p/ selecionar</span>
+        </div>
+        <table class="cmp-table calc-evo-table">
+          <thead>
+            <tr>
+              <th>Forma</th>
+              <th style="text-align:center;">Alc</th>
+              <th style="text-align:right;">PvP</th>
+              <th style="text-align:right;">c/ Z-Move</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(({ d, s }) => `
+              <tr class="calc-evo-row${d.id === sim.targetSpeciesId ? ' selected' : ''}" data-evo-pick="${d.id}">
+                <td>${d.isMega ? '<span class="badge mega" style="margin-right:3px;">M</span>' : ''}${escHtml(d.name)}</td>
+                <td style="text-align:center;">${alcTag(d.alc)}</td>
+                <td class="num">${fmtNum(s.poderSemZMove)}</td>
+                <td class="num" style="color:#a5f3fc;">${fmtNum(s.poderComZMove)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    // Perda por IVs + Custo de Pedras
+    const ivWarnHtml = sim.ivLoss.warnings.length
+      ? sim.ivLoss.warnings.map((w) => `<div class="neg" style="margin-top:2px;">⚠️ ${escHtml(w)}</div>`).join('')
+      : `<div class="pos" style="margin-top:2px;">✅ IVs relevantes bem equilibrados para ${escHtml(sim.targetName)} (${sim.rotuloStatOfensivo} IV ${sim.ivs[sim.statOfensivo]}, HP IV ${sim.ivs.hp}).</div>`;
+    const stonesHtml = sim.evolutionCost && sim.evolutionCost.stepsCount > 0
+      ? `<div class="muted" style="margin-top:4px; border-top:1px solid var(--border); padding-top:4px;">💎 Evolução: <b style="color:var(--text);">${escHtml(sim.evolutionCost.summaryText)}</b>${sim.evolutionCost.minEvoLevel ? ` · Nv mín. ${sim.evolutionCost.minEvoLevel}` : ''}</div>`
+      : '';
+
+    // Comparação com meu time PvP atual (somente leitura)
+    let teamCmpHtml = '';
+    if (sim.teamComparison) {
+      const tc = sim.teamComparison;
+      const diffCls = tc.diffVsWeakest >= 0 ? 'pos' : 'neg';
+      const diffSign = tc.diffVsWeakest >= 0 ? '+' : '';
+      const combinedList = [
+        ...tc.entries.map((e) => ({ ...e, isSim: false })),
+        {
+          nome: `${sim.targetName} (Simulado)`,
+          level: sim.level,
+          alc: sim.alc,
+          shiny: sim.shiny,
+          hasZMove: sim.withZMove,
+          poder: sim.poderAtivo,
+          isSim: true,
+        },
+      ].sort((a, b) => b.poder - a.poder);
+      teamCmpHtml = `
+        <div class="calc-section-title">
+          <span>Comparação c/ Meu Time PvP (${tc.totalTeam} titulares)</span>
+          <span class="${diffCls}">Entraria em #${tc.rank}</span>
+        </div>
+        <div class="muted" style="margin-bottom:5px;">
+          vs mais fraco (<b>${escHtml(tc.weakest.nome)}</b> Nv ${fmtNum(tc.weakest.level)} · ${fmtNum(tc.weakest.poder)}):
+          <span class="${diffCls}">${diffSign}${fmtNum(tc.diffVsWeakest)} (${diffSign}${tc.pctVsWeakest}%)</span>
+        </div>
+        ${combinedList.map((row, idx) => `
+          <div class="calc-team-row${row.isSim ? ' sim-entry' : ''}">
+            <span><b>#${idx + 1}</b> ${row.shiny ? '✨ ' : ''}${escHtml(row.nome)} ${row.hasZMove ? '⚡' : ''}<span class="muted">Nv ${fmtNum(row.level)} · ${alcTag(row.alc)}</span></span>
+            <b>${fmtNum(row.poder)}</b>
+          </div>
+        `).join('')}
+      `;
+    } else {
+      teamCmpHtml = `<div class="muted" style="margin-top:7px;">Time PvP atual ainda não sincronizado na sessão (abra C1 ou a aba PvP IA para comparar com seus 5 titulares).</div>`;
+    }
 
     host.innerHTML = `
-      <div class="row" style="margin-bottom:6px">
-        <b>#${esp.id} ${escHtml(esp.name)}</b>
-        <span class="badge">${escHtml(esp.t1)}${esp.t2 ? '/' + escHtml(esp.t2) : ''}</span>
-        <span class="badge ${esp.alc >= 2 ? 'rng' : ''}">${esp.alc >= 2 ? esp.alc + '🏹' : '1🗡️'}</span>
-        ${esp.pasNome ? `<span class="badge pas">${escHtml(esp.pasNome)}</span>` : '<span class="muted">Sem passiva</span>'}
+      <div class="calc-hero-box">
+        <div class="row" style="gap:4px; margin-bottom:5px; flex-wrap:wrap;">
+          <b>#${sim.targetSpeciesId} ${escHtml(sim.targetName)}</b>
+          ${evoTagHtml}
+          ${megaBadge}
+          ${zBadge}
+          ${renderTypeChipsHtml(sim.tipos)}
+          <span class="badge ${sim.alc >= 2 ? 'rng' : ''}">${alcTag(sim.alc)}</span>
+          ${sim.pasNome ? `<span class="badge pas">${escHtml(sim.pasNome)}</span>` : ''}
+        </div>
+        <div class="row between" style="align-items:baseline; gap:6px;">
+          <div class="calc-hero-pwr">${fmtNum(sim.poderAtivo)}</div>
+          <span class="muted">Nv <b>${fmtNum(sim.level)}</b> · PvP <b>N=${sim.nivelPvp}</b></span>
+        </div>
+        <div class="calc-hero-sub">
+          <span>${secondaryZTxt}</span>
+          <span class="muted">c/ Speed (−${sim.speedDiscountPct.toFixed(2)}%): <b>${fmtNum(sim.poderAtivoComSpeed)}</b></span>
+        </div>
       </div>
+
       <div class="stat-box">
-        <div class="stat-mini"><b>${fmtNum(currentCalcSummary.pwrAtual)}</b><span>PvP Nv ${fmtNum(pk.level)}</span></div>
-        <div class="stat-mini"><b>${fmtNum(currentCalcSummary.pwr1500)}</b><span>PvP Nv 1.500</span></div>
-        <div class="stat-mini"><b>${fmtNum(pwr2000)}</b><span>PvP Nv 2.000</span></div>
-        <div class="stat-mini"><b>${fmtNum(currentCalcSummary.atk1521)}</b><span>ATK Outland 1521</span></div>
-        <div class="stat-mini"><b>${currentCalcSummary.cdInvestidaSeg.toFixed(2)}s</b><span>CD Investida</span></div>
-        <div class="stat-mini"><b>${esp.bst}</b><span>BST Base</span></div>
+        <div class="stat-mini"><b>${fmtNum(sim.stats.hp)}</b><span>HP (Comb ${fmtCompact(sim.stats.hpCombate)})</span></div>
+        <div class="stat-mini"><b>${fmtNum(sim.stats.atk)}</b><span>ATK (N=${sim.nivelPvp})</span></div>
+        <div class="stat-mini"><b>${fmtNum(sim.stats.def)}</b><span>DEF (N=${sim.nivelPvp})</span></div>
+        <div class="stat-mini"><b>${fmtNum(sim.stats.spAtk)}</b><span>SP.ATK (N=${sim.nivelPvp})</span></div>
+        <div class="stat-mini"><b>${fmtNum(sim.stats.spDef)}</b><span>SP.DEF (Méd ${fmtNum(Math.round(sim.stats.defMedia))})</span></div>
+        <div class="stat-mini"><b>${fmtNum(sim.stats.speed)}</b><span>SPD (−${sim.speedDiscountPct.toFixed(2)}% CD)</span></div>
+        <div class="stat-mini"><b>${fmtNum(sim.atkOutland1521)}</b><span>ATK Outland 1521</span></div>
+        <div class="stat-mini"><b>${sim.cdInvestidaSeg.toFixed(2)}s</b><span>CD Investida</span></div>
+        <div class="stat-mini"><b>${sim.bst}</b><span>BST Base</span></div>
       </div>
+
+      <div class="calc-iv-box">
+        <div class="row between">
+          <span>Impacto dos IVs (${sim.ivSum}/192)</span>
+          <span class="muted">vs IV 25: <b>−${sim.ivLoss.vs25Pct}%</b> · vs IV 32: <b>−${sim.ivLoss.vs32Pct}%</b></span>
+        </div>
+        ${ivWarnHtml}
+        ${stonesHtml}
+      </div>
+
+      ${multiEvoHtml}
+      ${teamCmpHtml}
     `;
+
+    host.querySelectorAll('.calc-evo-row[data-evo-pick]').forEach((tr) => {
+      tr.onclick = () => {
+        const picked = tr.dataset.evoPick;
+        if (picked && $('#c-evo-target')) {
+          $('#c-evo-target').value = picked;
+          updateCalc();
+        }
+      };
+    });
   }
 
   function applyPastedFicha(rawText) {
@@ -1231,7 +1600,14 @@
       box.innerHTML = '<div class="muted">Fixe um Pokémon em A (ex: seu time atual) e outro em B (ou clique A / B nos cards do Radar).</div>';
       return;
     }
-    const label = (s) => s ? `${s.shiny ? '✨ ' : ''}${escHtml(s.nome)} P${s.potencia} (Nv ${fmtNum(s.level)})` : '<i>Vazio</i>';
+    const label = (s) => {
+      if (!s) return '<i>Vazio</i>';
+      const nameTxt = s.isSimulatedEvo && s.sourceName
+        ? `${escHtml(s.sourceName)} → ${escHtml(s.nome)}`
+        : escHtml(s.nome);
+      const zTag = s.tmElemental ? ' ⚡Z' : '';
+      return `${s.shiny ? '✨ ' : ''}${nameTxt}${zTag} P${s.potencia} (Nv ${fmtNum(s.level)})`;
+    };
     if (!slotA || !slotB) {
       box.innerHTML = `
         <div class="muted">Slot A: <b>${label(slotA)}</b></div>
@@ -1241,23 +1617,489 @@
       return;
     }
     const cmp = ev.compararFichas(slotA, slotB);
+    const aSemZ = slotA.pwrSemZMove ?? (slotA.tmElemental ? Math.round((slotA.pwrAtual || 0) / 3) : (slotA.pwrAtual || 0));
+    const bSemZ = slotB.pwrSemZMove ?? (slotB.tmElemental ? Math.round((slotB.pwrAtual || 0) / 3) : (slotB.pwrAtual || 0));
+    const semZDiff = bSemZ - aSemZ;
+    const semZPct = aSemZ > 0 ? Number(((semZDiff / aSemZ) * 100).toFixed(1)) : 0;
+    const aComZ = slotA.pwrComZMove ?? (slotA.tmElemental ? (slotA.pwrAtual || 0) : aSemZ * 3);
+    const bComZ = slotB.pwrComZMove ?? (slotB.tmElemental ? (slotB.pwrAtual || 0) : bSemZ * 3);
+    const comZDiff = bComZ - aComZ;
+    const comZPct = aComZ > 0 ? Number(((comZDiff / aComZ) * 100).toFixed(1)) : 0;
     box.innerHTML = `
-      <div class="row between muted" style="margin-bottom:4px;">
+      <div class="row between muted" style="margin-bottom:4px; gap:6px;">
         <span><b>A:</b> ${label(slotA)}</span>
         <span><b>B:</b> ${label(slotB)}</span>
       </div>
       <table class="cmp-table">
         <thead><tr><th>Métrica</th><th style="text-align:right">A</th><th style="text-align:right">B</th><th style="text-align:right">Δ (B − A)</th></tr></thead>
         <tbody>
-          <tr><td>PvP Atual</td><td class="num">${fmtNum(slotA.pwrAtual)}</td><td class="num">${fmtNum(slotB.pwrAtual)}</td><td class="num">${fmtDiff(cmp.pwrAtualDiff, cmp.pwrAtualPct)}</td></tr>
+          <tr><td><b>PvP Alvo</b></td><td class="num"><b>${fmtNum(slotA.pwrAtual)}</b></td><td class="num"><b>${fmtNum(slotB.pwrAtual)}</b></td><td class="num">${fmtDiff(cmp.pwrAtualDiff, cmp.pwrAtualPct)}</td></tr>
+          <tr><td>Sem Z-Move</td><td class="num">${fmtNum(aSemZ)}</td><td class="num">${fmtNum(bSemZ)}</td><td class="num">${fmtDiff(semZDiff, semZPct)}</td></tr>
+          <tr><td>Com Z-Move</td><td class="num">${fmtNum(aComZ)}</td><td class="num">${fmtNum(bComZ)}</td><td class="num">${fmtDiff(comZDiff, comZPct)}</td></tr>
           <tr><td>PvP Nv 1.500</td><td class="num">${fmtNum(slotA.pwr1500)}</td><td class="num">${fmtNum(slotB.pwr1500)}</td><td class="num">${fmtDiff(cmp.pwr1500Diff, cmp.pwr1500Pct)}</td></tr>
           <tr><td>Outland ATK</td><td class="num">${fmtNum(slotA.atk1521)}</td><td class="num">${fmtNum(slotB.atk1521)}</td><td class="num">${fmtDiff(cmp.atk1521Diff, cmp.atk1521Pct)}</td></tr>
-          <tr><td>Alcance PvP</td><td class="num">${slotA.alc}🏹</td><td class="num">${slotB.alc}🏹</td><td class="num">${fmtDiff(cmp.alcDiff, null)}</td></tr>
+          <tr><td>Alcance PvP</td><td class="num">${alcTag(slotA.alc)}</td><td class="num">${alcTag(slotB.alc)}</td><td class="num">${fmtDiff(cmp.alcDiff, null)}</td></tr>
           <tr><td>IV Somado</td><td class="num">${slotA.ivSum}</td><td class="num">${slotB.ivSum}</td><td class="num">${fmtDiff(cmp.ivSumDiff, null)}</td></tr>
           <tr><td>CD Investida</td><td class="num">${slotA.cdInvestidaSeg.toFixed(2)}s</td><td class="num">${slotB.cdInvestidaSeg.toFixed(2)}s</td><td class="num">${cmp.cdDiffSeg === 0 ? '<span class="muted">0s</span>' : `<span class="${cmp.cdDiffSeg < 0 ? 'pos' : 'neg'}">${cmp.cdDiffSeg > 0 ? '+' : ''}${cmp.cdDiffSeg}s</span>`}</td></tr>
         </tbody>
       </table>
     `;
+  }
+
+  // ── Calculadora de Tempo p/ Nível (XP Atual & Eventos do Servidor) ────────
+  function fmtHoursLong(hours) {
+    if (hours == null || !Number.isFinite(Number(hours)) || Number(hours) < 0) return '--';
+    const hVal = Number(hours);
+    if (hVal === 0) return 'Alcançado!';
+    if (hVal < (1 / 60)) return `${Math.max(1, Math.round(hVal * 3600))}s`;
+    const totalMin = Math.max(1, Math.ceil(hVal * 60 - 1e-6));
+    const days = Math.floor(totalMin / 1440);
+    const remMin = totalMin % 1440;
+    const h = Math.floor(remMin / 60);
+    const m = remMin % 60;
+    if (days >= 365) return `${(days / 365).toFixed(1)} anos`;
+    if (days > 0) return `${days}d ${h}h ${String(m).padStart(2, '0')}m`;
+    if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+    return `${m}m`;
+  }
+
+  function fmtArrivalDate(tsMs, nowMs = Date.now()) {
+    if (!tsMs || !Number.isFinite(tsMs)) return '';
+    const d = new Date(tsMs);
+    const now = new Date(nowMs);
+    const timeStr = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return `Hoje às ${timeStr}`;
+    const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const isTom = d.getFullYear() === tom.getFullYear() && d.getMonth() === tom.getMonth() && d.getDate() === tom.getDate();
+    if (isTom) return `Amanhã às ${timeStr}`;
+    const diffDays = (tsMs - nowMs) / 86_400_000;
+    if (diffDays > 180) return d.toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' });
+    const dateStr = d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' });
+    return `${dateStr} às ${timeStr}`;
+  }
+
+  function fmtRateInputShort(xpPerHour, unit = 'hour') {
+    const u = String(unit || 'hour');
+    const div = u === 'sec' ? 3600 : (u === 'min' ? 60 : 1);
+    const v = Number(xpPerHour || 0) / div;
+    if (!(v > 0)) return '';
+    if (v >= 1e12) return `${(v / 1e12).toFixed(2)}T`;
+    if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+    return String(Math.round(v));
+  }
+
+  function setCalcSubTab(sub) {
+    calcSubTab = sub === 'xp' ? 'xp' : 'pvp';
+    document.querySelectorAll('#calc-subtabs .chip-filter[data-calc-sub]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.calcSub === calcSubTab);
+    });
+    const pvpPane = $('#calc-sub-pvp');
+    const xpPane = $('#calc-sub-xp');
+    if (pvpPane) pvpPane.classList.toggle('active', calcSubTab === 'pvp');
+    if (xpPane) xpPane.classList.toggle('active', calcSubTab === 'xp');
+    if (calcSubTab === 'xp') {
+      populateXpCalcSources();
+      syncXpCalcFromLive(false);
+      updateXpCalc();
+    } else {
+      updateCalc();
+    }
+  }
+
+  function getActiveServerEventForXpCalc(isPokemon = false) {
+    const rawEv = eventXpState?.evento || null;
+    if (!rawEv || !rawEv.active) {
+      return { active: false, pct: 0, remainingHours: 0, label: 'Sem evento XP ativo' };
+    }
+    const pct = isPokemon
+      ? (Number(rawEv.xpPokemonPct) || 0)
+      : (Number(rawEv.xpTreinadorPct) || 0);
+    const remMs = rawEv.terminaEm > 0
+      ? Math.max(0, Number(rawEv.terminaEm) - Date.now())
+      : Math.max(0, Number(rawEv.restanteMs) || 0);
+    const remainingHours = remMs > 0 ? Number((remMs / 3_600_000).toFixed(2)) : 0;
+    return {
+      active: pct > 0 && (rawEv.terminaEm === 0 || remMs > 0),
+      pct,
+      remainingHours,
+      remMs,
+      label: rawEv.label || `+${pct}% XP`,
+    };
+  }
+
+  function getXpCalcSourceSnapshot(sourceKey = xpCalcState.sourceKey) {
+    const key = String(sourceKey || 'manual');
+    if (key === 'manual') return { kind: 'manual', label: 'Manual', isPokemon: false };
+
+    const routById = new Map((routinesState?.accounts || []).map((a) => [a.id, a]));
+    if (key.startsWith('acc:')) {
+      const accId = key.slice(4);
+      const locSt = getAccState(accId);
+      const locMeta = getAccMeta(accId);
+      const rt = routById.get(accId) || null;
+      const locConnected = !!locMeta?.connected && !!locSt?.player?.nick;
+      const rates = calcAccRates(locSt);
+      if (locConnected) {
+        return {
+          kind: 'account',
+          accountId: accId,
+          isPokemon: false,
+          connected: true,
+          host: 'PC',
+          label: `${accId.toUpperCase()} · ${locSt.player.nick}`,
+          level: Number(locSt.player.level) || 1,
+          xp: Number(locSt.player.xp) || null,
+          recentXpH: rates.recentXpH,
+          recentXpSpanMs: rates.recentXpSpanMs,
+          sessionXpH: rates.xpH,
+        };
+      }
+      if (rt && rt.connected) {
+        return {
+          kind: 'account',
+          accountId: accId,
+          isPokemon: false,
+          connected: true,
+          host: rt.source === 'mini-pc' ? 'Mini-PC' : 'PC',
+          label: `${accId.toUpperCase()} · ${rt.nick || rt.label || accId.toUpperCase()}`,
+          level: Number(rt.level) || 1,
+          xp: rt.xp != null ? Number(rt.xp) : null,
+          recentXpH: rt.recentXpH != null ? Number(rt.recentXpH) : null,
+          recentXpSpanMs: Number(rt.recentXpSpanMs) || 0,
+          sessionXpH: rt.xpH != null ? Number(rt.xpH) : null,
+        };
+      }
+      return {
+        kind: 'account',
+        accountId: accId,
+        isPokemon: false,
+        connected: false,
+        host: 'Offline',
+        label: `${accId.toUpperCase()} (offline)`,
+        level: Number(rt?.level || locSt?.player?.level || 0) || null,
+        xp: null,
+        recentXpH: null,
+        recentXpSpanMs: 0,
+        sessionXpH: null,
+      };
+    }
+
+    if (key.startsWith('pk:')) {
+      const parts = key.split(':');
+      const accId = parts[1];
+      const pkId = parts.slice(2).join(':');
+      const rt = routById.get(accId) || null;
+      const pk = (rt?.partyProgress || []).find((p) => String(p.id) === pkId);
+      if (pk) {
+        return {
+          kind: 'pokemon',
+          accountId: accId,
+          isPokemon: true,
+          connected: !!rt?.connected,
+          host: rt?.source === 'mini-pc' ? 'Mini-PC' : 'PC',
+          label: `${accId.toUpperCase()} · ${pk.shiny ? '✨ ' : ''}${pk.nome}`,
+          level: Number(pk.level) || 1,
+          xp: Number(pk.xp) || null,
+          recentXpH: pk.xpH != null ? Number(pk.xpH) : null,
+          recentXpSpanMs: 0,
+          sessionXpH: pk.xpH != null ? Number(pk.xpH) : null,
+        };
+      }
+    }
+    return { kind: 'manual', label: 'Manual', isPokemon: false };
+  }
+
+  function populateXpCalcSources() {
+    const sel = $('#xpcalc-source');
+    if (!sel) return;
+    const prev = sel.value || xpCalcState.sourceKey || `acc:${activeAccountId}`;
+    const routById = new Map((routinesState?.accounts || []).map((a) => [a.id, a]));
+    const opts = [];
+
+    for (const accId of ['c1', 'c2', 'c3', 'c4']) {
+      const snap = getXpCalcSourceSnapshot(`acc:${accId}`);
+      const lvTag = snap.level ? `Nv ${fmtNum(snap.level)}` : 'offline';
+      const rateTag = snap.recentXpH > 0
+        ? ` · ${fmtCompact(snap.recentXpH)}/h`
+        : (snap.sessionXpH > 0 ? ` · ${fmtCompact(snap.sessionXpH)}/h` : '');
+      opts.push(`<option value="acc:${accId}">${escHtml(snap.label)} (${snap.host} · ${lvTag}${rateTag})</option>`);
+    }
+
+    const activeRt = routById.get(activeAccountId) || routById.get('c1');
+    const party = Array.isArray(activeRt?.partyProgress) ? activeRt.partyProgress : [];
+    if (party.length) {
+      opts.push('<optgroup label="Pokémon da Equipe (ao vivo)">');
+      for (const pk of party) {
+        const rateTag = pk.xpH > 0 ? ` · ${fmtCompact(pk.xpH)}/h` : '';
+        opts.push(`<option value="pk:${escHtml(activeRt.id)}:${escHtml(pk.id)}">${pk.active ? '⚔️ ' : ''}${pk.shiny ? '✨ ' : ''}${escHtml(pk.nome)} (Nv ${fmtNum(pk.level)}${rateTag})</option>`);
+      }
+      opts.push('</optgroup>');
+    }
+    opts.push('<option value="manual">Manual (digitar tudo livre)</option>');
+
+    const html = opts.join('');
+    if (sel.dataset.sig !== html) {
+      sel.dataset.sig = html;
+      sel.innerHTML = html;
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      else sel.value = `acc:${activeAccountId}`;
+    }
+    xpCalcState.sourceKey = sel.value;
+  }
+
+  function syncXpCalcFromLive(forceOverwrite = false) {
+    const snap = getXpCalcSourceSnapshot(xpCalcState.sourceKey);
+    const evInfo = getActiveServerEventForXpCalc(snap.isPokemon);
+
+    const rateRow = $('#xpcalc-live-rate-row');
+    const rateInfoEl = $('#xpcalc-live-rate-info');
+    if (snap.kind !== 'manual' && (snap.recentXpH > 0 || snap.sessionXpH > 0)) {
+      if (rateRow) rateRow.style.display = 'block';
+      const parts = [];
+      if (snap.recentXpH > 0) parts.push(`Agora: ${fmtCompact(snap.recentXpH)}/h`);
+      if (snap.sessionXpH > 0) parts.push(`Sessão: ${fmtCompact(snap.sessionXpH)}/h`);
+      if (rateInfoEl) rateInfoEl.textContent = parts.join(' · ');
+    } else if (rateRow) {
+      rateRow.style.display = 'none';
+    }
+
+    if (snap.kind !== 'manual') {
+      if (snap.level && (forceOverwrite || !xpCalcState.userEditedLevel)) {
+        if ($('#xpcalc-cur-lv')) $('#xpcalc-cur-lv').value = String(snap.level);
+        xpCalcState.liveExactXp = snap.xp;
+        const tgtEl = $('#xpcalc-tgt-lv');
+        if (tgtEl && (forceOverwrite || Number(tgtEl.value) <= snap.level)) {
+          const defTarget = snap.accountId === 'c1' && config.targetLevel > snap.level
+            ? config.targetLevel
+            : (Math.ceil((snap.level + 50) / 100) * 100);
+          tgtEl.value = String(Math.max(snap.level + 10, defTarget));
+        }
+      }
+
+      const preferredRate = xpCalcState.rateMode === 'session'
+        ? (snap.sessionXpH > 0 ? snap.sessionXpH : snap.recentXpH)
+        : (snap.recentXpH > 0 ? snap.recentXpH : snap.sessionXpH);
+      if (preferredRate > 0 && (forceOverwrite || !xpCalcState.userEditedRate || !$('#xpcalc-rate')?.value.trim())) {
+        const unit = $('#xpcalc-unit')?.value || 'hour';
+        if ($('#xpcalc-rate')) $('#xpcalc-rate').value = fmtRateInputShort(preferredRate, unit);
+      }
+    }
+
+    if (forceOverwrite || !xpCalcState.userEditedEvent) {
+      if ($('#xpcalc-ev-pct')) $('#xpcalc-ev-pct').value = String(evInfo.active ? evInfo.pct : 0);
+      if ($('#xpcalc-ev-hours')) $('#xpcalc-ev-hours').value = String(evInfo.active ? evInfo.remainingHours : 0);
+      if ($('#xpcalc-rate-has-ev')) $('#xpcalc-rate-has-ev').checked = !!evInfo.active;
+    }
+
+    updateXpCalcRateModeButtons();
+    updateXpCalc();
+  }
+
+  function updateXpCalcRateModeButtons() {
+    document.querySelectorAll('#xpcalc-rate-mode-btns .calc-lv-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.rateMode === xpCalcState.rateMode);
+    });
+  }
+
+  function updateXpCalcSimButtons() {
+    const activeVal = xpCalcState.simEventPct === null ? 'current' : String(xpCalcState.simEventPct);
+    document.querySelectorAll('#xpcalc-sim-chips .calc-lv-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.simEv === activeVal);
+    });
+  }
+
+  function updateXpCalc() {
+    const host = $('#xpcalc-result');
+    if (!host) return;
+
+    const snap = getXpCalcSourceSnapshot(xpCalcState.sourceKey);
+    const evLive = getActiveServerEventForXpCalc(snap.isPokemon);
+    const banner = $('#xpcalc-event-banner');
+    if (banner) {
+      if (evLive.active) {
+        const remTxt = evLive.remMs > 0 ? ` · resta <b>${fmtDuracao(evLive.remMs)}</b>` : '';
+        banner.className = 'xpcalc-ev-banner live';
+        banner.innerHTML = `
+          <span>🔥 <b>Evento ao vivo: +${evLive.pct}% XP</b>${remTxt}</span>
+          <button type="button" class="sm ghost" id="btn-xpcalc-apply-ev">Aplicar</button>
+        `;
+        const btnApp = $('#btn-xpcalc-apply-ev');
+        if (btnApp) {
+          btnApp.onclick = () => {
+            xpCalcState.userEditedEvent = false;
+            xpCalcState.simEventPct = null;
+            updateXpCalcSimButtons();
+            syncXpCalcFromLive(true);
+          };
+        }
+      } else {
+        banner.className = 'xpcalc-ev-banner muted';
+        banner.innerHTML = '<span>⚪ Sem evento XP ativo no servidor — use sua taxa atual ou simule +50%/+100%/+250% abaixo.</span>';
+      }
+    }
+
+    const curLv = Math.max(1, Math.floor(Number($('#xpcalc-cur-lv')?.value) || 1));
+    const tgtLv = Math.max(1, Math.floor(Number($('#xpcalc-tgt-lv')?.value) || curLv));
+    const unit = $('#xpcalc-unit')?.value || 'hour';
+    const rateRaw = $('#xpcalc-rate')?.value || '';
+    const xpRatePerHour = ev.parseTaxaXp(rateRaw, unit);
+    const eventBonusPct = Math.max(0, Number($('#xpcalc-ev-pct')?.value) || 0);
+    const eventRemainingHours = Math.max(0, Number($('#xpcalc-ev-hours')?.value) || 0);
+    const rateIncludesEvent = !!$('#xpcalc-rate-has-ev')?.checked;
+    const currentXp = (!xpCalcState.userEditedLevel && xpCalcState.liveExactXp && xpCalcState.liveExactXp >= ev.xpTotalParaNivel(curLv) && xpCalcState.liveExactXp < ev.xpTotalParaNivel(curLv + 1))
+      ? xpCalcState.liveExactXp
+      : null;
+
+    const calc = ev.calcularTempoParaNivelXp({
+      currentLevel: curLv,
+      currentXp,
+      targetLevel: tgtLv,
+      xpRatePerHour,
+      eventBonusPct,
+      rateIncludesEvent,
+      eventRemainingHours,
+      simEventBonusPct: xpCalcState.simEventPct,
+      nowMs: Date.now(),
+    });
+
+    if (calc.alreadyReached) {
+      host.innerHTML = `
+        <div class="xpcalc-hero">
+          <div class="xpcalc-hero-time" style="color:#6ee7b7;">🎉 Alcançado!</div>
+          <div class="calc-hero-sub">Você já está no Nv <b>${fmtNum(calc.currentLevel)}</b> (alvo: Nv ${fmtNum(calc.targetLevel)}). Escolha um nível maior acima.</div>
+        </div>
+      `;
+      return;
+    }
+
+    if (!(calc.effectiveXpPerHour > 0)) {
+      host.innerHTML = `
+        <div class="verdict-box">
+          <div><b>XP faltante (Nv ${fmtNum(calc.currentLevel)} → ${fmtNum(calc.targetLevel)}):</b> ${fmtCompact(calc.xpMissing)} XP (${fmtNum(calc.levelsMissing)} níveis)</div>
+          <div class="muted" style="margin-top:4px;">Digite o XP que você está ganhando agora (ex: <code>1.2B</code> / hora ou <code>20M</code> / min) ou clique em <b>📡 Usar ao vivo</b> após 15s de farm.</div>
+        </div>
+      `;
+      return;
+    }
+
+    const evBadge = calc.effectiveEventPct > 0
+      ? `<span class="badge on">+${calc.effectiveEventPct}% XP (${calc.effectiveMult.toFixed(2).replace(/\.?0+$/, '')}×)</span>`
+      : '<span class="badge">Sem evento (1×)</span>';
+    const simBadge = xpCalcState.simEventPct !== null
+      ? '<span class="badge zmove">Simulado</span>'
+      : '';
+    const arrivalStr = fmtArrivalDate(calc.constantEtaAt);
+
+    let splitHtml = '';
+    if (calc.eventSplit) {
+      const sp = calc.eventSplit;
+      if (sp.reachesDuringEvent) {
+        splitHtml = `
+          <div class="xpcalc-split-box reached">
+            <div>✅ <b>Bate o Nv ${fmtNum(calc.targetLevel)} DURANTE o evento (+${sp.eventPct}%)!</b></div>
+            <div>Em <b>${fmtHoursLong(sp.eventRemainingHours)}</b> restantes de evento você ganharia <b>${fmtCompact(sp.xpDuringEvent)} XP</b> (chegaria até o <b>Nv ${fmtNum(sp.levelAtEventEnd)}</b> · ${sp.pctAtEventEnd}%).</div>
+            <div>Economia vs sem evento: <b>${fmtHoursLong(sp.hoursSavedVsNoEvent)}</b> mais rápido!</div>
+          </div>
+        `;
+      } else {
+        splitHtml = `
+          <div class="xpcalc-split-box">
+            <div>⏳ <b>Cenário realista (com fim do evento em ${fmtHoursLong(sp.eventRemainingHours)}):</b></div>
+            <div>• Até o evento de +${sp.eventPct}% acabar: ganha <b>${fmtCompact(sp.xpDuringEvent)} XP</b> → chega no <b>Nv ${fmtNum(sp.levelAtEventEnd)}</b> (${sp.pctAtEventEnd}%, +${fmtNum(sp.levelsGainedInEvent)} nv).</div>
+            <div>• Depois volta ao ritmo base (0% = <b>${fmtCompact(calc.baseXpPerHour)}/h</b>) por mais <b>${fmtHoursLong(sp.hoursAfterEvent)}</b>.</div>
+            <div style="margin-top:3px; color:#fff;">🏁 <b>Total Realista: ${fmtHoursLong(sp.realisticHours)}</b> (${escHtml(fmtArrivalDate(sp.realisticEtaAt))}) · economiza <b>${fmtHoursLong(sp.hoursSavedVsNoEvent)}</b>!</div>
+          </div>
+        `;
+      }
+    }
+
+    const middleTile = calc.eventSplit
+      ? `<div class="stat-mini"><b style="color:#fde68a;">${fmtHoursLong(calc.eventSplit.realisticHours)}</b><span>Realista c/ fim evento</span></div>`
+      : `<div class="stat-mini"><b>${fmtHoursLong(calc.nextLevelHours)}</b><span>Próx. nível (Nv ${fmtNum(calc.currentLevel + 1)})</span></div>`;
+
+    const milestonesHtml = calc.milestones.length ? `
+      <div class="calc-section-title">
+        <span>Marcos de Nível (clique p/ definir alvo)</span>
+        <span>${calc.eventSplit ? 'Constante · Realista' : 'Ritmo Atual'}</span>
+      </div>
+      <table class="cmp-table">
+        <thead>
+          <tr>
+            <th>Nível</th>
+            <th style="text-align:right;">XP Faltante</th>
+            <th style="text-align:right;">Ritmo Atual</th>
+            ${calc.eventSplit ? '<th style="text-align:right;">Realista</th>' : ''}
+          </tr>
+        </thead>
+        <tbody>
+          ${calc.milestones.map((m) => `
+            <tr class="xpcalc-ms-row${m.isTarget ? ' target' : ''}" data-xp-ms="${m.level}">
+              <td>Nv ${fmtNum(m.level)}${m.outlandTier ? ` <span class="badge outland">T${m.outlandTier}</span>` : ''}</td>
+              <td class="num">${fmtCompact(m.xpMissing)}</td>
+              <td class="num">${fmtHoursLong(m.constantHours)}</td>
+              ${calc.eventSplit ? `<td class="num" style="color:#fde68a;">${fmtHoursLong(m.realisticHours)}</td>` : ''}
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    ` : '';
+
+    host.innerHTML = `
+      <div class="xpcalc-hero">
+        <div class="row between" style="margin-bottom:4px; gap:4px;">
+          <span class="row" style="gap:4px;"><b>Nv ${fmtNum(calc.currentLevel)} → Nv ${fmtNum(calc.targetLevel)}</b> ${evBadge} ${simBadge}</span>
+          <span class="muted">+${fmtNum(calc.levelsMissing)} nv</span>
+        </div>
+        <div class="row between" style="align-items:baseline; gap:6px;">
+          <div class="xpcalc-hero-time">${fmtHoursLong(calc.constantHours)}</div>
+          <span class="muted">${escHtml(arrivalStr)}</span>
+        </div>
+        <div class="calc-hero-sub">
+          <span>Taxa: <b>${fmtCompact(calc.effectiveXpPerHour)} XP/h</b></span>
+          <span>Falta: <b>${fmtCompact(calc.xpMissing)} XP</b></span>
+          ${calc.levelsPerHour ? `<span>Média: <b>${calc.levelsPerHour} nv/h</b></span>` : ''}
+        </div>
+      </div>
+
+      <div class="stat-box">
+        <div class="stat-mini"><b style="color:#6ee7b7;">${fmtHoursLong(calc.constantHours)}</b><span>No ritmo +${calc.effectiveEventPct}%</span></div>
+        ${middleTile}
+        <div class="stat-mini"><b>${fmtHoursLong(calc.noEventHours)}</b><span>Sem evento (${fmtCompact(calc.baseXpPerHour)}/h)</span></div>
+      </div>
+
+      ${splitHtml}
+      ${milestonesHtml}
+    `;
+
+    host.querySelectorAll('.xpcalc-ms-row[data-xp-ms]').forEach((tr) => {
+      tr.onclick = () => {
+        const lv = Number(tr.dataset.xpMs);
+        if (lv > 0 && $('#xpcalc-tgt-lv')) {
+          $('#xpcalc-tgt-lv').value = String(lv);
+          updateXpCalc();
+        }
+      };
+    });
+  }
+
+  function openXpCalcForActiveAccount(targetLevelOverride = null) {
+    xpCalcState.sourceKey = `acc:${activeAccountId}`;
+    xpCalcState.userEditedRate = false;
+    xpCalcState.userEditedLevel = false;
+    xpCalcState.userEditedEvent = false;
+    xpCalcState.simEventPct = null;
+    updateXpCalcSimButtons();
+    switchTab('calc');
+    setCalcSubTab('xp');
+    if ($('#xpcalc-source')) $('#xpcalc-source').value = xpCalcState.sourceKey;
+    syncXpCalcFromLive(true);
+    if (targetLevelOverride && Number(targetLevelOverride) > 0 && $('#xpcalc-tgt-lv')) {
+      $('#xpcalc-tgt-lv').value = String(Math.floor(Number(targetLevelOverride)));
+      updateXpCalc();
+    }
   }
 
   // ── PvP & Decaimento ──────────────────────────────────────────────────────
@@ -1820,7 +2662,7 @@
     pvp: ['Agente PvP Top 500', 'Otimização de casas 0–29 (time protegido)'],
     autosell: ['Auto-Venda Gold', 'Casa Lv 1000 e depósito Outland (C2/C3)'],
     minipc: ['Mini-PC & Painel Celular', 'Controle LAN, confirmação real e viagem'],
-    calc: ['Calculadora & Comparador', 'Ficha rápida, simulador PvP e A × B'],
+    calc: ['Calculadora & Comparador', 'Simulador PvP, Tempo p/ Nível (XP) e A × B'],
   };
 
   function switchTab(tabId) {
@@ -1844,7 +2686,12 @@
     } else if (tabId === 'radar') {
       renderFeed();
     } else if (tabId === 'calc') {
-      updateCalc();
+      if (calcSubTab === 'xp') {
+        populateXpCalcSources();
+        syncXpCalcFromLive(false);
+      } else {
+        updateCalc();
+      }
     } else if (tabId === 'rotina') {
       renderRoutinesPanel();
     } else if (tabId === 'bonus') {
@@ -1857,7 +2704,9 @@
       renderOutlandDropsPanel();
     } else if (tabId === 'minipc') {
       renderMiniPcPanel();
+      if (config.miniEndpoint && config.miniToken) refreshMiniState(false);
     } else if (tabId === 'pvp') {
+      updateDecayBanner();
       renderPvpAgentPanel();
       hub.pvpAgentGetState().then((snap) => {
         if (snap && !snap.error) {
@@ -3479,32 +4328,41 @@
     }, intervalMs);
     if (miniPollTimer) {
       clearInterval(miniPollTimer);
-      miniPollTimer = setInterval(() => { refreshMiniState(false); }, lowPowerMode ? 15000 : 5000);
+      miniPollTimer = setInterval(() => {
+        if (isTabActive('minipc')) refreshMiniState(false);
+      }, lowPowerMode ? 15000 : 8000);
     }
   }
 
+  let prioAlertsDelegated = false;
   function renderPriorityAlertsBar() {
     const bar = $('#priority-alerts-bar');
     if (!bar) return;
+    if (!prioAlertsDelegated) {
+      prioAlertsDelegated = true;
+      bar.addEventListener('click', (ev) => {
+        const el = ev.target.closest('.prio-alert-item[data-jump]');
+        if (el) switchTab(el.dataset.jump || 'rotina');
+      });
+    }
     const alerts = (routinesState?.alerts || []).filter((a) => a.status === 'falha' || a.status === 'atencao');
     if (!alerts.length) {
-      bar.style.display = 'none';
-      bar.innerHTML = '';
+      if (bar.style.display !== 'none') bar.style.display = 'none';
+      setHtmlIfChanged(bar, '');
       return;
     }
-    bar.style.display = 'flex';
-    bar.innerHTML = alerts.slice(0, 2).map((a) => `
+    if (bar.style.display !== 'flex') bar.style.display = 'flex';
+    const html = alerts.slice(0, 2).map((a) => `
       <div class="prio-alert-item ${escHtml(a.status)}" data-jump="${escHtml(a.jumpTab || (/twitch|kick/i.test(a.scope) ? 'bonus' : 'rotina'))}">
         <span><b>${escHtml(a.scope)}</b> · ${escHtml(a.text)}</span>
         ${statusPillHtml(a.status)}
       </div>
     `).join('');
-    bar.querySelectorAll('.prio-alert-item').forEach((el) => {
-      el.onclick = () => switchTab(el.dataset.jump || 'rotina');
-    });
+    setHtmlIfChanged(bar, html);
   }
 
   function renderHeadlessPartyXpAndPvp() {
+    if (currentVideoMode !== 'headless') return;
     const accView = (routinesState?.accounts || []).find((a) => a.id === activeAccountId);
     const listEl = $('#hl-party-xp-list');
     const subEl = $('#hl-party-xp-sub');
@@ -3512,10 +4370,10 @@
       const party = Array.isArray(accView?.partyProgress) ? accView.partyProgress : [];
       if (!party.length) {
         subEl.textContent = accView?.connected ? 'Sincronizando equipe...' : 'Conta desconectada';
-        listEl.innerHTML = '<div class="muted" style="grid-column:1/-1;">Conecte a conta para acompanhar a XP de cada Pokémon.</div>';
+        setHtmlIfChanged(listEl, '<div class="muted" style="grid-column:1/-1;">Conecte a conta para acompanhar a XP de cada Pokémon.</div>');
       } else {
         subEl.textContent = `${party.length} Pokémon na equipe (${activeAccountId.toUpperCase()})`;
-        listEl.innerHTML = party.map((pk) => {
+        setHtmlIfChanged(listEl, party.map((pk) => {
           const pctVal = Number(pk.pct ?? pk.pctNivel ?? 0) || 0;
           const xpHTxt = pk.xpH != null ? `${fmtCompact(pk.xpH)}/h` : (pk.xpGanho > 0 ? `+${fmtCompact(pk.xpGanho)}` : '--');
           const etaTxt = pk.etaMs != null ? ` · ETA ${fmtDuracao(pk.etaMs)}` : '';
@@ -3532,7 +4390,7 @@
               </div>
             </div>
           `;
-        }).join('');
+        }).join(''));
       }
     }
 
@@ -3915,15 +4773,27 @@
       slotsHost.innerHTML = slots.map((s) => {
         const labelCh = s.channelSlug ? `#${escHtml(s.channelSlug)}` : (s.active ? 'kick.com (Login)' : 'Parado');
         const modeTxt = !s.active ? 'Desligado' : (s.visible ? 'Visível no Deck' : '2º plano (mudo)');
+        const liveTag = !s.active
+          ? ''
+          : (s.isLive === true
+            ? ' · <span style="color:#4ade80;font-weight:700;">🔴 AO VIVO</span>'
+            : (s.isLive === false ? ' · <span style="color:#f87171;font-weight:700;">⚪ OFFLINE</span>' : ''));
+        const playTag = !s.active
+          ? ''
+          : (s.videoPlaying === true ? ' · ▶ Tocando' : (s.videoPlaying === false ? ' · ⏸ Pausado' : ''));
         const ptsTxt = s.points != null ? ` · <b>${fmtNum(s.points)} pts</b>` : '';
+        const gainTxt = s.active && s.lastPointsGainAt > 0
+          ? ` · +pts há ${rtMod.formatarDuracaoCurta(Math.max(0, Date.now() - s.lastPointsGainAt))}`
+          : '';
         return `
           <div class="bonus-row">
             <div>
-              <div><b>Live ${s.index + 1}</b> · ${labelCh}${ptsTxt} ${statusPillHtml(s.active ? s.status : 'pendente')}</div>
-              <div class="autosell-meta">${modeTxt}${s.error ? ` · ${escHtml(s.error)}` : ''}</div>
+              <div><b>Live ${s.index + 1}</b> · ${labelCh}${ptsTxt}${liveTag} ${statusPillHtml(s.active ? s.status : 'pendente')}</div>
+              <div class="autosell-meta">${modeTxt}${playTag}${gainTxt}${s.error ? ` · ${escHtml(s.error)}` : ''}</div>
             </div>
             <div class="row">
               ${s.active ? `<button class="sm ${s.visible ? 'primary' : 'cyan'}" data-kick-view="${s.index}">${s.visible ? 'Ocultar' : 'Ver'}</button>` : ''}
+              ${s.active ? `<button class="sm ghost" data-kick-rotate="${s.index}" title="Trocar para outro parceiro ao vivo">🔄</button>` : ''}
               ${s.active ? `<button class="sm ghost" data-kick-stop="${s.index}" title="Parar Live ${s.index + 1}">✕</button>` : ''}
             </div>
           </div>
@@ -3931,6 +4801,9 @@
       }).join('');
       slotsHost.querySelectorAll('[data-kick-view]').forEach((btn) => {
         btn.onclick = () => hub.runBonusAction({ action: 'toggle-kick-view', slotIndex: Number(btn.dataset.kickView) });
+      });
+      slotsHost.querySelectorAll('[data-kick-rotate]').forEach((btn) => {
+        btn.onclick = () => hub.runBonusAction({ action: 'rotate-kick-slot', slotIndex: Number(btn.dataset.kickRotate) });
       });
       slotsHost.querySelectorAll('[data-kick-stop]').forEach((btn) => {
         btn.onclick = () => hub.runBonusAction({ action: 'close-kick-c1', slotIndex: Number(btn.dataset.kickStop) });
@@ -3941,20 +4814,23 @@
     if (kickBox) {
       const liveList = Array.isArray(kk.liveChannels) ? kk.liveChannels : [];
       const liveTxt = liveList.length
-        ? liveList.map((c) => c.nome || c.slug).join(', ')
-        : 'Nenhum canal parceiro Kick detectado ao vivo no jogo agora.';
+        ? liveList.slice(0, 8).map((c) => c.nome || c.slug).join(', ')
+        : 'Sondando parceiros Kick ao vivo automaticamente...';
+      const srcTag = kk.partnerSource ? ` (${escHtml(kk.partnerSource)})` : '';
       const bonusActive = Object.entries(kk.gameBonus || {})
         .filter(([, ate]) => Number(ate) > Date.now())
         .map(([k, ate]) => `${k} (${rtMod.formatarDuracaoCurta(Number(ate) - Date.now())})`);
       kickBox.innerHTML = `
         <div class="row between" style="margin-bottom:4px;">
-          <span><b>C1 · Kick</b> ${kk.gameLogin ? `(@${escHtml(kk.gameLogin)})` : '(vincule no jogo)'}</span>
+          <span><b>C1 · Kick</b> ${kk.gameLogin ? `(@${escHtml(kk.gameLogin)})` : '(auto-descoberta ativa)'}</span>
           ${statusPillHtml(kk.status || 'pendente')}
         </div>
-        <div class="autosell-meta">Parceiros ao vivo: ${escHtml(liveTxt)}</div>
-        ${bonusActive.length ? `<div class="autosell-meta" style="color:#6ee7b7;">Bônus ativos no jogo: ${escHtml(bonusActive.join(' · '))}</div>` : ''}
+        <div class="autosell-meta">Parceiros ao vivo${srcTag}: ${escHtml(liveTxt)}</div>
+        ${bonusActive.length
+          ? `<div class="autosell-meta" style="color:#6ee7b7;">Bônus ativos em C1: ${escHtml(bonusActive.join(' · '))}</div>`
+          : '<div class="autosell-meta" style="color:#fbbf24;">Nenhum bônus Kick ativo em C1 agora — assim que bater 200 pts em qualquer parceiro, o resgate dispara automático.</div>'}
         ${kk.error ? `<div class="autosell-meta" style="color:#fdba74; margin-top:3px;">${escHtml(kk.error)}</div>` : ''}
-        <div class="autosell-meta" style="margin-top:3px;">Dica: clique em <b>Ver</b> numa live para fazer login/Cloudflare 1x dentro do Deck e depois clique em <b>Ocultar</b> para farmar em 2º plano.</div>
+        <div class="autosell-meta" style="margin-top:3px;">Dica: clique em <b>Ver</b> numa live para conferir login/Cloudflare 1x e depois <b>Ocultar</b>. Use <b>🔄</b> para trocar de streamer.</div>
       `;
     }
 
@@ -4043,10 +4919,16 @@
     $('#mini-conn-msg').textContent = 'Conectado pela rede local — contas e Auto-Venda sincronizados automaticamente.';
     renderMiniPcPanel();
     updateRemoteMobileUrlDisplay();
-    syncAutoSellWithMiniLan(!miniAutoSellSyncedOnConnect).then(() => {
-      miniAutoSellSyncedOnConnect = true;
-    }).catch(() => {});
-    hub.runRoutineAction({ action: 'sync-remote', endpoint, token }).catch(() => {});
+    if (!miniAutoSellSyncedOnConnect || isTabActive('autosell') || isTabActive('minipc')) {
+      syncAutoSellWithMiniLan(!miniAutoSellSyncedOnConnect).then(() => {
+        miniAutoSellSyncedOnConnect = true;
+      }).catch(() => {});
+    }
+    const nowSync = Date.now();
+    if (saveOnOk || nowSync - (window.__lastMiniRoutineSyncAt || 0) >= 25_000) {
+      window.__lastMiniRoutineSyncAt = nowSync;
+      hub.runRoutineAction({ action: 'sync-remote', endpoint, token }).catch(() => {});
+    }
     return true;
   }
 
@@ -4289,6 +5171,9 @@
   // ── Eventos e Boot ────────────────────────────────────────────────────────
   async function boot() {
     pokedex = await hub.loadPokedex();
+    if (typeof hub.loadFlipCatalog === 'function') {
+      flipCatalogData = await hub.loadFlipCatalog().catch(() => null);
+    }
     const listEl = $('#dex-datalist');
     for (const e of Object.values(pokedex)) {
       dexByName.set(String(e.name).toLowerCase(), e);
@@ -4427,6 +5312,10 @@
         renderAoeGoalPanel();
         renderOutlandDropsPanel();
       }
+      if (isTabActive('calc') && calcSubTab === 'xp') {
+        populateXpCalcSources();
+        syncXpCalcFromLive(false);
+      }
       if (currentVideoMode === 'headless') renderHeadlessPartyXpAndPvp();
     });
 
@@ -4462,6 +5351,7 @@
       if (!snap) return;
       eventXpState = snap;
       if (isTabActive('farm')) renderEventXpPanel();
+      if (isTabActive('calc') && calcSubTab === 'xp') syncXpCalcFromLive(false);
     });
 
     houseSellerState = await hub.getHouseSellerState().catch(() => houseSellerState);
@@ -4479,6 +5369,7 @@
       if (!snap) return;
       pvpAgentState = snap;
       if (isTabActive('pvp')) renderPvpAgentPanel();
+      if (isTabActive('calc')) updateCalc();
     });
 
     flipState = await hub.getFlipState().catch(() => null);
@@ -4512,7 +5403,9 @@
     if (config.miniEndpoint && config.miniToken) {
       refreshMiniState(false).then((ok) => {
         if (ok && !miniPollTimer) {
-          miniPollTimer = setInterval(() => { refreshMiniState(false); }, lowPowerMode ? 15000 : 5000);
+          miniPollTimer = setInterval(() => {
+            if (isTabActive('minipc')) refreshMiniState(false);
+          }, lowPowerMode ? 15000 : 8000);
         }
       }).catch(() => {});
     }
@@ -5019,9 +5912,50 @@
   }
 
   // Calc & Comparador A x B & Analisador Enxuto
-  $('#c-busca').addEventListener('input', () => { currentCalcRefino = null; });
-  ['#c-busca', '#c-lv', '#c-pot', '#c-qual', '#c-shiny', '#c-preco', '#c-moeda', '#c-iv-hp', '#c-iv-atk', '#c-iv-def', '#c-iv-spa', '#c-iv-spd2', '#c-iv-vel']
-    .forEach((id) => $(id).addEventListener('input', updateCalc));
+  $('#c-busca').addEventListener('input', () => {
+    setCalcRefinoInputs(null);
+    calcLastSourceSpeciesId = 0;
+  });
+  $('#c-lv').addEventListener('input', () => {
+    if (calcTargetLvMode === 'actual' && $('#c-target-lv')) {
+      $('#c-target-lv').value = $('#c-lv').value;
+    }
+    updateCalc();
+  });
+  if ($('#c-target-lv')) {
+    $('#c-target-lv').addEventListener('input', () => {
+      const val = String($('#c-target-lv').value || '').trim();
+      const presets = ['1500', '3000', '4000', '5000'];
+      if (val && val === String($('#c-lv').value || '').trim()) calcTargetLvMode = 'actual';
+      else if (presets.includes(val)) calcTargetLvMode = val;
+      else calcTargetLvMode = 'custom';
+      updateCalcLvPresetButtons();
+      updateCalc();
+    });
+  }
+  if ($('#calc-lv-presets')) {
+    $('#calc-lv-presets').addEventListener('click', (clickEv) => {
+      const btn = clickEv.target.closest('.calc-lv-btn[data-lv-preset]');
+      if (!btn) return;
+      const preset = btn.dataset.lvPreset;
+      calcTargetLvMode = preset;
+      if ($('#c-target-lv')) {
+        $('#c-target-lv').value = preset === 'actual' ? String(Math.max(1, Number($('#c-lv').value) || 1)) : preset;
+      }
+      updateCalcLvPresetButtons();
+      updateCalc();
+    });
+  }
+  if ($('#c-evo-target')) $('#c-evo-target').addEventListener('change', updateCalc);
+  if ($('#c-zmove')) $('#c-zmove').addEventListener('change', updateCalc);
+  if ($('#btn-calc-ref-clear')) {
+    $('#btn-calc-ref-clear').onclick = () => {
+      setCalcRefinoInputs(null);
+      updateCalc();
+    };
+  }
+  ['#c-busca', '#c-pot', '#c-qual', '#c-shiny', '#c-preco', '#c-moeda', '#c-iv-hp', '#c-iv-atk', '#c-iv-def', '#c-iv-spa', '#c-iv-spd2', '#c-iv-vel', '#c-ref-hp', '#c-ref-atk', '#c-ref-def', '#c-ref-spa', '#c-ref-spd2']
+    .forEach((id) => { if ($(id)) $(id).addEventListener('input', updateCalc); });
   $('#txt-paste-ficha').addEventListener('input', () => {
     applyPastedFicha($('#txt-paste-ficha').value);
   });
@@ -5043,9 +5977,112 @@
     b.textContent = `✓ Copiado (~${Math.ceil(prompt.length / 4)} tok)`;
     setTimeout(() => { b.textContent = 'Copiar p/ IA'; }, 1800);
   };
-  $('#btn-pin-a').onclick = () => { if (currentCalcSummary) { slotA = currentCalcSummary; renderComparison(); } };
-  $('#btn-pin-b').onclick = () => { if (currentCalcSummary) { slotB = currentCalcSummary; renderComparison(); } };
+  $('#btn-pin-a').onclick = () => {
+    const snap = currentCalcSim?.summaryForCompare || currentCalcSummary;
+    if (snap) { slotA = { ...snap }; renderComparison(); }
+  };
+  $('#btn-pin-b').onclick = () => {
+    const snap = currentCalcSim?.summaryForCompare || currentCalcSummary;
+    if (snap) { slotB = { ...snap }; renderComparison(); }
+  };
   $('#btn-swap-ab').onclick = () => { const t = slotA; slotA = slotB; slotB = t; renderComparison(); };
+
+  // Sub-abas da Calculadora & Calculadora de Tempo p/ Nível (XP & Eventos)
+  if ($('#calc-subtabs')) {
+    $('#calc-subtabs').addEventListener('click', (clickEv) => {
+      const btn = clickEv.target.closest('.chip-filter[data-calc-sub]');
+      if (btn) setCalcSubTab(btn.dataset.calcSub);
+    });
+  }
+  if ($('#btn-farm-open-xp-calc')) {
+    $('#btn-farm-open-xp-calc').onclick = () => openXpCalcForActiveAccount(Number($('#inp-target-lv')?.value) || config.targetLevel || 3100);
+  }
+  if ($('#xpcalc-source')) {
+    $('#xpcalc-source').addEventListener('change', () => {
+      xpCalcState.sourceKey = $('#xpcalc-source').value || 'manual';
+      xpCalcState.userEditedRate = false;
+      xpCalcState.userEditedLevel = false;
+      xpCalcState.userEditedEvent = false;
+      xpCalcState.simEventPct = null;
+      updateXpCalcSimButtons();
+      syncXpCalcFromLive(true);
+    });
+  }
+  if ($('#btn-xpcalc-sync')) {
+    $('#btn-xpcalc-sync').onclick = () => {
+      xpCalcState.userEditedRate = false;
+      xpCalcState.userEditedLevel = false;
+      xpCalcState.userEditedEvent = false;
+      xpCalcState.simEventPct = null;
+      updateXpCalcSimButtons();
+      populateXpCalcSources();
+      syncXpCalcFromLive(true);
+    };
+  }
+  if ($('#xpcalc-cur-lv')) {
+    $('#xpcalc-cur-lv').addEventListener('input', () => {
+      xpCalcState.userEditedLevel = true;
+      updateXpCalc();
+    });
+  }
+  if ($('#xpcalc-tgt-lv')) {
+    $('#xpcalc-tgt-lv').addEventListener('input', updateXpCalc);
+  }
+  if ($('#xpcalc-tgt-presets')) {
+    $('#xpcalc-tgt-presets').addEventListener('click', (clickEv) => {
+      const btn = clickEv.target.closest('.calc-lv-btn[data-xp-tgt]');
+      if (!btn || !$('#xpcalc-tgt-lv')) return;
+      const raw = btn.dataset.xpTgt;
+      const curLv = Math.max(1, Math.floor(Number($('#xpcalc-cur-lv')?.value) || 1));
+      const nextTgt = raw.startsWith('+') ? curLv + Number(raw.slice(1)) : Number(raw);
+      $('#xpcalc-tgt-lv').value = String(Math.max(curLv + 1, nextTgt));
+      updateXpCalc();
+    });
+  }
+  if ($('#xpcalc-rate')) {
+    $('#xpcalc-rate').addEventListener('input', () => {
+      xpCalcState.userEditedRate = true;
+      updateXpCalc();
+    });
+  }
+  if ($('#xpcalc-unit')) {
+    $('#xpcalc-unit').addEventListener('change', () => {
+      if (!xpCalcState.userEditedRate) syncXpCalcFromLive(true);
+      else updateXpCalc();
+    });
+  }
+  if ($('#xpcalc-rate-mode-btns')) {
+    $('#xpcalc-rate-mode-btns').addEventListener('click', (clickEv) => {
+      const btn = clickEv.target.closest('.calc-lv-btn[data-rate-mode]');
+      if (!btn) return;
+      xpCalcState.rateMode = btn.dataset.rateMode === 'session' ? 'session' : 'recent';
+      xpCalcState.userEditedRate = false;
+      syncXpCalcFromLive(true);
+    });
+  }
+  ['#xpcalc-ev-pct', '#xpcalc-ev-hours', '#xpcalc-rate-has-ev'].forEach((sel) => {
+    const node = $(sel);
+    if (node) {
+      node.addEventListener('input', () => {
+        xpCalcState.userEditedEvent = true;
+        updateXpCalc();
+      });
+      node.addEventListener('change', () => {
+        xpCalcState.userEditedEvent = true;
+        updateXpCalc();
+      });
+    }
+  });
+  if ($('#xpcalc-sim-chips')) {
+    $('#xpcalc-sim-chips').addEventListener('click', (clickEv) => {
+      const btn = clickEv.target.closest('.calc-lv-btn[data-sim-ev]');
+      if (!btn) return;
+      const raw = btn.dataset.simEv;
+      xpCalcState.simEventPct = raw === 'current' ? null : Number(raw);
+      updateXpCalcSimButtons();
+      updateXpCalc();
+    });
+  }
 
   // Rotina & Tracker
   $('#btn-tracker-fetch').onclick = () => loadTracker();
@@ -5114,7 +6151,9 @@
     const ok = await refreshMiniState(true);
     if (ok) {
       if (miniPollTimer) clearInterval(miniPollTimer);
-      miniPollTimer = setInterval(() => { refreshMiniState(false); }, lowPowerMode ? 15000 : 5000);
+      miniPollTimer = setInterval(() => {
+        if (isTabActive('minipc')) refreshMiniState(false);
+      }, lowPowerMode ? 15000 : 8000);
     }
   };
   $('#btn-mini-disconnect').onclick = stopMiniPolling;

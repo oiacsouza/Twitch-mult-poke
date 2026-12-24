@@ -501,8 +501,19 @@
     return sorted[idx];
   }
 
-  function ehZonaOutland(zone) {
-    return /^outland/i.test(String(zone || '').trim());
+  function ehZonaOutland(zone, huntObj = null) {
+    if (huntObj && String(huntObj.area || huntObj.regiao || '').toLowerCase() === 'outland') return true;
+    const z = String(zone || '').trim().toLowerCase();
+    if (!z) return false;
+    return /^outland/.test(z) || /^(brave|tribal|ancient|war|furious|enigmatic|charged|magnetic|evil|freezing|psy|heavy|dark|fierce|shadow|crimson|iron|toxic|wild|elder|savage)_/.test(z);
+  }
+
+  function acharZonaOutlandCatalogo(huntsCatalog = []) {
+    const list = Array.isArray(huntsCatalog) ? huntsCatalog : [];
+    const realOutland = list.find((h) => h && h.slug && String(h.slug) !== 'outland_1' && String(h.area || h.regiao || '').toLowerCase() === 'outland');
+    if (realOutland) return String(realOutland.slug);
+    const anyOutland = list.find((h) => h && h.slug && String(h.area || h.regiao || '').toLowerCase() === 'outland');
+    return anyOutland ? String(anyOutland.slug) : 'brave_blastoise';
   }
 
   function extrairAtivoConta(acc) {
@@ -930,7 +941,7 @@
       const targetLv = cfg.goals.xp_levels.targets[acc.id] || 2000;
       const zoneSlug = String(acc.zone || '').trim();
       const curHunt = zoneSlug ? huntBySlug.get(zoneSlug) : null;
-      const inOutland = ehZonaOutland(zoneSlug);
+      const inOutland = ehZonaOutland(zoneSlug, curHunt);
       const curZoneLv = inOutland ? 150 : (Number(curHunt?.nivel) || 0);
       const extBestSlug = String(acc.extBestXpSlug || '').trim();
       const extBestHunt = extBestSlug ? huntBySlug.get(extBestSlug) : null;
@@ -1117,11 +1128,19 @@
         : `+${testBonusPct}% entrega +${liftSemBoostPct}% líquidos (sem Loot Boost) / +${liftComLootBoostPct}% (com Loot Boost) — filtro mais seletivo que preserva o farm de XP nas contas.`,
     };
 
+    const huntBySlug = new Map();
+    for (const h of Array.isArray(huntsCatalog) ? huntsCatalog : []) {
+      if (h && h.slug) huntBySlug.set(String(h.slug), h);
+    }
+    const defaultOutlandSlug = acharZonaOutlandCatalogo(huntsCatalog);
+
     const perAccount = [];
     for (const acc of accs) {
       const lv = Math.max(0, Math.floor(Number(acc.level) || 0));
       const tier = tierOutlandDoNivel(lv || 150);
-      const inOutland = ehZonaOutland(acc.zone);
+      const curZoneSlug = String(acc.zone || '').trim();
+      const curHunt = curZoneSlug ? huntBySlug.get(curZoneSlug) : null;
+      const inOutland = ehZonaOutland(curZoneSlug, curHunt);
       const bestXpHunt = lv > 0 ? acharMelhorZonaXpCatalogo(lv, huntsCatalog) : null;
       const bestXpLv = Number(bestXpHunt?.nivel) || (lv >= 3000 ? 3000 : (lv >= 1500 ? 1500 : Math.max(150, lv)));
       const xpRatioLoss = Math.round((xpDoNivel(bestXpLv) / outlandKillXp) * 10) / 10;
@@ -1190,6 +1209,7 @@
         connected: !!acc.connected,
         level: lv,
         inOutland,
+        outlandSlug: defaultOutlandSlug,
         zoneDisplay: acc.zoneDisplay || acc.zone || '--',
         tier,
         guildPct,

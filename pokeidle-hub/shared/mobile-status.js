@@ -284,7 +284,11 @@ function avaliarConfirmacaoFarm(acc = {}, nowMs = Date.now(), opts = {}) {
     xpNivel: xpNivelVal,
     xpProximo: xpProximoVal,
     xpPct,
-    xpH: acc.xpH != null && Number.isFinite(Number(acc.xpH)) ? Number(acc.xpH) : null,
+    xpH: (acc.recentXpH != null && Number.isFinite(Number(acc.recentXpH)) && Number(acc.recentXpH) > 0)
+      ? Number(acc.recentXpH)
+      : (acc.xpH != null && Number.isFinite(Number(acc.xpH)) ? Number(acc.xpH) : null),
+    sessionXpH: acc.xpH != null && Number.isFinite(Number(acc.xpH)) ? Number(acc.xpH) : null,
+    recentXpH: acc.recentXpH != null && Number.isFinite(Number(acc.recentXpH)) ? Number(acc.recentXpH) : null,
     gold: acc.gold != null ? Number(acc.gold) : 0,
     orbs: acc.orbs != null ? Number(acc.orbs) : 0,
     goldH: acc.goldH != null && Number.isFinite(Number(acc.goldH)) ? Number(acc.goldH) : null,

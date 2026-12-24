@@ -294,6 +294,31 @@ test('Kick gera ULID válido (26 chars Crockford Base32) para transaction_id e r
   assert.strictEqual(twitchKick.selecionarAlvosKick({ rewards, balance: 200, canal: 'cogu', ledger, allowedKickBonuses: ['xp'], nowMs: now + 120_000 }).length, 1);
 });
 
+test('Kick bloqueia recompensas de outros jogos (ex: LoL Idle), sem estoque e carrega fallback de parceiros', () => {
+  // Nunca resgata "+10% XP no LoL Idle (1h)" (bug real observado em #ayellol)
+  assert.strictEqual(twitchKick.textoBateBonusKick('+10% XP no LoL Idle (1h)', ['xp']), null);
+  assert.strictEqual(twitchKick.textoBateBonusKick('Bonus XP Tibia', ['xp']), null);
+  assert.ok(twitchKick.textoBateBonusKick('Bônus +15% XP PokeIdle', ['xp']));
+
+  const rewards = [
+    { id: 'lol1', title: '+10% XP no LoL Idle (1h)', cost: 20, is_enabled: true, is_paused: false, is_in_stock: true },
+    { id: 'poke3h', title: 'Bônus +15% XP PokeIdle (3h)', cost: 600, is_enabled: true, is_paused: false, is_in_stock: false }, // fora de estoque!
+    { id: 'poke1h', title: 'Bônus +15% XP PokeIdle', cost: 200, is_enabled: true, is_paused: false, is_in_stock: true },
+  ];
+  const picks = twitchKick.selecionarAlvosKick({
+    rewards,
+    balance: 700,
+    canal: 'ayellol',
+    ledger: {},
+    allowedKickBonuses: ['xp'],
+  });
+  assert.deepStrictEqual(picks.map((p) => p.id), ['poke1h'], 'Deve ignorar LoL Idle e pacote 3h sem estoque, escolhendo PokeIdle 1h');
+
+  const parceiros = twitchKick.carregarCanaisParceirosKick(null, []);
+  assert.ok(parceiros.length >= 10, 'Deve possuir lista fallback de parceiros Kick mesmo sem dados de C1');
+  assert.ok(parceiros.some((p) => p.slug === 'yetz') && parceiros.some((p) => p.slug === 'axt'));
+});
+
 test('Saúde da conta detecta Login, CAPTCHA, WS offline, travamento, Fila PvP OFF e alerta prioritário Mini-PC', () => {
   const t = 1_700_000_500_000;
   assert.strictEqual(routines.avaliarSaudeConta({ accountId: 'c1', connected: false, nowMs: t }).state, 'offline');

@@ -4,10 +4,11 @@ const fs = require('fs');
 const path = require('path');
 const flipPlanner = require('./flip-planner');
 
-const MAX_SALES_PER_SPECIES = 120;
-const MAX_LISTINGS_PER_SPECIES = 60;
+const MAX_SALES_PER_SPECIES = 40;
+const MAX_LISTINGS_PER_SPECIES = 50;
 const LISTING_TTL_MS = 20 * 60_000;
-const SALES_TTL_MS = 35 * 86_400_000;
+const SALES_TTL_MS = 14 * 86_400_000;
+const SAVE_DEBOUNCE_MS = 15_000;
 const ITEMS_REFRESH_MS = 10 * 60_000;
 const HISTORY_REFRESH_MS = 18 * 60_000;
 const LISTINGS_REFRESH_MS = 75_000;
@@ -87,6 +88,14 @@ class FlipService {
 
     this._nameToId = null;
     this._saveTimer = null;
+    this._savingAsync = false;
+    this._saveQueuedAgain = false;
+    this._rankingDirty = true;
+    this._cachedRanking = null;
+    this._cachedStoneQuotes = null;
+    this._cachedRankingSig = '';
+    this._cachedRankingAt = 0;
+    this._lastPruneListingsAt = 0;
     this._loadDiskCache();
   }
 
@@ -135,37 +144,86 @@ class FlipService {
       const raw = JSON.parse(fs.readFileSync(this.cachePath, 'utf8'));
       if (!raw || typeof raw !== 'object') return;
       if (raw.itemPrices && typeof raw.itemPrices === 'object') this.cache.itemPrices = raw.itemPrices;
-      if (raw.salesBySpecies && typeof raw.salesBySpecies === 'object') this.cache.salesBySpecies = raw.salesBySpecies;
+      let pruned = false;
+      if (raw.salesBySpecies && typeof raw.salesBySpecies === 'object') {
+        const cutoff = Date.now() - SALES_TTL_MS;
+        const nextSales = {};
+        for (const [k, arr] of Object.entries(raw.salesBySpecies)) {
+          if (!Array.isArray(arr) || !arr.length) {
+            pruned = true;
+            continue;
+          }
+          const fresh = arr.filter((s) => s && Number(s.em) >= cutoff);
+          if (fresh.length !== arr.length || fresh.length > MAX_SALES_PER_SPECIES) pruned = true;
+          if (fresh.length) {
+            fresh.sort((a, b) => (Number(b.em) || 0) - (Number(a.em) || 0));
+            nextSales[k] = fresh.slice(0, MAX_SALES_PER_SPECIES);
+          }
+        }
+        this.cache.salesBySpecies = nextSales;
+      }
       if (raw.dailySpend && typeof raw.dailySpend === 'object') this.cache.dailySpend = raw.dailySpend;
       if (Array.isArray(raw.boughtHistory)) this.cache.boughtHistory = raw.boughtHistory.slice(0, 60);
       if (Array.isArray(raw.decisionLog)) this.cache.decisionLog = raw.decisionLog.slice(0, 80);
       this._rollDailyBudget();
+      this._rankingDirty = true;
+      if (pruned) this._scheduleSave();
     } catch {}
+  }
+
+  _buildDiskPayload() {
+    return {
+      savedAt: Date.now(),
+      itemPrices: this.cache.itemPrices,
+      salesBySpecies: this.cache.salesBySpecies,
+      dailySpend: this.cache.dailySpend,
+      boughtHistory: this.cache.boughtHistory.slice(0, 60),
+      decisionLog: this.cache.decisionLog.slice(0, 80),
+    };
   }
 
   _scheduleSave() {
     if (!this.cachePath || this._saveTimer) return;
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      this.flushDiskCache();
-    }, 1500);
+      this.flushDiskCacheAsync();
+    }, SAVE_DEBOUNCE_MS);
+  }
+
+  async flushDiskCacheAsync() {
+    if (!this.cachePath) return;
+    if (this._savingAsync) {
+      this._saveQueuedAgain = true;
+      return;
+    }
+    this._savingAsync = true;
+    try {
+      const dir = path.dirname(this.cachePath);
+      await fs.promises.mkdir(dir, { recursive: true });
+      const json = JSON.stringify(this._buildDiskPayload());
+      const tmp = `${this.cachePath}.tmp`;
+      await fs.promises.writeFile(tmp, json, 'utf8');
+      await fs.promises.rename(tmp, this.cachePath);
+    } catch {} finally {
+      this._savingAsync = false;
+      if (this._saveQueuedAgain) {
+        this._saveQueuedAgain = false;
+        this._scheduleSave();
+      }
+    }
   }
 
   flushDiskCache() {
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer);
+      this._saveTimer = null;
+    }
     if (!this.cachePath) return;
     try {
       const dir = path.dirname(this.cachePath);
       fs.mkdirSync(dir, { recursive: true });
-      const payload = {
-        savedAt: Date.now(),
-        itemPrices: this.cache.itemPrices,
-        salesBySpecies: this.cache.salesBySpecies,
-        dailySpend: this.cache.dailySpend,
-        boughtHistory: this.cache.boughtHistory.slice(0, 60),
-        decisionLog: this.cache.decisionLog.slice(0, 80),
-      };
       const tmp = `${this.cachePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify(this._buildDiskPayload()), 'utf8');
       fs.renameSync(tmp, this.cachePath);
     } catch {}
   }
@@ -198,6 +256,7 @@ class FlipService {
       for (const t of this.runtime.retainTimers.values()) clearTimeout(t);
       this.runtime.retainTimers.clear();
     }
+    this._rankingDirty = true;
     this._recomputeOpportunities();
     this.onStateChanged();
     return this.config;
@@ -272,7 +331,10 @@ class FlipService {
     } else if (updated > 0 && !this.runtime.itemsSyncedAt) {
       this.runtime.itemsSyncedAt = now;
     }
-    if (updated > 0) this._scheduleSave();
+    if (updated > 0) {
+      this._rankingDirty = true;
+      this._scheduleSave();
+    }
   }
 
   onItemOffers(payload) {
@@ -375,7 +437,10 @@ class FlipService {
         .sort((a, b) => b.em - a.em)
         .slice(0, MAX_SALES_PER_SPECIES);
     }
-    if (touched.size > 0) this._scheduleSave();
+    if (touched.size > 0) {
+      this._rankingDirty = true;
+      this._scheduleSave();
+    }
   }
 
   onMarketPacket(pkt) {
@@ -384,11 +449,14 @@ class FlipService {
     const pdx = this.getPokedexMap?.() || {};
     const touched = new Set();
 
-    // Limpa anúncios expirados
-    for (const [k, arr] of Object.entries(this.cache.listingsBySpecies)) {
-      const fresh = (arr || []).filter((x) => now - (x.seenAt || 0) < LISTING_TTL_MS);
-      if (fresh.length) this.cache.listingsBySpecies[k] = fresh;
-      else delete this.cache.listingsBySpecies[k];
+    // Limpa anúncios expirados (no máximo a cada 20s)
+    if (now - this._lastPruneListingsAt > 20_000) {
+      this._lastPruneListingsAt = now;
+      for (const [k, arr] of Object.entries(this.cache.listingsBySpecies)) {
+        const fresh = (arr || []).filter((x) => now - (x.seenAt || 0) < LISTING_TTL_MS);
+        if (fresh.length) this.cache.listingsBySpecies[k] = fresh;
+        else delete this.cache.listingsBySpecies[k];
+      }
     }
 
     const newOffers = [];
@@ -873,36 +941,51 @@ class FlipService {
     const cfg = this._effectiveConfigWithLiveXp(rt);
     const pdx = this.getPokedexMap?.() || {};
     const daily = this._rollDailyBudget();
-    const ranking = flipPlanner.ranquearLinhagensFlip({
-      pokedexMap: pdx,
-      flipCatalog: this.catalog,
-      marketCache: this.cache,
-      bagItems: rt.items || {},
-      config: cfg,
-    });
+    const bagItems = rt.items || {};
+    const nowMs = Date.now();
+    const stoneBagSig = Object.keys(this._stonesById || {})
+      .map((id) => `${id}:${Math.floor(Number(bagItems[id] ?? 0))}`)
+      .join(',');
+    const rankingSig = `${cfg.huntXpPerHour}|${cfg.houseRarity}|${cfg.moeda}|${cfg.stonePricingMode}|${cfg.minNota}|${stoneBagSig}`;
+
+    let ranking = this._cachedRanking;
+    let stoneQuotes = this._cachedStoneQuotes;
+    if (this._rankingDirty || !ranking || !stoneQuotes || this._cachedRankingSig !== rankingSig || (nowMs - this._cachedRankingAt) > 30_000) {
+      ranking = flipPlanner.ranquearLinhagensFlip({
+        pokedexMap: pdx,
+        flipCatalog: this.catalog,
+        marketCache: this.cache,
+        bagItems,
+        config: cfg,
+      });
+      const usedStoneIds = new Set();
+      for (const r of ranking.slice(0, 20)) {
+        for (const e of r.entries || []) {
+          for (const s of e.stones?.stonesNeeded || []) usedStoneIds.add(String(s.itemId));
+        }
+      }
+      stoneQuotes = [...usedStoneIds].map((id) => {
+        const cat = this._stonesById?.[id];
+        const q = this.cache.itemPrices?.[id] || null;
+        return {
+          itemId: Number(id),
+          name: cat?.name || `Pedra #${id}`,
+          minGold: q?.minGold ?? null,
+          mediaGold: q?.mediaGold ?? null,
+          refGold: q?.refGold ?? null,
+          bagOwned: Math.max(0, Math.floor(Number(bagItems[id] ?? 0))),
+        };
+      }).sort((a, b) => a.name.localeCompare(b.name));
+      this._cachedRanking = ranking;
+      this._cachedStoneQuotes = stoneQuotes;
+      this._cachedRankingSig = rankingSig;
+      this._cachedRankingAt = nowMs;
+      this._rankingDirty = false;
+    }
+
     const liveRanked = ranking.filter((r) => r.dataStatus === 'live');
     const syncedFinalsCount = cfg.watchFinalIds.filter((id) => (this.runtime.historySyncedAt[String(id)] || 0) > 0 || (this.cache.salesBySpecies[String(id)]?.length || 0) > 0).length;
     const totalSalesCount = Object.values(this.cache.salesBySpecies).reduce((s, a) => s + (Array.isArray(a) ? a.length : 0), 0);
-
-    const bagItems = rt.items || {};
-    const usedStoneIds = new Set();
-    for (const r of ranking.slice(0, 20)) {
-      for (const e of r.entries || []) {
-        for (const s of e.stones?.stonesNeeded || []) usedStoneIds.add(String(s.itemId));
-      }
-    }
-    const stoneQuotes = [...usedStoneIds].map((id) => {
-      const cat = this._stonesById?.[id];
-      const q = this.cache.itemPrices?.[id] || null;
-      return {
-        itemId: Number(id),
-        name: cat?.name || `Pedra #${id}`,
-        minGold: q?.minGold ?? null,
-        mediaGold: q?.mediaGold ?? null,
-        refGold: q?.refGold ?? null,
-        bagOwned: Math.max(0, Math.floor(Number(bagItems[id] ?? 0))),
-      };
-    }).sort((a, b) => a.name.localeCompare(b.name));
 
     return {
       config: cfg,

@@ -1094,10 +1094,11 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     return drops;
   }
 
+  let lastItemCatalogSentSig = '';
   function emitirRoutinesState(force) {
     if (!invState.initialized) return;
     const now = Date.now();
-    const minEmitMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 5000 : 1500;
+    const minEmitMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 5000 : 3000;
     if (!force && now - lastRoutinesEmitAt < minEmitMs) return;
     const c = invState.campos || {};
     const loja = c.loja && typeof c.loja === 'object' ? c.loja : {};
@@ -1108,17 +1109,22 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     const kk = c.kick && typeof c.kick === 'object' ? c.kick : null;
     const zone = String(c.huntSlug || '');
 
-    const relevantCatalog = [];
-    for (const it of itemCatalogMap.values()) {
-      if (
-        it.category === 'heal' ||
-        it.category === 'revive' ||
-        (items && items[it.id] > 0) ||
-        it.id === 70000 ||
-        it.id === 70070
-      ) {
-        relevantCatalog.push(it);
+    const catalogSig = String(itemCatalogMap.size) + ':' + (items ? Object.keys(items).length : 0);
+    let relevantCatalog = null;
+    if (force || catalogSig !== lastItemCatalogSentSig) {
+      relevantCatalog = [];
+      for (const it of itemCatalogMap.values()) {
+        if (
+          it.category === 'heal' ||
+          it.category === 'revive' ||
+          (items && items[it.id] > 0) ||
+          it.id === 70000 ||
+          it.id === 70070
+        ) {
+          relevantCatalog.push(it);
+        }
       }
+      lastItemCatalogSentSig = catalogSig;
     }
 
     const activeIdStr = c.activeId != null ? String(c.activeId) : null;
@@ -1198,7 +1204,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         hpLimiar: auto.hpLimiar != null ? Number(auto.hpLimiar) : null,
       } : null,
       items: items ? Object.assign({}, items) : null,
-      itemCatalog: relevantCatalog.slice(0, 260),
+      itemCatalog: relevantCatalog ? relevantCatalog.slice(0, 260) : undefined,
       twitch: tw ? {
         vinculado: !!(tw.vinculado ?? tw.login),
         login: tw.login ? String(tw.login) : '',
@@ -1345,7 +1351,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function emitirInventorySync(force) {
     if (!invState.initialized) return;
     const now = Date.now();
-    if (!force && now - invState.lastEmitAt < 400) return;
+    if (!force && now - invState.lastEmitAt < 1500) return;
     invState.lastEmitAt = now;
     const casasRaw = invState.campos.casa?.lista ?? invState.campos.eu?.casa?.lista ?? invState.campos.casas?.lista;
     const casas = Array.isArray(casasRaw)
@@ -1379,6 +1385,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         outland: typeof pk.outland === 'boolean' ? pk.outland : undefined,
         nickname: pk.nickname || pk.apelido || null,
         refino: pk.refino || null,
+        tmElemental: pk.tmElemental || null,
+        tmAoe: !!pk.tmAoe,
         iv: pk.iv ?? pk.ivTotal ?? null,
         ivSum: pk.ivSum ?? pk.ivsTotal ?? null,
         ivs: pk.ivs || null,
@@ -1494,8 +1502,16 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           lista.filter((k) => k && k.id != null).map((k) => [String(k.id), k])
         );
       }
+      let pkMudEstrutural = false;
       if (Array.isArray(pkMud)) {
-        for (const k of pkMud) if (k && k.id != null) invState.pokemons.set(String(k.id), k);
+        for (const k of pkMud) {
+          if (!k || k.id == null) continue;
+          const prev = invState.pokemons.get(String(k.id));
+          if (!prev || prev.slot !== k.slot || prev.speciesId !== k.speciesId || !!prev.shiny !== !!k.shiny) {
+            pkMudEstrutural = true;
+          }
+          invState.pokemons.set(String(k.id), k);
+        }
       }
       if (Array.isArray(pkParcial)) {
         for (const r of pkParcial) {
@@ -1507,6 +1523,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       if (Array.isArray(pkFora)) {
         for (const id of pkFora) invState.pokemons.delete(String(id));
       }
+      invState._lastPkMudEstrutural = pkMudEstrutural;
     }
 
     if (resto.mercado && typeof resto.mercado === 'object') {
@@ -1539,11 +1556,12 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       m.t === 'welcome' ||
       !!cheio ||
       Array.isArray(lista) ||
-      (Array.isArray(pkMud) && pkMud.length > 0) ||
+      !!invState._lastPkMudEstrutural ||
       (Array.isArray(pkFora) && pkFora.length > 0) ||
       Object.prototype.hasOwnProperty.call(resto, 'casa') ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId');
-    const invMinMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 30000 : 1200;
+    invState._lastPkMudEstrutural = false;
+    const invMinMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 30000 : 6000;
     if (mudancaForte || Date.now() - invState.lastEmitAt >= invMinMs) {
       emitirInventorySync(mudancaForte);
     }

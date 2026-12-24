@@ -187,6 +187,18 @@ test('Planejador de Outland: avalia +20% criticamente e produz Entrar/Esperar/Sa
     nowMs: now,
   });
   assert.equal(evXpDom.accounts.find((a) => a.id === 'c2').decision, 'SAIR');
+
+  // Reconhece slugs reais de Outland do PokeIdle (ex: brave_blastoise) e nunca recomenda slug inexistente outland_1
+  const evRealOutland = strat.avaliarPlanejadorOutland({
+    accounts: [{ ...SAMPLE_ACCOUNTS[1], zone: 'brave_blastoise', zoneDisplay: 'Brave Blastoise' }],
+    evento: { farmPct: 25, xpTreinadorPct: 0, xpPokemonPct: 0 },
+    huntsCatalog: [...SAMPLE_HUNTS, { slug: 'brave_blastoise', nome: 'Brave Blastoise', area: 'outland', nivel: 150 }],
+    marketItemPrices: {},
+    nowMs: now,
+  });
+  const c2Out = evRealOutland.accounts.find((a) => a.id === 'c2');
+  assert.equal(c2Out.inOutland, true);
+  assert.equal(c2Out.outlandSlug, 'brave_blastoise');
 });
 
 test('Radar de Compras: avalia Z-Move, Bicicletas vs craft, Shiny Farmers com desconto real e zero auto-compra', () => {

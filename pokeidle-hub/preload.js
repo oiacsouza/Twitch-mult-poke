@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld('pokeidleHub', {
   // Relatório Flutuante (Overlay HUD)
   overlayAction: (payload) => ipcRenderer.invoke('hub:overlay-action', payload),
   loadPokedex: () => ipcRenderer.invoke('hub:load-pokedex'),
+  loadFlipCatalog: () => ipcRenderer.invoke('hub:load-flip-catalog'),
   openGameDevTools: () => ipcRenderer.invoke('hub:open-devtools'),
   getFlipState: () => ipcRenderer.invoke('hub:flip-get-state'),
   onFlipState: (cb) => {

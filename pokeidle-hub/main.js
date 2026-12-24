@@ -15,6 +15,7 @@ const flipPlanner = require('./shared/flip-planner');
 const { FlipService } = require('./shared/flip-service');
 const mobileStatus = require('./shared/mobile-status');
 const strategyPlanner = require('./shared/strategy-planner');
+const evaluator = require('./shared/evaluator');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -146,9 +147,14 @@ let overlayWindow = null;
 let overlayBroadcastTimer = null;
 let kickVisibleSlot = null; // null = 2º plano oculto; 0 ou 1 = visível dentro do Deck (#game-pane)
 const kickSlots = [
-  { index: 0, view: null, active: false, channelSlug: '', channelName: '', points: null, planned: [], status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
-  { index: 1, view: null, active: false, channelSlug: '', channelName: '', points: null, planned: [], status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '' },
+  { index: 0, view: null, active: false, channelSlug: '', channelName: '', points: null, planned: [], status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '', isLive: null, viewers: 0, videoPlaying: null, lastVideoTime: 0, videoStallCount: 0, lastPointsGainAt: 0, lastReloadAt: 0, startedAt: 0 },
+  { index: 1, view: null, active: false, channelSlug: '', channelName: '', points: null, planned: [], status: IS_MINI ? 'atencao' : 'pendente', error: IS_MINI ? 'Kick desativado no Mini-PC.' : null, url: '', isLive: null, viewers: 0, videoPlaying: null, lastVideoTime: 0, videoStallCount: 0, lastPointsGainAt: 0, lastReloadAt: 0, startedAt: 0 },
 ];
+const kickOfflineUntilBySlug = {};
+let kickDiscoveredLive = [];
+let kickDiscoveredLiveAt = 0;
+let kickPartnerSourceLabel = '';
+const appBootAt = Date.now();
 
 // Monitor PvP & Ranking ao vivo (atualiza via WS do jogo + Tracker oficial)
 let pvpMonitorState = {
@@ -779,6 +785,18 @@ function getPokedexMap() {
   return cachedPokedexMap;
 }
 
+let cachedFlipCatalog = null;
+function getFlipCatalogData() {
+  if (!cachedFlipCatalog) {
+    try {
+      cachedFlipCatalog = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'flip-catalog.json'), 'utf8'));
+    } catch {
+      cachedFlipCatalog = { edges: {}, stones: [], shinyStones: [] };
+    }
+  }
+  return cachedFlipCatalog;
+}
+
 let pvpAgentInstance = null;
 let pvpPostMatchTrackerTimer = null;
 
@@ -835,7 +853,7 @@ function scheduleFlipBroadcast() {
   flipBroadcastTimer = setTimeout(() => {
     flipBroadcastTimer = null;
     broadcastFlipStateNow();
-  }, 240);
+  }, 1500);
 }
 
 function getFlipService() {
@@ -1392,9 +1410,24 @@ function getAllAutoSellSnapshot(targetAccId = null) {
   };
 }
 
-function broadcastAutoSellState() {
+let autoSellBroadcastTimer = null;
+function broadcastAutoSellState(immediate = false) {
   if (IS_MINI) return;
-  enviarParaUI('hub:autosell-state', getAllAutoSellSnapshot());
+  if (immediate) {
+    if (autoSellBroadcastTimer) {
+      clearTimeout(autoSellBroadcastTimer);
+      autoSellBroadcastTimer = null;
+    }
+    enviarParaUI('hub:autosell-state', getAllAutoSellSnapshot());
+    return;
+  }
+  if (autoSellBroadcastTimer) return;
+  autoSellBroadcastTimer = setTimeout(() => {
+    autoSellBroadcastTimer = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      enviarParaUI('hub:autosell-state', getAllAutoSellSnapshot());
+    }
+  }, 450);
 }
 
 function appendAutoSellLogMain(accId, text) {
@@ -1567,7 +1600,7 @@ function handleAutoSellAction(body = {}) {
     return getAllAutoSellSnapshot(accId);
   }
 
-  if (action === 'step') {
+  if (action === 'step' || action === 'step-now') {
     if (!acc?.connected || !acc?.telemetry?.wsReady || !rt.inventory) {
       appendAutoSellLogMain(accId, '⚠️ Conta ainda não sincronizada neste PC.');
       broadcastAutoSellState();
@@ -1735,8 +1768,28 @@ function createEmptyTelemetry() {
     pvpAutoFila: null,
     pvpEmFila: null,
     player: { nick: '', level: 0, gold: 0, orbs: 0, diamonds: 0, xp: 0, xpNivel: 0, xpProximo: 0 },
-    farmSession: { anchored: false, startAt: 0, startXp: 0, startGold: 0, startLevel: 0, shinies: 0, bosses: 0, tokens: 0 },
+    farmSession: { anchored: false, startAt: 0, startXp: 0, startGold: 0, startLevel: 0, shinies: 0, bosses: 0, tokens: 0, xpSamples: [] },
   };
+}
+
+function registrarAmostraXpSessao(farmSession, xpVal, now = Date.now()) {
+  if (!farmSession || !Number.isFinite(xpVal) || xpVal <= 0) return;
+  if (!Array.isArray(farmSession.xpSamples)) farmSession.xpSamples = [];
+  const arr = farmSession.xpSamples;
+  const last = arr[arr.length - 1];
+  if (last && xpVal < last.xp) {
+    arr.length = 0;
+  } else if (last && (now - last.at) < 5000 && xpVal === last.xp) {
+    return;
+  } else if (last && (now - last.at) < 5000) {
+    last.at = now;
+    last.xp = xpVal;
+    return;
+  }
+  arr.push({ at: now, xp: xpVal });
+  const cutoff = now - 5 * 60_000;
+  while (arr.length > 2 && arr[0].at < cutoff) arr.shift();
+  if (arr.length > 60) arr.splice(0, arr.length - 60);
 }
 
 function registrarEventoRecenteConta(acc, tipo, texto, ts = Date.now()) {
@@ -1853,17 +1906,94 @@ function limparUserAgent(ua) {
     .trim();
 }
 
+let cachedSavedConfig = null;
+let cachedSavedConfigLoaded = false;
+let configSaveTimer = null;
+let configSavingAsync = false;
+let configSaveQueuedAgain = false;
+let lastTwitchPartnersSig = '';
+
+function podarRedeemLedger(ledger, maxItems = 60) {
+  if (!ledger || typeof ledger !== 'object') return {};
+  const entries = Object.entries(ledger);
+  if (entries.length <= maxItems) return ledger;
+  entries.sort((a, b) => (Number(b[1]?.ts || b[1]?.at || 0) - Number(a[1]?.ts || a[1]?.at || 0)));
+  return Object.fromEntries(entries.slice(0, maxItems));
+}
+
 function lerConfigSalva() {
+  if (cachedSavedConfigLoaded) {
+    return cachedSavedConfig ? { ...cachedSavedConfig } : null;
+  }
+  cachedSavedConfigLoaded = true;
   try {
-    return JSON.parse(fs.readFileSync(WATCHLIST_FILE(), 'utf8'));
+    cachedSavedConfig = JSON.parse(fs.readFileSync(WATCHLIST_FILE(), 'utf8'));
+    return cachedSavedConfig ? { ...cachedSavedConfig } : null;
   } catch {
+    cachedSavedConfig = null;
     return null;
   }
 }
 
-function gravarConfigSalva(dados) {
+async function flushConfigSalvaAsync() {
+  if (!cachedSavedConfig) return;
+  if (configSavingAsync) {
+    configSaveQueuedAgain = true;
+    return;
+  }
+  configSavingAsync = true;
   try {
-    fs.writeFileSync(WATCHLIST_FILE(), JSON.stringify(dados, null, 2), 'utf8');
+    const file = WATCHLIST_FILE();
+    const tmp = `${file}.tmp`;
+    const json = JSON.stringify(cachedSavedConfig);
+    await fs.promises.writeFile(tmp, json, 'utf8');
+    await fs.promises.rename(tmp, file);
+  } catch {} finally {
+    configSavingAsync = false;
+    if (configSaveQueuedAgain) {
+      configSaveQueuedAgain = false;
+      agendarGravacaoConfigAsync();
+    }
+  }
+}
+
+function agendarGravacaoConfigAsync() {
+  if (configSaveTimer) return;
+  configSaveTimer = setTimeout(() => {
+    configSaveTimer = null;
+    flushConfigSalvaAsync();
+  }, 1500);
+}
+
+function flushConfigSalvaSync() {
+  if (configSaveTimer) {
+    clearTimeout(configSaveTimer);
+    configSaveTimer = null;
+  }
+  if (!cachedSavedConfig) return false;
+  try {
+    const file = WATCHLIST_FILE();
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cachedSavedConfig), 'utf8');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function gravarConfigSalva(dados, opts = {}) {
+  try {
+    const next = { ...(dados || {}) };
+    if (next.redeemLedger && typeof next.redeemLedger === 'object') {
+      next.redeemLedger = podarRedeemLedger(next.redeemLedger, 60);
+    }
+    cachedSavedConfig = next;
+    cachedSavedConfigLoaded = true;
+    if (opts.sync) {
+      return flushConfigSalvaSync();
+    }
+    agendarGravacaoConfigAsync();
     return true;
   } catch {
     return false;
@@ -2066,7 +2196,8 @@ function calcularTaxasConta(acc) {
   const t = acc.telemetry;
   const p = t.player;
   const s = t.farmSession;
-  const elapsedMs = s.anchored ? Math.max(1, Date.now() - s.startAt) : 0;
+  const now = Date.now();
+  const elapsedMs = s.anchored ? Math.max(1, now - s.startAt) : 0;
   let xpH = null;
   let goldH = null;
   if (s.anchored && elapsedMs >= 15000) {
@@ -2074,6 +2205,8 @@ function calcularTaxasConta(acc) {
     xpH = Math.max(0, Number(p.xp || 0) - s.startXp) / h;
     goldH = (Number(p.gold || 0) - s.startGold) / h;
   }
+  const recent = evaluator.calcularXpHRecente(s.xpSamples, now, 3 * 60_000, 15_000);
+  const { xpSamples: _omitSamples, ...farmSessionClean } = s;
   return {
     wsReady: t.wsReady,
     ecoActive: t.ecoActive,
@@ -2089,7 +2222,7 @@ function calcularTaxasConta(acc) {
     pvpAutoFila: t.pvpAutoFila ?? null,
     pvpEmFila: t.pvpEmFila ?? null,
     player: { ...p },
-    farmSession: { ...s, elapsedMs, xpH, goldH },
+    farmSession: { ...farmSessionClean, elapsedMs, xpH, recentXpH: recent.xpH, recentXpSpanMs: recent.spanMs, goldH },
   };
 }
 
@@ -2140,7 +2273,7 @@ function getAccountsSnapshot() {
   });
 }
 
-function persistirEstadoContasConfig() {
+function persistirEstadoContasConfig(sync = false) {
   const atual = lerConfigSalva() || {};
   const enabledAccounts = [];
   const accountVideoModes = {};
@@ -2150,6 +2283,7 @@ function persistirEstadoContasConfig() {
     }
     accountVideoModes[acc.id] = acc.videoMode;
   }
+  redeemLedger = podarRedeemLedger(redeemLedger, 60);
   gravarConfigSalva({
     ...atual,
     ultraLightEnabled,
@@ -2181,7 +2315,7 @@ function persistirEstadoContasConfig() {
     flipConfig: flipServiceInstance ? flipServiceInstance.config : flipConfig,
     overlayPrefs,
     redeemLedger,
-  });
+  }, { sync: !!sync });
 }
 
 function getRoutineRuntime(accId) {
@@ -2299,6 +2433,8 @@ function buildLocalAccountRoutineView(accId) {
     },
     goldH: taxas ? fs.goldH : null,
     xpH: taxas ? fs.xpH : null,
+    recentXpH: taxas ? fs.recentXpH : null,
+    recentXpSpanMs: taxas ? fs.recentXpSpanMs : 0,
     partyProgress,
     battlePass,
     idleHubVote,
@@ -2307,6 +2443,7 @@ function buildLocalAccountRoutineView(accId) {
     vipShort: vip.ativo && !vip.permanente ? routines.formatarDuracaoCurta(vip.restanteMs) : (vip.permanente ? '∞' : ''),
     twitchGame: rt.twitch || null,
     kickGame: !IS_MINI && accId === 'c1' ? (rt.kick || null) : null,
+    kickMeta: accId === 'c1' ? (rt.kick || null) : null,
     updatedAt: rt.updatedAt || 0,
   };
 }
@@ -2480,7 +2617,53 @@ function buildCombinedRoutinesSnapshot() {
     }
   }
 
+  if (!IS_MINI && routineSettings.autoRedeemKickC1 && !kickManuallyStopped) {
+    const activeKickNow = kickSlots.filter((s) => s.active && s.view && !s.view.webContents.isDestroyed());
+    const kickErrSlot = activeKickNow.find((s) => s.status === 'atencao' && s.error && /login|cloudflare|captcha/i.test(String(s.error)));
+    if (kickErrSlot) {
+      alerts.unshift({
+        priority: 1,
+        status: 'atencao',
+        scope: 'C1·Kick',
+        text: kickErrSlot.error,
+        jumpTab: 'bonus',
+      });
+    } else if (activeKickNow.length === 0 && (Date.now() - appBootAt) > 45_000) {
+      alerts.unshift({
+        priority: 2,
+        status: 'atencao',
+        scope: 'C1·Kick',
+        text: kickC1State.error || 'Nenhuma live da Kick ativa em C1 — abra a aba Bônus para verificar.',
+        jumpTab: 'bonus',
+      });
+    } else if (activeKickNow.length > 0 && activeKickNow.every((s) => s.isLive === false) && !temBonusKickAtivoNoJogoC1()) {
+      alerts.unshift({
+        priority: 2,
+        status: 'atencao',
+        scope: 'C1·Kick',
+        text: 'Lives da Kick offline e sem bônus ativo em C1 — rotacionando parceiros.',
+        jumpTab: 'bonus',
+      });
+    }
+  }
+
   const localMetrics = getMetricsSnapshot();
+  const localAutoSellSummary = {};
+  if (IS_MINI) {
+    const asSnap = getAllAutoSellSnapshot();
+    for (const id of autosell.ALLOWED_AUTOSELL_ACCOUNTS) {
+      const e = asSnap?.accounts?.[id];
+      if (e) {
+        localAutoSellSummary[id] = {
+          enabled: !!e.rule?.enabled,
+          usedSlots: Array.isArray(e.myListings) ? e.myListings.length : 0,
+          eligibleCount: Array.isArray(e.eligible) ? e.eligible.length : 0,
+          startPrice: e.rule?.startPrice || 50_000_000,
+          floorPrice: e.rule?.floorPrice || 5_000_000,
+        };
+      }
+    }
+  }
   return {
     updatedAt: Date.now(),
     isMini: IS_MINI,
@@ -2490,8 +2673,13 @@ function buildCombinedRoutinesSnapshot() {
       mode: 'mini',
       ramMb: localMetrics.ramMb ?? null,
       cpuPct: localMetrics.cpuPct ?? null,
+      sysCpuPct: localMetrics.sysCpuPct ?? null,
+      tempC: localMetrics.tempC ?? null,
+      sysRamUsedMb: localMetrics.sysRamUsedMb ?? null,
+      sysRamTotalMb: localMetrics.sysRamTotalMb ?? null,
       lowPower: true,
     } : null,
+    autoSellSummary: IS_MINI ? localAutoSellSummary : null,
     remoteMiniOnline: !IS_MINI ? !!remoteMiniOnline : null,
     remoteMiniLastSyncAt: !IS_MINI ? remoteMiniLastSyncAt : null,
     miniTransferVerifications,
@@ -2511,10 +2699,53 @@ function buildCombinedRoutinesSnapshot() {
   };
 }
 
+function getC1KickMetadata() {
+  const localC1 = getRoutineRuntime('c1')?.kick;
+  if (localC1 && typeof localC1 === 'object' && (localC1.vinculado || (Array.isArray(localC1.oficiais) && localC1.oficiais.length) || (localC1.bonus && Object.keys(localC1.bonus).length))) {
+    return { ...localC1, _source: 'C1 local' };
+  }
+  const remC1 = Array.isArray(remoteMiniRoutines?.accounts)
+    ? remoteMiniRoutines.accounts.find((a) => a && a.id === 'c1' && a.kickMeta)
+    : null;
+  if (remC1?.kickMeta && typeof remC1.kickMeta === 'object') {
+    return { ...remC1.kickMeta, _source: 'C1 Mini-PC' };
+  }
+  return null;
+}
+
+function getMergedKickLivePartners() {
+  const now = Date.now();
+  const meta = getC1KickMetadata();
+  const gameOficiais = Array.isArray(meta?.oficiais) ? meta.oficiais : [];
+  const bySlug = new Map();
+
+  for (const o of gameOficiais) {
+    if (!o || o.ativo === false || !o.aoVivo) continue;
+    const sl = String(o.slug || o.login || '').trim().toLowerCase();
+    if (!sl || (kickOfflineUntilBySlug[sl] || 0) > now) continue;
+    bySlug.set(sl, { slug: sl, nome: String(o.nome || sl), ativo: true, aoVivo: true, source: meta?._source || 'jogo' });
+  }
+  if (now - kickDiscoveredLiveAt < 10 * 60_000) {
+    for (const o of kickDiscoveredLive) {
+      const sl = String(o.slug || '').trim().toLowerCase();
+      if (!sl || (kickOfflineUntilBySlug[sl] || 0) > now) continue;
+      if (!bySlug.has(sl)) {
+        bySlug.set(sl, { slug: sl, nome: String(o.nome || sl), ativo: true, aoVivo: true, viewers: o.viewers || 0, source: 'API Kick' });
+      }
+    }
+  }
+  return {
+    live: [...bySlug.values()],
+    all: twitchKick.carregarCanaisParceirosKick(app.getPath('userData'), gameOficiais),
+    meta,
+  };
+}
+
 function buildBonusSnapshot() {
-  const c1Rt = getRoutineRuntime('c1');
-  const kickOficiais = !IS_MINI && Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [];
-  const kickLive = kickOficiais.filter((o) => o && o.ativo !== false && o.aoVivo);
+  const mergedKick = !IS_MINI ? getMergedKickLivePartners() : { live: [], all: [], meta: null };
+  const kickMeta = mergedKick.meta;
+  const kickOficiais = !IS_MINI ? mergedKick.all : [];
+  const kickLive = !IS_MINI ? mergedKick.live : [];
   const ledgerList = Object.values(redeemLedger || {})
     .sort((a, b) => (b.ts || 0) - (a.ts || 0))
     .slice(0, 50);
@@ -2552,6 +2783,10 @@ function buildBonusSnapshot() {
         channelName: s.channelName,
         points: s.points,
         planned: s.planned || [],
+        isLive: s.isLive,
+        viewers: s.viewers || 0,
+        videoPlaying: s.videoPlaying,
+        lastPointsGainAt: s.lastPointsGainAt || 0,
         status: IS_MINI ? 'atencao' : s.status,
         error: IS_MINI ? 'Kick desativado no Mini-PC.' : s.error,
       })),
@@ -2559,9 +2794,10 @@ function buildBonusSnapshot() {
       error: IS_MINI ? 'Kick desativado no Mini-PC (mantido apenas no PC principal · Conta 1).' : kickC1State.error,
       lastCheckAt: kickC1State.lastCheckAt,
       lastRedeemAt: kickC1State.lastRedeemAt,
-      gameLinked: !IS_MINI && !!c1Rt?.kick?.vinculado,
-      gameLogin: !IS_MINI ? String(c1Rt?.kick?.login || '') : '',
-      gameBonus: !IS_MINI ? (c1Rt?.kick?.bonus || {}) : {},
+      gameLinked: !IS_MINI && !!kickMeta?.vinculado,
+      gameLogin: !IS_MINI ? String(kickMeta?.login || '') : '',
+      gameBonus: !IS_MINI ? (kickMeta?.bonus || {}) : {},
+      partnerSource: !IS_MINI ? (kickPartnerSourceLabel || kickMeta?._source || 'cache local') : '',
       liveChannels: kickLive,
       allChannels: kickOficiais,
     },
@@ -2805,6 +3041,7 @@ function buildStrategySnapshot(routinesSnapOverride = null, { allowOnMini = fals
   };
 }
 
+let lastStrategyBroadcastAt = 0;
 function broadcastStrategyState(immediate = false, routinesSnapOverride = null) {
   if (IS_MINI || !mainWindow || mainWindow.isDestroyed()) return;
   if (immediate) {
@@ -2812,16 +3049,20 @@ function broadcastStrategyState(immediate = false, routinesSnapOverride = null) 
       clearTimeout(strategyBroadcastTimer);
       strategyBroadcastTimer = null;
     }
+    lastStrategyBroadcastAt = Date.now();
     enviarParaUI('hub:strategy-state', buildStrategySnapshot(routinesSnapOverride));
     return;
   }
   if (strategyBroadcastTimer) return;
+  const minGap = lowPowerMode ? 8000 : 3500;
+  const waitMs = Math.max(500, minGap - (Date.now() - lastStrategyBroadcastAt));
   strategyBroadcastTimer = setTimeout(() => {
     strategyBroadcastTimer = null;
     if (mainWindow && !mainWindow.isDestroyed()) {
+      lastStrategyBroadcastAt = Date.now();
       enviarParaUI('hub:strategy-state', buildStrategySnapshot());
     }
-  }, 450);
+  }, waitMs);
 }
 
 function iniciarScanShinyEstrategico({ allowMini = false } = {}) {
@@ -2873,12 +3114,29 @@ function iniciarScanShinyEstrategico({ allowMini = false } = {}) {
   return { ok: true, queued: queue.length, accountId: accIdScan };
 }
 
-function broadcastRoutinesState() {
+let routinesBroadcastTimer = null;
+function broadcastRoutinesState(immediate = false) {
   if (IS_MINI) return;
-  const snap = buildCombinedRoutinesSnapshot();
-  enviarParaUI('hub:routines-state', snap);
-  broadcastStrategyState(false, snap);
-  enviarParaOverlay();
+  const runNow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const snap = buildCombinedRoutinesSnapshot();
+    enviarParaUI('hub:routines-state', snap);
+    broadcastStrategyState(false, snap);
+    enviarParaOverlay();
+  };
+  if (immediate) {
+    if (routinesBroadcastTimer) {
+      clearTimeout(routinesBroadcastTimer);
+      routinesBroadcastTimer = null;
+    }
+    runNow();
+    return;
+  }
+  if (routinesBroadcastTimer) return;
+  routinesBroadcastTimer = setTimeout(() => {
+    routinesBroadcastTimer = null;
+    runNow();
+  }, lowPowerMode ? 1200 : 450);
 }
 
 function broadcastBonusState() {
@@ -3277,6 +3535,25 @@ async function iniciarSlotKickEmbutido(slotIndex, slug, nome = '', showInsideDec
     });
     view.webContents.setUserAgent(limparUserAgent(view.webContents.getUserAgent()));
     view.webContents.setAudioMuted(true);
+    view.webContents.on('did-finish-load', () => {
+      if (kickVisibleSlot !== idx) {
+        view.webContents.insertCSS('*, *::before, *::after { animation: none !important; transition: none !important; }').catch(() => {});
+      }
+    });
+    view.webContents.on('did-fail-load', (_ev, code, _desc, failedUrl) => {
+      // Ignora cancelamentos normais (-3); recarrega 1x em falha de rede transitória
+      if (code === -3 || !slot.active || !slot.url) return;
+      const now = Date.now();
+      if (now - (slot.lastReloadAt || 0) < 25_000) return;
+      slot.lastReloadAt = now;
+      slot.error = `Falha de rede ao carregar Kick (${code}) — tentando reconectar...`;
+      broadcastBonusState();
+      setTimeout(() => {
+        if (slot.active && slot.view && !slot.view.webContents.isDestroyed() && slot.url) {
+          slot.view.webContents.loadURL(slot.url).catch(() => {});
+        }
+      }, 12_000);
+    });
     view.webContents.setWindowOpenHandler(({ url }) => {
       if (/kick\.com|cloudflare/i.test(String(url || ''))) {
         return {
@@ -3309,6 +3586,13 @@ async function iniciarSlotKickEmbutido(slotIndex, slug, nome = '', showInsideDec
   if (changedUrl) {
     slot.points = null;
     slot.planned = [];
+    slot.isLive = null;
+    slot.viewers = 0;
+    slot.videoPlaying = null;
+    slot.lastVideoTime = 0;
+    slot.videoStallCount = 0;
+    slot.startedAt = Date.now();
+    slot.lastPointsGainAt = Date.now();
     slot.view.webContents.loadURL(targetUrl).catch(() => {});
     if (cleanSlug && !IS_SMOKE) {
       setTimeout(() => {
@@ -3340,6 +3624,9 @@ async function consultarPontosKickC1Main() {
     });
     slot.points = r.points;
     slot.planned = r.planned || [];
+    if (typeof r.isLive === 'boolean') slot.isLive = r.isLive;
+    if (typeof r.videoPlaying === 'boolean') slot.videoPlaying = r.videoPlaying;
+    slot.viewers = Number(r.viewers) || slot.viewers || 0;
     slot.status = r.status || (r.ok ? 'concluido' : 'atencao');
     slot.error = r.error || null;
   }
@@ -3363,6 +3650,10 @@ function pararSlotKickEmbutido(slotIndex = null) {
     }
     slot.active = false;
     slot.url = '';
+    slot.isLive = null;
+    slot.viewers = 0;
+    slot.videoPlaying = null;
+    slot.videoStallCount = 0;
     slot.status = 'pendente';
     slot.error = null;
     if (kickVisibleSlot === idx) kickVisibleSlot = null;
@@ -3382,12 +3673,16 @@ async function abrirLiveKickC1(opts = {}) {
         : 'Kick habilitado somente na Conta 1 (C1).',
     };
   }
-  const c1Rt = getRoutineRuntime('c1');
-  const oficiais = Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [];
+  const merged = getMergedKickLivePartners();
+  const oficiais = merged.live.length ? merged.live : merged.all;
   const manualList = Array.isArray(opts.channels)
     ? opts.channels
     : (typeof opts === 'string' && opts ? [opts] : (routineSettings.kickManualChannels || []));
-  const chosen = twitchKick.selecionarCanaisKick2Lives({ manualSlugs: manualList, oficiais });
+  let chosen = twitchKick.selecionarCanaisKick2Lives({ manualSlugs: manualList, oficiais });
+  if (!chosen.length && merged.all.length) {
+    // Mesmo sem `aoVivo` prévio do jogo, abre o 1º parceiro conhecido para sondar a API da Kick e descobrir quem está ao vivo!
+    chosen = merged.all.slice(0, 1).map((o) => ({ slug: o.slug, nome: o.nome }));
+  }
 
   // Se nenhum canal foi encontrado ainda, abre slot 0 em kick.com para login/navegação dentro do Deck
   const targets = chosen.length ? chosen : [{ slug: '', nome: 'Kick (Login)' }];
@@ -3433,18 +3728,92 @@ function fecharLiveKickC1(slotIndex = null) {
   return pararSlotKickEmbutido(slotIndex);
 }
 
-async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = true } = {}) {
+async function descobrirParceirosKickAoVivoViaApi(forceProbe = false) {
+  if (IS_MINI || IS_SMOKE) return [];
+  const now = Date.now();
+  if (!forceProbe && now - kickDiscoveredLiveAt < 3 * 60_000 && kickDiscoveredLive.length >= 2) {
+    return kickDiscoveredLive;
+  }
+  const donor = kickSlots.find((s) => s.active && s.view && !s.view.webContents.isDestroyed());
+  if (!donor) return kickDiscoveredLive;
+  const merged = getMergedKickLivePartners();
+  const slugs = merged.all
+    .map((o) => o.slug)
+    .filter((sl) => sl && (kickOfflineUntilBySlug[sl] || 0) <= now);
+  if (!slugs.length) return kickDiscoveredLive;
+
+  const probed = await twitchKick.sondarCanaisKickAoVivo({
+    webContents: donor.view.webContents,
+    slugs,
+    maxLive: 6,
+  });
+  if (probed?.ok) {
+    for (const offSlug of probed.offline || []) {
+      kickOfflineUntilBySlug[offSlug] = now + 5 * 60_000;
+    }
+    if (Array.isArray(probed.live)) {
+      kickDiscoveredLive = probed.live;
+      kickDiscoveredLiveAt = now;
+      if (probed.live.length) kickPartnerSourceLabel = 'API Kick ao vivo';
+      for (const lv of probed.live) delete kickOfflineUntilBySlug[lv.slug];
+    }
+  }
+  return kickDiscoveredLive;
+}
+
+async function rotacionarSlotKick(slotIndex, reason = 'manual') {
+  const idx = Number(slotIndex) === 1 ? 1 : 0;
+  const slot = kickSlots[idx];
+  const prevSlug = String(slot?.channelSlug || '').trim().toLowerCase();
+  if (prevSlug) {
+    kickOfflineUntilBySlug[prevSlug] = Date.now() + 5 * 60_000;
+  }
+  await descobrirParceirosKickAoVivoViaApi(true);
+  const merged = getMergedKickLivePartners();
+  const otherSlug = String(kickSlots[idx === 0 ? 1 : 0]?.channelSlug || '').trim().toLowerCase();
+  const next = merged.live.find((o) => o.slug && o.slug !== prevSlug && o.slug !== otherSlug)
+    || merged.live.find((o) => o.slug && o.slug !== otherSlug);
+  if (!next) {
+    slot.error = `Nenhum outro parceiro Kick ao vivo encontrado agora (${reason}).`;
+    broadcastBonusState();
+    return { ok: false, error: slot.error, state: buildBonusSnapshot() };
+  }
+  await iniciarSlotKickEmbutido(idx, next.slug, next.nome || next.slug, kickVisibleSlot === idx);
+  kickC1State.error = null;
+  broadcastBonusState();
+  return { ok: true, slotIndex: idx, channelSlug: next.slug, state: buildBonusSnapshot() };
+}
+
+async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = true, forceDiscover = false } = {}) {
   if (IS_MINI || IS_SMOKE || !routineSettings.autoRedeemKickC1 || kickManuallyStopped) return false;
   if (!routines.podeUsarKickNaConta({ isMini: IS_MINI, accountId: 'c1' })) return false;
-  const c1Rt = getRoutineRuntime('c1');
-  const oficiais = Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [];
-  const liveOficiais = oficiais.filter((o) => o && o.ativo !== false && o.aoVivo && (o.slug || o.login));
-  const liveSet = new Set(liveOficiais.map((o) => String(o.slug || o.login).trim().toLowerCase()));
-  const manual = Array.isArray(routineSettings.kickManualChannels) ? routineSettings.kickManualChannels : ['', ''];
 
   const cleanSlug = (s) => String(s || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?kick\.com\//i, '').replace(/[/?#].*$/, '');
+  const manual = Array.isArray(routineSettings.kickManualChannels) ? routineSettings.kickManualChannels : ['', ''];
   const anyActiveNow = kickSlots.some((s) => s.active && s.view && !s.view.webContents.isDestroyed());
   if (!anyActiveNow && !allowStartWhenEmpty) return false;
+
+  let merged = getMergedKickLivePartners();
+  if (merged.meta?._source) kickPartnerSourceLabel = merged.meta._source;
+
+  // Se ainda não temos 2 canais confirmados AO VIVO e nenhuma live aberta (ex: C1 no Mini-PC ou recém-iniciado),
+  // abre slot 0 em um parceiro conhecido para sondar a API da Kick e descobrir quem está AO VIVO agora!
+  const hasManualOnly = Boolean(cleanSlug(manual[0]) && cleanSlug(manual[1]));
+  if (!hasManualOnly && merged.live.length < 2) {
+    if (!anyActiveNow && merged.all.length) {
+      const seed = merged.all.find((o) => (kickOfflineUntilBySlug[o.slug] || 0) <= Date.now()) || merged.all[0];
+      if (seed) {
+        await iniciarSlotKickEmbutido(0, seed.slug, seed.nome || seed.slug, false);
+        await new Promise((r) => setTimeout(r, 4500));
+      }
+    }
+    await descobrirParceirosKickAoVivoViaApi(forceDiscover || merged.live.length < 2);
+    merged = getMergedKickLivePartners();
+  }
+
+  const now = Date.now();
+  const liveOficiais = merged.live.filter((o) => o && o.slug && (kickOfflineUntilBySlug[o.slug] || 0) <= now);
+  const liveSet = new Set(liveOficiais.map((o) => o.slug));
 
   let changed = false;
   for (let i = 0; i < twitchKick.KICK_MAX_LIVES; i++) {
@@ -3463,19 +3832,17 @@ async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = true } = {}) {
       continue;
     }
 
-    // Se já está ativa num parceiro oficial AO VIVO, mantém sem interromper o farm de pontos
-    if (isAlive && curSlug && (liveSet.size === 0 || liveSet.has(curSlug))) {
+    // Se já está ativa num parceiro confirmado AO VIVO (e não marcado offline pelo probe), mantém sem interromper pontos
+    const curKnownOffline = slot.isLive === false || (curSlug && (kickOfflineUntilBySlug[curSlug] || 0) > now);
+    if (isAlive && curSlug && !curKnownOffline && (liveSet.size === 0 || liveSet.has(curSlug))) {
       continue;
     }
 
-    // Precisa iniciar (vazia após reiniciar o Deck) ou rotacionar (streamer ficou offline)
-    const nextPartner = liveOficiais.find((o) => {
-      const sl = cleanSlug(o.slug || o.login);
-      return sl && sl !== otherSlug;
-    });
+    // Precisa iniciar (vazia após abrir o Deck) ou rotacionar (streamer ficou offline)
+    const nextPartner = liveOficiais.find((o) => o.slug && o.slug !== otherSlug && o.slug !== curSlug)
+      || liveOficiais.find((o) => o.slug && o.slug !== otherSlug);
     if (nextPartner) {
-      const nextSlug = cleanSlug(nextPartner.slug || nextPartner.login);
-      await iniciarSlotKickEmbutido(i, nextSlug, nextPartner.nome || nextSlug, false);
+      await iniciarSlotKickEmbutido(i, nextPartner.slug, nextPartner.nome || nextPartner.slug, false);
       changed = true;
     }
   }
@@ -3484,15 +3851,20 @@ async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = true } = {}) {
     kickC1State.error = null;
     kickC1State.lastCheckAt = Date.now();
     broadcastBonusState();
+  } else if (!kickSlots.some((s) => s.active && s.view && !s.view.webContents.isDestroyed()) && !liveOficiais.length) {
+    kickC1State.status = 'atencao';
+    kickC1State.error = 'Nenhum parceiro oficial Kick encontrado ao vivo no momento (tentando novamente a cada 45s).';
+    broadcastBonusState();
   }
   return changed;
 }
 
 function temBonusKickAtivoNoJogoC1() {
-  const c1Rt = getRoutineRuntime('c1');
-  const b = c1Rt?.kick?.bonus;
+  const kickMeta = getC1KickMetadata();
+  const b = kickMeta?.bonus;
   if (!b || typeof b !== 'object') return false;
-  const nowServer = Date.now() - (Number(c1Rt.serverOffsetMs) || 0);
+  const c1Rt = getRoutineRuntime('c1');
+  const nowServer = Date.now() - (Number(c1Rt?.serverOffsetMs) || 0);
   const prefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs).kickBonuses;
   for (const key of prefs) {
     const ate = Number(b[key] || 0);
@@ -3526,8 +3898,12 @@ async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
   let lastStatus = 'pendente';
   let lastErr = null;
 
+  const slotsToRotate = [];
+  const manual = Array.isArray(routineSettings.kickManualChannels) ? routineSettings.kickManualChannels : ['', ''];
+
   for (const slot of activeSlots) {
     if (!slot.channelSlug) continue;
+    const prevPoints = slot.points;
     const res = await twitchKick.tentarResgateKickC1({
       webContents: slot.view.webContents,
       sessionRef: ses,
@@ -3539,7 +3915,50 @@ async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
       dryRun: false,
       silentIfBelowCost: !!opts.silentIfBelowCost,
     });
-    if (res.points != null) slot.points = res.points;
+    const nowSlot = Date.now();
+    if (res.points != null) {
+      if (prevPoints == null || res.points > prevPoints) {
+        slot.lastPointsGainAt = nowSlot;
+      }
+      slot.points = res.points;
+    }
+    if (typeof res.isLive === 'boolean') slot.isLive = res.isLive;
+    if (typeof res.videoPlaying === 'boolean') slot.videoPlaying = res.videoPlaying;
+    slot.viewers = Number(res.viewers) || slot.viewers || 0;
+
+    // Watchdog de live offline ou vídeo travado (apenas quando não é canal manual fixo)
+    const isManualSlot = Boolean(String(manual[slot.index] || '').trim());
+    if (res.isLive === false) {
+      kickOfflineUntilBySlug[slot.channelSlug] = nowSlot + 5 * 60_000;
+      if (!isManualSlot && routineSettings.autoRedeemKickC1) {
+        slotsToRotate.push({ idx: slot.index, reason: 'streamer ficou offline' });
+      }
+    } else if (res.isLive === true) {
+      const vt = Number(res.videoTime) || 0;
+      if (res.videoPlaying === false || (vt > 0 && Math.abs(vt - (slot.lastVideoTime || 0)) < 0.05)) {
+        slot.videoStallCount = (slot.videoStallCount || 0) + 1;
+        if (slot.videoStallCount >= 3 && nowSlot - (slot.lastReloadAt || 0) > 180_000 && slot.view && !slot.view.webContents.isDestroyed()) {
+          slot.videoStallCount = 0;
+          slot.lastReloadAt = nowSlot;
+          slot.view.webContents.reload();
+        }
+      } else {
+        slot.videoStallCount = 0;
+        slot.lastVideoTime = vt;
+      }
+      // Se passou 25 min sem ganhar 1 ponto (e sem erro de login/CAPTCHA), troca para outro parceiro ao vivo
+      if (
+        !isManualSlot
+        && routineSettings.autoRedeemKickC1
+        && !res.error
+        && (slot.points || 0) < 200
+        && slot.lastPointsGainAt > 0
+        && nowSlot - slot.lastPointsGainAt > 25 * 60_000
+      ) {
+        slotsToRotate.push({ idx: slot.index, reason: 'sem ganho de pontos há 25m' });
+      }
+    }
+
     slot.status = res.status || (res.ok ? 'concluido' : 'falha');
     slot.error = res.error || null;
     if (res.ok) anyOk = true;
@@ -3578,13 +3997,18 @@ async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
   // Garante resgate imediato caso algum outro canal já tenha >= 200 pts acumulados
   if (opts.sweepOtherPartners && activeSlots.length) {
     const donorWc = activeSlots[0].view.webContents;
-    const c1Rt = getRoutineRuntime('c1');
+    const mergedSweep = getMergedKickLivePartners();
     const openSlugs = new Set(activeSlots.map((s) => String(s.channelSlug || '').toLowerCase()).filter(Boolean));
-    const extraPartners = (Array.isArray(c1Rt?.kick?.oficiais) ? c1Rt.kick.oficiais : [])
-      .filter((o) => o && o.ativo !== false && o.aoVivo)
-      .map((o) => String(o.slug || o.login || '').trim().toLowerCase())
-      .filter((sl) => sl && !openSlugs.has(sl))
-      .slice(0, 8);
+    const sweepPool = [...mergedSweep.live, ...mergedSweep.all];
+    const seenSweep = new Set(openSlugs);
+    const extraPartners = [];
+    for (const o of sweepPool) {
+      const sl = String(o?.slug || o?.login || '').trim().toLowerCase();
+      if (!sl || seenSweep.has(sl)) continue;
+      seenSweep.add(sl);
+      extraPartners.push(sl);
+      if (extraPartners.length >= 12) break;
+    }
     lastKickPartnerSweepAt = Date.now();
 
     for (const extraSlug of extraPartners) {
@@ -3629,6 +4053,11 @@ async function resgatarKickC1Main(accountId = 'c1', opts = {}) {
         delete redeemLedger[k];
       }
     }
+  }
+
+  // Rotaciona automaticamente slots detectados offline ou travados sem ganho de pontos
+  for (const rot of slotsToRotate) {
+    await rotacionarSlotKick(rot.idx, rot.reason).catch(() => {});
   }
 
   kickC1State.lastRedeemAt = Date.now();
@@ -4226,6 +4655,10 @@ function atualizarTelemetriaConta(acc, type, payload) {
       t.farmSession.startXp = Number(t.player.xp) || 0;
       t.farmSession.startGold = Number(t.player.gold) || 0;
       t.farmSession.startLevel = Number(t.player.level) || 0;
+      t.farmSession.xpSamples = [];
+    }
+    if (t.player.nick && Number(t.player.xp) > 0) {
+      registrarAmostraXpSessao(t.farmSession, Number(t.player.xp), now);
     }
     if (typeof payload.ecoActive === 'boolean') {
       t.ecoActive = payload.ecoActive;
@@ -4316,11 +4749,15 @@ ipcMain.on('game:event', (ev, payload) => {
           ativo: p.ativo !== false,
           aoVivo: !!p.aoVivo,
         }));
-      fs.writeFileSync(
-        path.join(app.getPath('userData'), 'twitch-parceiros.json'),
-        JSON.stringify({ atualizadoEm: Date.now(), oficiais }, null, 2),
-        'utf8',
-      );
+      const sig = JSON.stringify(oficiais);
+      if (sig !== lastTwitchPartnersSig) {
+        lastTwitchPartnersSig = sig;
+        fs.promises.writeFile(
+          path.join(app.getPath('userData'), 'twitch-parceiros.json'),
+          JSON.stringify({ atualizadoEm: Date.now(), oficiais }),
+          'utf8',
+        ).catch(() => {});
+      }
     } catch {}
     return;
   }
@@ -4375,7 +4812,7 @@ ipcMain.on('game:event', (ev, payload) => {
       itemCatalog: Array.isArray(evData.itemCatalog) ? evData.itemCatalog : rt.itemCatalog,
       partyPokemons: Array.isArray(evData.partyPokemons) ? evData.partyPokemons : rt.partyPokemons,
       twitch: evData.twitch || null,
-      kick: !IS_MINI && acc.id === 'c1' ? (evData.kick || null) : null,
+      kick: acc.id === 'c1' ? (evData.kick || null) : null,
       updatedAt: Date.now(),
     });
     if (eventXpFarm.ALT_ACCOUNT_IDS.includes(acc.id) && evData.extBestXpSlug) {
@@ -4418,6 +4855,9 @@ ipcMain.on('game:event', (ev, payload) => {
       tickEventXpFarmMain();
     }
     if (!IS_MINI && acc.id === 'c1' && evData.kick) {
+      if (Array.isArray(evData.kick.oficiais) && evData.kick.oficiais.length) {
+        twitchKick.salvarCanaisParceirosKick(app.getPath('userData'), evData.kick.oficiais);
+      }
       broadcastBonusState();
       if (routineSettings.autoRedeemKickC1 && !IS_SMOKE && !kickManuallyStopped && Array.isArray(evData.kick.oficiais) && evData.kick.oficiais.length) {
         const ativosKick = kickSlots.filter((s) => s.active && s.channelSlug && s.view && !s.view.webContents.isDestroyed()).length;
@@ -4755,7 +5195,24 @@ ipcMain.on('game:event', (ev, payload) => {
   ) {
     flushPendingMarketDeal(acc);
   }
-  if (!IS_MINI || payload?.type === 'ws-status' || payload?.type === 'player-state' || payload?.type === 'player-delta' || payload?.type === 'open-market-deal-result') {
+  const UI_GAME_EVENTS = new Set([
+    'ws-status',
+    'player-state',
+    'player-delta',
+    'pvp-packet',
+    'battle-events',
+    'market-packet',
+    'scan-sent',
+    'scan-skip',
+    'game-eco-state',
+    'mode-sync',
+    'open-market-deal-result',
+    'update-reloading',
+  ]);
+  const shouldForwardUi = IS_MINI
+    ? (payload?.type === 'ws-status' || payload?.type === 'player-state' || payload?.type === 'player-delta' || payload?.type === 'open-market-deal-result')
+    : UI_GAME_EVENTS.has(payload?.type);
+  if (shouldForwardUi) {
     enviarParaUI('hub:game-event', { accountId: acc.id, ...payload });
   }
 });
@@ -4961,6 +5418,9 @@ ipcMain.handle('hub:bonus-action', async (_ev, body = {}) => {
   }
   if (action === 'close-kick-c1') {
     return fecharLiveKickC1(body.slotIndex ?? null);
+  }
+  if (action === 'rotate-kick-slot') {
+    return rotacionarSlotKick(body.slotIndex ?? 0, 'manual');
   }
   if (action === 'check-kick-points') {
     return consultarPontosKickC1Main();
@@ -5644,7 +6104,9 @@ function getMobileAccessInfo(forceTailscale = false) {
   const net = lanBridge.getNetworkAddresses();
   const ips = Array.isArray(lanServerInfo?.ips) && lanServerInfo.ips.length ? lanServerInfo.ips : net.lanIps;
   const port = Number(lanServerInfo?.port) || lanPort;
-  const ts = IS_SMOKE ? { installed: false, online: false, ip: '', dnsName: '', serveActive: false } : lanBridge.detectTailscaleInfo(port, forceTailscale);
+  const ts = IS_SMOKE
+    ? { installed: false, online: false, ip: '', dnsName: '', serveActive: false }
+    : lanBridge.detectTailscaleInfo(port, forceTailscale, { nonBlocking: !forceTailscale });
   const urls = lanBridge.buildMobileUrls({
     port,
     lanIps: ips,
@@ -5878,19 +6340,45 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
           'strategy-fetch-item-offers',
           'open-market-deal',
         ]);
-        if (cmd && ALLOWED_REMOTE_CMDS.has(String(cmd)) && acc?.view && !acc.view.webContents.isDestroyed()) {
-          acc.view.webContents.send('game:command', String(cmd), args && typeof args === 'object' ? args : {});
-          return { ok: true, dispatched: String(cmd), accountId: acc.id };
+        if (cmd) {
+          const cmdStr = String(cmd);
+          if (!ALLOWED_REMOTE_CMDS.has(cmdStr)) {
+            return { ok: false, statusCode: 400, error: `Comando remoto não permitido: ${cmdStr}` };
+          }
+          if (!acc?.connected || !acc?.view || acc.view.webContents.isDestroyed()) {
+            return { ok: false, statusCode: 400, error: `${String(accountId || activeAccountId).toUpperCase()} está desconectada neste host.` };
+          }
+          if (!acc.telemetry?.wsReady && cmdStr !== 'toggle-game-eco' && cmdStr !== 'set-game-eco') {
+            return { ok: false, statusCode: 400, error: `${acc.id.toUpperCase()} está com WebSocket desconectado — tente recarregar primeiro.` };
+          }
+          if (cmdStr === 'toggle-game-eco') acc.autoEcoManualOff = !!acc.telemetry?.ecoActive;
+          else if (cmdStr === 'set-game-eco') acc.autoEcoManualOff = args?.active === false;
+          acc.view.webContents.send('game:command', cmdStr, args && typeof args === 'object' ? args : {});
+          return { ok: true, dispatched: cmdStr, accountId: acc.id };
         }
-        if (action === 'reclaim-session' && acc?.view && !acc.view.webContents.isDestroyed()) {
-          recarregarSessaoParaMini(acc);
+        if (action === 'reclaim-session') {
+          if (!acc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+          if (!acc.connected || !acc.view || acc.view.webContents.isDestroyed()) {
+            await conectarConta(acc.id, { makeActive: false, videoMode: 'headless', muted: true });
+          } else {
+            recarregarSessaoParaMini(acc);
+          }
           persistirEstadoContasConfig();
-        } else if (action === 'reload' && acc?.view && !acc.view.webContents.isDestroyed()) {
+        } else if (action === 'reload') {
+          if (!acc?.connected || !acc?.view || acc.view.webContents.isDestroyed()) {
+            return { ok: false, statusCode: 400, error: `${String(accountId || activeAccountId).toUpperCase()} está desconectada neste host.` };
+          }
           acc.view.webContents.reload();
-        } else if (action === 'toggle-eco' && acc?.view && !acc.view.webContents.isDestroyed()) {
+        } else if (action === 'toggle-eco') {
+          if (!acc?.connected || !acc?.view || acc.view.webContents.isDestroyed()) {
+            return { ok: false, statusCode: 400, error: `${String(accountId || activeAccountId).toUpperCase()} está desconectada neste host.` };
+          }
           acc.autoEcoManualOff = !!acc.telemetry?.ecoActive;
           acc.view.webContents.send('game:command', 'toggle-game-eco', {});
-        } else if (action === 'set-eco' && acc?.view && !acc.view.webContents.isDestroyed()) {
+        } else if (action === 'set-eco') {
+          if (!acc?.connected || !acc?.view || acc.view.webContents.isDestroyed()) {
+            return { ok: false, statusCode: 400, error: `${String(accountId || activeAccountId).toUpperCase()} está desconectada neste host.` };
+          }
           acc.autoEcoManualOff = active === false;
           acc.view.webContents.send('game:command', 'set-game-eco', { active: active !== false });
         } else if ((action === 'video-headless' || action === 'video-normal') && acc) {
@@ -6034,6 +6522,17 @@ async function sincronizarMiniPcEmSegundoPlano() {
       remoteMiniRoutines = r;
       remoteMiniOnline = true;
       remoteMiniLastSyncAt = Date.now();
+      const remC1Kick = Array.isArray(r.accounts) ? r.accounts.find((a) => a && a.id === 'c1')?.kickMeta : null;
+      if (remC1Kick && Array.isArray(remC1Kick.oficiais) && remC1Kick.oficiais.length) {
+        twitchKick.salvarCanaisParceirosKick(app.getPath('userData'), remC1Kick.oficiais);
+        broadcastBonusState();
+        if (routineSettings.autoRedeemKickC1 && !kickManuallyStopped) {
+          const ativosKick = kickSlots.filter((s) => s.active && s.channelSlug && s.view && !s.view.webContents.isDestroyed()).length;
+          if (ativosKick < twitchKick.KICK_MAX_LIVES) {
+            setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 2000);
+          }
+        }
+      }
       avaliarAlertasSaudeMiniPc(r);
       broadcastRoutinesState();
       syncEventXpWithMiniLan().catch(() => {});
@@ -6124,8 +6623,16 @@ function buildMobileState() {
   const marketSnap = buildMobileMarketSnapshot(strategySnap);
   const eventXpSnap = buildCombinedEventXpSnapshot();
   const autoSellSnap = getAllAutoSellSnapshot();
+  const remAutoSellSummary = !IS_MINI && remoteMiniRoutines?.autoSellSummary && typeof remoteMiniRoutines.autoSellSummary === 'object'
+    ? remoteMiniRoutines.autoSellSummary
+    : null;
   const autoSellSummary = {};
   for (const id of autosell.ALLOWED_AUTOSELL_ACCOUNTS) {
+    const locAcc = accounts.get(id);
+    if (!IS_MINI && !locAcc?.connected && remAutoSellSummary?.[id]) {
+      autoSellSummary[id] = { ...remAutoSellSummary[id] };
+      continue;
+    }
     const e = autoSellSnap?.accounts?.[id];
     if (e) {
       autoSellSummary[id] = {
@@ -6337,7 +6844,23 @@ async function handleMobileAction(body = {}) {
 
   if (action === 'select-hunt') {
     if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
-    const slug = String(body?.slug || '').trim();
+    let slug = String(body?.slug || '').trim();
+    if (slug === '__outland__' || slug === 'outland_1') {
+      const catalog = huntsCatalogCache.length >= (remoteMiniEventXp?.huntsCatalog?.length || 0)
+        ? huntsCatalogCache
+        : (remoteMiniEventXp?.huntsCatalog || []);
+      const isOutlandHunt = (s) => {
+        if (!s) return false;
+        const h = catalog.find((x) => x && x.slug === s);
+        return h ? String(h.area || h.regiao || '').toLowerCase() === 'outland' : /^(outland|brave|tribal|ancient|war|furious|enigmatic|charged|magnetic|evil|freezing|psy|heavy)_/i.test(s);
+      };
+      const cfgHome = String(eventXpConfig.accounts?.[accId]?.homeHuntSlug || '').trim();
+      const remHome = String(eventXpRememberedHome?.[accId] || '').trim();
+      const catOut = catalog.find((h) => h && h.slug && String(h.area || h.regiao || '').toLowerCase() === 'outland');
+      slug = (isOutlandHunt(cfgHome) ? cfgHome : '')
+        || (isOutlandHunt(remHome) ? remHome : '')
+        || (catOut ? String(catOut.slug) : 'brave_blastoise');
+    }
     if (!slug || !/^[a-z0-9_-]{2,48}$/i.test(slug)) {
       return { ok: false, statusCode: 400, error: 'Zona/slug inválido.' };
     }
@@ -6367,12 +6890,44 @@ async function handleMobileAction(body = {}) {
     if (!autosell.ehContaPermitidaAutoVenda(targetAcc)) {
       return { ok: false, statusCode: 400, error: 'Auto-Venda Outland é permitida apenas em C2 e C3.' };
     }
-    const sub = String(body?.subAction || 'sync');
-    if (!['toggle-enabled', 'sync', 'step-now'].includes(sub)) {
+    const rawSub = String(body?.subAction || 'sync');
+    if (!['toggle-enabled', 'sync', 'step', 'step-now'].includes(rawSub)) {
       return { ok: false, statusCode: 400, error: 'Ação de Auto-Venda inválida.' };
     }
+    const sub = rawSub === 'step-now' ? 'step' : rawSub;
+    const locAcc = accounts.get(targetAcc);
+    if (!IS_MINI && !locAcc?.connected && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const remRes = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/autosell', 'POST', { action: sub, accountId: targetAcc });
+      if (remRes?.ok && remRes.accounts?.[targetAcc]) {
+        const e = remRes.accounts[targetAcc];
+        if (!remoteMiniRoutines) remoteMiniRoutines = {};
+        if (!remoteMiniRoutines.autoSellSummary) remoteMiniRoutines.autoSellSummary = {};
+        remoteMiniRoutines.autoSellSummary[targetAcc] = {
+          enabled: !!e.rule?.enabled,
+          usedSlots: Array.isArray(e.myListings) ? e.myListings.length : 0,
+          eligibleCount: Array.isArray(e.eligible) ? e.eligible.length : 0,
+          startPrice: e.rule?.startPrice || 50_000_000,
+          floorPrice: e.rule?.floorPrice || 5_000_000,
+        };
+      }
+      return {
+        ok: !!remRes?.ok,
+        confirmed: !!remRes?.ok && sub === 'toggle-enabled',
+        pending: !!remRes?.ok && sub !== 'toggle-enabled',
+        message: remRes?.ok ? `Auto-Venda ${targetAcc.toUpperCase()} (Mini-PC): ação "${sub}" enviada.` : (remRes?.error || 'Falha ao falar com Mini-PC.'),
+        error: remRes?.error || null,
+        state: buildMobileState(),
+      };
+    }
     const r = await handleAutoSellAction({ action: sub, accountId: targetAcc });
-    return { ok: r?.ok !== false, message: `Auto-Venda ${targetAcc.toUpperCase()}: ação "${sub}" enviada.`, error: r?.error || null, state: buildMobileState() };
+    return {
+      ok: r?.ok !== false,
+      confirmed: r?.ok !== false && sub === 'toggle-enabled',
+      pending: r?.ok !== false && sub !== 'toggle-enabled',
+      message: r?.ok !== false ? `Auto-Venda ${targetAcc.toUpperCase()}: ação "${sub}" enviada.` : (r?.error || 'Falha na Auto-Venda.'),
+      error: r?.error || null,
+      state: buildMobileState(),
+    };
   }
 
   if (action === 'strategy-set-config') {
@@ -6410,8 +6965,8 @@ async function handleMobileAction(body = {}) {
     const target = obterContaConectadaParaMercado('c1');
     if (!target) {
       if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
-        await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/command', 'POST', { accountId: 'c2', cmd: 'flip-fetch-items', args: { minGapMs: 2500 } });
-        return { ok: true, pending: true, message: 'Sincronização de mercado enviada ao Mini-PC.', state: buildMobileState() };
+        const remRes = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/mobile/action', 'POST', { action: 'market-sync-items' }, 8000);
+        return { ok: !!remRes?.ok, pending: !!remRes?.ok, message: remRes?.ok ? (remRes.message || 'Sincronização de mercado enviada ao Mini-PC.') : (remRes?.error || 'Nenhuma conta conectada no Mini-PC para sincronizar mercado.'), error: remRes?.error || null, state: buildMobileState() };
       }
       return { ok: false, error: 'Nenhuma conta online com WebSocket pronto para consultar market.itens.' };
     }
@@ -6431,13 +6986,24 @@ async function handleMobileAction(body = {}) {
   }
 
   if (action === 'market-scan-shiny') {
+    const target = obterContaConectadaParaMercado('c1');
+    if (!target && !IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const remRes = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/mobile/action', 'POST', { action: 'market-scan-shiny' }, 8000);
+      return { ok: !!remRes?.ok, pending: !!remRes?.ok, message: remRes?.ok ? (remRes.message || 'Varredura Shiny iniciada no Mini-PC.') : (remRes?.error || 'Nenhuma conta conectada no Mini-PC.'), error: remRes?.error || null, state: buildMobileState() };
+    }
     const r = iniciarScanShinyEstrategico({ allowMini: true });
     return { ...r, pending: !!r.ok, message: r.ok ? `Varrendo ${r.queued} espécies Shiny Farmers via ${(r.accountId || 'c1').toUpperCase()} (somente alerta)...` : r.error, state: buildMobileState() };
   }
 
   if (action === 'market-scan-radar') {
     const target = obterContaConectadaParaMercado('c1');
-    if (!target) return { ok: false, error: 'Nenhuma conta conectada para varrer a vitrine.' };
+    if (!target) {
+      if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+        const remRes = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/mobile/action', 'POST', { action: 'market-scan-radar', busca: body?.busca, moeda: body?.moeda, soShiny: body?.soShiny }, 8000);
+        return { ok: !!remRes?.ok, pending: !!remRes?.ok, message: remRes?.ok ? (remRes.message || 'Varredura da vitrine iniciada no Mini-PC.') : (remRes?.error || 'Nenhuma conta conectada no Mini-PC.'), error: remRes?.error || null, state: buildMobileState() };
+      }
+      return { ok: false, error: 'Nenhuma conta conectada para varrer a vitrine.' };
+    }
     target.view.webContents.send('game:command', 'flip-fetch-listings', {
       busca: String(body?.busca || '').trim().slice(0, 40),
       moeda: body?.moeda === 'orb' ? 'orb' : 'gold',
@@ -6978,6 +7544,7 @@ ipcMain.handle('hub:save-config', (_ev, dados) => {
 ipcMain.handle('hub:autosell-get-state', () => getAllAutoSellSnapshot());
 ipcMain.handle('hub:autosell-action', (_ev, payload) => handleAutoSellAction(payload));
 ipcMain.handle('hub:load-pokedex', () => getPokedexMap());
+ipcMain.handle('hub:load-flip-catalog', () => getFlipCatalogData());
 ipcMain.handle('hub:open-devtools', () => {
   const cur = getAccount(activeAccountId);
   if (cur?.view && !cur.view.webContents.isDestroyed()) {
@@ -7103,7 +7670,8 @@ app.whenReady().then(async () => {
   if (typeof cfg?.lanToken === 'string' && cfg.lanToken.length >= 8) lanToken = cfg.lanToken;
   else lanToken = lanBridge.generateToken();
   if (typeof cfg?.lanPort === 'number') lanPort = cfg.lanPort;
-  if (typeof cfg?.lanEnabled === 'boolean') lanEnabled = cfg.lanEnabled;
+  if (IS_MINI) lanEnabled = true;
+  else if (typeof cfg?.lanEnabled === 'boolean') lanEnabled = cfg.lanEnabled;
 
   if (typeof cfg?.miniEndpoint === 'string' && cfg.miniEndpoint.trim() && typeof cfg?.miniToken === 'string' && cfg.miniToken.trim()) {
     remoteMiniConfig = { endpoint: cfg.miniEndpoint.trim(), token: cfg.miniToken.trim() };
@@ -7123,11 +7691,15 @@ app.whenReady().then(async () => {
   if (lanEnabled) {
     await iniciarOuPararLanServer(true, IS_SMOKE ? 0 : lanPort);
     persistirEstadoContasConfig();
-    if (IS_MINI && lanServerInfo.ok && !IS_SMOKE) {
-      const mob = getMobileAccessInfo(true);
-      const ip = lanServerInfo.ips?.[0] || '127.0.0.1';
-      const remoteTag = mob.remoteUrl ? ` | Externo Fixo (Tailscale): ${mob.remoteUrl}` : '';
-      console.log(`[PokeIdle Mini] LAN/Mobile ativo: http://${ip}:${lanServerInfo.port}/mobile${remoteTag} | Token: ${lanToken.slice(0, 4)}***`);
+    if (IS_MINI && !IS_SMOKE) {
+      if (lanServerInfo.ok) {
+        const mob = getMobileAccessInfo(true);
+        const ip = lanServerInfo.ips?.[0] || '127.0.0.1';
+        const remoteTag = mob.remoteUrl ? ` | Externo Fixo (Tailscale): ${mob.remoteUrl}` : '';
+        console.log(`[PokeIdle Mini] LAN/Mobile ativo: http://${ip}:${lanServerInfo.port}/mobile${remoteTag} | Token: ${lanToken.slice(0, 4)}***`);
+      } else {
+        console.error(`[PokeIdle Mini] ERRO ao iniciar servidor LAN/Mobile na porta ${lanPort}: ${lanServerInfo.error || 'falha desconhecida'}`);
+      }
     }
   }
 
@@ -7150,7 +7722,7 @@ app.whenReady().then(async () => {
   });
 
   mainWindow.on('close', () => {
-    persistirEstadoContasConfig();
+    persistirEstadoContasConfig(true);
     encerrarJanelasEViewsSecundarias();
   });
   mainWindow.on('closed', () => {
@@ -7166,9 +7738,9 @@ app.whenReady().then(async () => {
       sincronizarMiniPcEmSegundoPlano().catch(() => {});
     }, 30_000);
   }
-  if (!IS_SMOKE && IS_MINI && !miniCacheTrimTimer) {
-    // Limpa apenas cache HTTP a cada 15 min no Mini-PC (mantém sessões/localStorage 100% intactos)
-    miniCacheTrimTimer = setInterval(() => { limparCacheHttpParticoes().catch(() => {}); }, 15 * 60_000);
+  if (!IS_SMOKE && !miniCacheTrimTimer) {
+    // Limpa apenas cache HTTP periodicamente (15 min no Mini-PC, 45 min no PC Principal — sessões/cookies ficam 100% intactos)
+    miniCacheTrimTimer = setInterval(() => { limparCacheHttpParticoes().catch(() => {}); }, IS_MINI ? 15 * 60_000 : 45 * 60_000);
   }
   if (!IS_SMOKE && !autoSellTickTimer) {
     autoSellTickTimer = setInterval(tickAutoSellMain, IS_MINI ? 10_000 : 5000);
@@ -7199,7 +7771,7 @@ app.whenReady().then(async () => {
   if (!IS_SMOKE && !IS_MINI && !kickAutoRedeemTimer) {
     // Auto-inicia/rotaciona as 2 lives Kick (C1), verifica pontos a cada 45s e resgata assim que bater 200 pts
     kickAutoRedeemTimer = setInterval(() => { tickAutoResgateKickC1().catch(() => {}); }, 45_000);
-    setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 12_000);
+    setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 7_000);
   }
   if (!IS_SMOKE && !IS_MINI && !pvpMonitorTimer) {
     if (typeof cfg?.trackerNick === 'string' && cfg.trackerNick.trim()) {
@@ -7450,9 +8022,18 @@ app.on('before-quit', (ev) => {
     }
     limparTimerEscolhaTorre(rt);
   }
+  if (routinesBroadcastTimer) {
+    clearTimeout(routinesBroadcastTimer);
+    routinesBroadcastTimer = null;
+  }
+  if (autoSellBroadcastTimer) {
+    clearTimeout(autoSellBroadcastTimer);
+    autoSellBroadcastTimer = null;
+  }
   if (flipServiceInstance) {
     flipServiceInstance.flushDiskCache();
   }
+  flushConfigSalvaSync();
   if (eventXpTickTimer) {
     clearInterval(eventXpTickTimer);
     eventXpTickTimer = null;

@@ -39,6 +39,17 @@ const CANAIS_PARCEIROS_PADRAO = [
   'lucash1', 'brunoribeiro', 'gustavow1', 'pedrohenrique', 'rafagames', 'zeca_pagodinho',
 ];
 
+// Fallback de parceiros oficiais da Kick no PokeIdle caso C1 ainda não tenha sincronizado kick.oficiais (ex: C1 no Mini-PC)
+const CANAIS_KICK_PARCEIROS_PADRAO = [
+  'yetz', 'axt', 'biscoitao', 'rodil', 'patopapao2', 'tftoddy',
+  'denissnider', 'cogu', 'clovaobengalalol', 'ayellol',
+  'kennzy', 'baiano', 'minerva', 'brtt', 'takeshi', 'jukes', 'yoda', 'rakin', 'kami',
+];
+
+// Recompensa de outro jogo nunca pode ser resgatada como bônus PokeIdle (ex: "+10% XP no LoL Idle (1h)")
+const RE_OUTRO_JOGO_KICK = /\blol\b|lol\s*idle|lolidle|league\s*of\s*legends|tibia|valorant|minecraft|ragnarok|mu\s*online|dofus|runescape|habbo|roblox|fortnite|cs2|csgo|dota|\btft\b|genshin|honkai|free\s*fire|gta|fivem|albion|diablo|path\s*of\s*exile/i;
+const RE_POKEIDLE_KICK = /poke\s*idle|pok[eé]/i;
+
 const RECOMPENSA_SECRET_LURE_1H = {
   id: 'secret_lure_1h',
   bonusKey: 'secret_lure',
@@ -127,14 +138,26 @@ function selecionarAlvosKick({
   let saldoRest = Math.max(0, Number(balance) || 0);
 
   const candidates = (Array.isArray(rewards) ? rewards : [])
-    .filter((r) => r && r.id && r.is_enabled !== false && !r.is_paused && !r.is_user_input_required && Number(r.cost) > 0)
+    .filter((r) => {
+      if (!r || !r.id || r.is_enabled === false || r.is_paused || r.is_user_input_required) return false;
+      if (r.is_in_stock === false) return false;
+      if (r.global_limit_remaining != null && Number(r.global_limit_remaining) <= 0) return false;
+      const cost = Number(r.cost) || 0;
+      if (!(cost > 0)) return false;
+      return true;
+    })
     .map((r) => ({
       id: String(r.id),
       title: String(r.title || ''),
       cost: Number(r.cost) || 0,
       matchedBonus: textoBateBonusKick(r.title || '', allowed),
     }))
-    .filter((r) => !!r.matchedBonus);
+    .filter((r) => {
+      if (!r.matchedBonus) return false;
+      // Bloqueia recompensas baratas de outros jogos/brincadeiras (ex: 20 pts XP) que não mencionem PokeIdle
+      if (r.matchedBonus.id === 'xp' && r.cost < 100 && !RE_POKEIDLE_KICK.test(r.title)) return false;
+      return true;
+    });
 
   // Para cada tipo de bônus selecionado, prioriza o maior pacote que cabe no saldo (ex: 3h/5h/10h antes de 1h)
   const chosen = [];
@@ -179,6 +202,10 @@ function normalizarBonusPrefs(raw) {
 
 function textoBateBonusKick(texto, allowedKickIds = DEFAULT_BONUS_PREFS.kickBonuses) {
   const txt = String(texto || '');
+  if (!txt.trim()) return null;
+  if (RE_OUTRO_JOGO_KICK.test(txt) && !RE_POKEIDLE_KICK.test(txt)) {
+    return null;
+  }
   const allowed = new Set(Array.isArray(allowedKickIds) ? allowedKickIds : []);
   for (const item of KICK_BONUS_CATALOGO) {
     if (allowed.has(item.id) && item.pattern.test(txt)) {
@@ -186,6 +213,53 @@ function textoBateBonusKick(texto, allowedKickIds = DEFAULT_BONUS_PREFS.kickBonu
     }
   }
   return null;
+}
+
+function carregarCanaisParceirosKick(userDataDir, liveOficiais = []) {
+  const map = new Map();
+  const push = (rawSlug, nome = '', aoVivo = false) => {
+    const slug = String(rawSlug || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?kick\.com\//i, '').replace(/[/?#].*$/, '');
+    if (!slug) return;
+    const prev = map.get(slug);
+    if (!prev) {
+      map.set(slug, { slug, nome: nome || slug, ativo: true, aoVivo: !!aoVivo });
+    } else if (aoVivo && !prev.aoVivo) {
+      prev.aoVivo = true;
+      if (nome) prev.nome = nome;
+    }
+  };
+
+  for (const o of Array.isArray(liveOficiais) ? liveOficiais : []) {
+    if (o && o.ativo !== false) push(o.slug || o.login, o.nome || o.slug, !!o.aoVivo);
+  }
+  if (userDataDir) {
+    try {
+      const p = path.join(userDataDir, 'kick-parceiros.json');
+      if (fs.existsSync(p)) {
+        const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+        for (const o of Array.isArray(data?.oficiais) ? data.oficiais : []) {
+          if (o && o.ativo !== false) push(o.slug || o.login, o.nome || o.slug, false);
+        }
+      }
+    } catch {}
+  }
+  for (const slug of CANAIS_KICK_PARCEIROS_PADRAO) push(slug, slug, false);
+  return [...map.values()];
+}
+
+function salvarCanaisParceirosKick(userDataDir, oficiais = []) {
+  if (!userDataDir || !Array.isArray(oficiais) || !oficiais.length) return;
+  const clean = oficiais
+    .filter((o) => o && o.ativo !== false && (o.slug || o.login))
+    .map((o) => ({
+      slug: String(o.slug || o.login).trim().toLowerCase(),
+      nome: String(o.nome || o.slug || o.login),
+      ativo: true,
+      aoVivo: !!o.aoVivo,
+    }));
+  if (!clean.length) return;
+  const p = path.join(userDataDir, 'kick-parceiros.json');
+  fs.promises.writeFile(p, JSON.stringify({ atualizadoEm: Date.now(), oficiais: clean }), 'utf8').catch(() => {});
 }
 
 function selecionarCanaisKick2Lives({ manualSlugs = [], oficiais = [] } = {}) {
@@ -567,9 +641,10 @@ async function tentarResgateKickC1({
       if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
 
       const slug = encodeURIComponent(${JSON.stringify(canal)});
-      const [rRew, rPts] = await Promise.all([
+      const [rRew, rPts, rCh] = await Promise.all([
         fetch('/api/v2/channels/' + slug + '/rewards', { credentials: 'include', headers }),
         fetch('/api/v2/channels/' + slug + '/points', { credentials: 'include', headers }),
+        fetch('/api/v2/channels/' + slug, { credentials: 'include', headers }).catch(() => null),
       ]);
 
       if (rPts.status === 403 || rRew.status === 403) {
@@ -580,6 +655,28 @@ async function tentarResgateKickC1({
       }
       const dRew = await rRew.json().catch(() => null);
       const dPts = await rPts.json().catch(() => null);
+      const dCh = rCh && rCh.ok ? await rCh.json().catch(() => null) : null;
+      const isLive = dCh ? Boolean(dCh.livestream && dCh.livestream.is_live !== false) : null;
+      const viewers = Number(dCh?.livestream?.viewer_count || 0) || 0;
+
+      let videoPlaying = null;
+      let videoPaused = null;
+      let videoTime = 0;
+      const onOwnChannelPage = String(location.pathname || '').toLowerCase().includes('/' + ${JSON.stringify(canal)});
+      if (onOwnChannelPage) {
+        const vid = document.querySelector('video');
+        if (vid) {
+          if (vid.paused && isLive !== false) {
+            try { vid.muted = true; vid.play().catch(() => {}); } catch {}
+          }
+          videoPaused = !!vid.paused;
+          videoTime = Number(vid.currentTime || 0) || 0;
+          videoPlaying = !vid.paused && vid.readyState >= 2;
+        } else {
+          videoPlaying = false;
+        }
+      }
+
       const rewards = Array.isArray(dRew?.data) ? dRew.data : (Array.isArray(dRew) ? dRew : []);
       const pointsRaw = dPts?.data?.points ?? dPts?.data?.balance ?? dPts?.points ?? dPts?.balance ?? dPts?.data ?? 0;
       const points = Number(pointsRaw);
@@ -587,6 +684,11 @@ async function tentarResgateKickC1({
         ok: rRew.ok && rPts.ok,
         ptsStatus: rPts.status,
         rewStatus: rRew.status,
+        isLive,
+        viewers,
+        videoPlaying,
+        videoPaused,
+        videoTime,
         points: Number.isFinite(points) ? points : 0,
         rewards: rewards.map((x) => ({
           id: x.id,
@@ -640,6 +742,14 @@ async function tentarResgateKickC1({
       nowMs,
     });
 
+    const liveMeta = {
+      isLive: typeof probe.isLive === 'boolean' ? probe.isLive : null,
+      viewers: Number(probe.viewers) || 0,
+      videoPlaying: typeof probe.videoPlaying === 'boolean' ? probe.videoPlaying : null,
+      videoPaused: typeof probe.videoPaused === 'boolean' ? probe.videoPaused : null,
+      videoTime: Number(probe.videoTime) || 0,
+    };
+
     if (dryRun) {
       return {
         ok: true,
@@ -647,6 +757,7 @@ async function tentarResgateKickC1({
         points: balance,
         rewardsCount: rewards.length,
         planned: alvos.map((a) => `${a.title} (${a.cost} pts)`),
+        ...liveMeta,
         error: null,
         results: [],
       };
@@ -663,6 +774,7 @@ async function tentarResgateKickC1({
         ok: true,
         status: 'pendente',
         points: balance,
+        ...liveMeta,
         error: null,
         results: silentIfBelowCost ? [] : [{
           accountId: 'c1',
@@ -747,6 +859,7 @@ async function tentarResgateKickC1({
       ok: anySuccess && !firstErr,
       status: anySuccess ? (firstErr ? 'atencao' : 'concluido') : (results[0]?.status || 'falha'),
       points: currentBalance,
+      ...liveMeta,
       error: firstErr || (anySuccess ? null : 'Falha ao resgatar bônus Kick.'),
       results,
     };
@@ -761,6 +874,54 @@ async function tentarResgateKickC1({
   }
 }
 
+/**
+ * Sonda na origem kick.com quais parceiros da lista estão realmente AO VIVO agora (/api/v2/channels/:slug).
+ * Útil quando C1 está no Mini-PC ou quando a lista kick.oficiais do jogo está desatualizada.
+ */
+async function sondarCanaisKickAoVivo({ webContents, slugs = [], maxLive = 6 } = {}) {
+  if (!webContents || webContents.isDestroyed()) return { ok: false, live: [], offline: [] };
+  const clean = [...new Set((Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 18);
+  if (!clean.length) return { ok: true, live: [], offline: [] };
+  try {
+    const res = await webContents.executeJavaScript(`(async () => {
+      const slugs = ${JSON.stringify(clean)};
+      const live = [];
+      const offline = [];
+      for (let i = 0; i < slugs.length; i += 4) {
+        const batch = slugs.slice(i, i + 4);
+        const rows = await Promise.all(batch.map(async (slug) => {
+          try {
+            const r = await fetch('/api/v2/channels/' + encodeURIComponent(slug), { credentials: 'include', headers: { Accept: 'application/json' } });
+            if (!r.ok) return { slug, ok: false };
+            const d = await r.json().catch(() => null);
+            const isLive = Boolean(d?.livestream && d.livestream.is_live !== false);
+            return {
+              slug,
+              ok: true,
+              isLive,
+              nome: String(d?.user?.username || slug),
+              viewers: Number(d?.livestream?.viewer_count || 0) || 0,
+            };
+          } catch {
+            return { slug, ok: false };
+          }
+        }));
+        for (const row of rows) {
+          if (!row.ok) continue;
+          if (row.isLive) live.push({ slug: row.slug, nome: row.nome, ativo: true, aoVivo: true, viewers: row.viewers });
+          else offline.push(row.slug);
+        }
+        if (live.length >= ${Math.max(2, Number(maxLive) || 6)}) break;
+      }
+      live.sort((a, b) => (b.viewers || 0) - (a.viewers || 0));
+      return { ok: true, live, offline };
+    })()`, true);
+    return res && typeof res === 'object' ? res : { ok: false, live: [], offline: [] };
+  } catch {
+    return { ok: false, live: [], offline: [] };
+  }
+}
+
 module.exports = {
   SLOT_TO_ACC,
   ACC_TO_SLOT,
@@ -769,6 +930,7 @@ module.exports = {
   KICK_DEDUP_COOLDOWN_MS,
   gerarUlid,
   CANAIS_PARCEIROS_PADRAO,
+  CANAIS_KICK_PARCEIROS_PADRAO,
   RECOMPENSA_SECRET_LURE_1H,
   RECOMPENSAS_TWITCH_CATALOGO,
   RECOMPENSAS_TWITCH_PRIORIDADE,
@@ -778,6 +940,9 @@ module.exports = {
   textoBateBonusKick,
   selecionarAlvosKick,
   selecionarCanaisKick2Lives,
+  carregarCanaisParceirosKick,
+  salvarCanaisParceirosKick,
+  sondarCanaisKickAoVivo,
   lerTokensContasSeguro,
   carregarCanaisParceirosTwitch,
   consultarSaldosTwitchGql,

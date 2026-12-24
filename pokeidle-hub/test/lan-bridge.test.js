@@ -30,7 +30,10 @@ async function run() {
         connectedIds.delete(id);
         return { accounts: [...connectedIds] };
       },
-      runCommand: (b) => ({ cmdOk: b.action }),
+      runCommand: (b) => {
+        if (b.action === 'fail-offline') return { ok: false, statusCode: 400, error: 'Conta desconectada neste host.' };
+        return { cmdOk: b.action };
+      },
       captureSnapshot: (id) => ({ ok: true, accountId: id, dataUrl: 'data:image/jpeg;base64,AA==' }),
       sendInput: (b) => ({ ok: true, x: b.x, y: b.y }),
       getAutoSell: (accId) => ({ updatedAt: 123, accounts: { [accId || 'c2']: { rule: { enabled: true } } } }),
@@ -96,6 +99,10 @@ async function run() {
     assert.strictEqual(cmdCache.ok, true);
     assert.strictEqual(cmdCache.cmdOk, 'clean-cache');
 
+    const cmdFail = await lan.callLanApi(endpoint, secret, '/api/command', 'POST', { action: 'fail-offline' });
+    assert.strictEqual(cmdFail.ok, false, '/api/command deve propagar erro quando runCommand retornar ok:false');
+    assert(String(cmdFail.error || '').includes('desconectada'));
+
     const rtGet = await lan.callLanApi(endpoint, secret, '/api/routines', 'GET');
     assert.strictEqual(rtGet.ok, true);
     assert.strictEqual(rtGet.accounts[0].health.state, 'healthy');
@@ -118,6 +125,11 @@ async function run() {
     const htmlText = await htmlRes.text();
     assert(htmlText.includes('PokéDeck Mobile'));
     assert(!htmlText.includes(secret), 'Token nunca pode vazar no HTML estático');
+
+    const headRes = await fetch(`http://${endpoint}/mobile`, { method: 'HEAD' });
+    assert.strictEqual(headRes.status, 200);
+    const idxRes = await fetch(`http://${endpoint}/mobile/index.html`);
+    assert.strictEqual(idxRes.status, 200);
 
     const rootRes = await fetch(`http://${endpoint}/`, { redirect: 'manual' });
     assert.strictEqual(rootRes.status, 302);
