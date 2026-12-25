@@ -44,9 +44,21 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   let lastHealthSig = '';
   let lastHealthEmitAt = 0;
   let lastWsMessageAt = 0;
+  let lastWsCloseCode = 0;
+  let lastSocketAlertKey = '';
+  let lastSocketAlertText = '';
+  let inGameCaptchaOpen = false;
+  let lastMobKillEmitAt = 0;
   const MIN_MARKET_QUERY_MS = 10000;
   const RE_DROP_RARE = /token|fragmento|osso|shiny/i;
   const RE_RATE_LIMIT = /devagar|muitas mensagens|slow down|rate.?limit|too many/i;
+  const SOCKET_LOGIN_ALERTS = new Set(['auth.sessaoInvalida', 'auth.precisaLogin', 'conta.saiuDeTodos', 'auth.contaExcluida']);
+  const SOCKET_IP_LIMIT_ALERTS = new Set(['login.limiteOnlineIp', 'login.limiteOnlineIpLista']);
+  const SOCKET_ALL_ALERTS = new Set([
+    'auth.sessaoInvalida', 'auth.precisaLogin', 'conta.saiuDeTodos', 'auth.contaExcluida',
+    'auth.contaBanida', 'auth.ipBanido', 'auth.provedorBanido',
+    'login.limiteOnlineIp', 'login.limiteOnlineIpLista', 'termos.precisaAceite',
+  ]);
   let lastPlayerDeltaSig = '';
   let cancelUltraRafHook = null;
 
@@ -272,28 +284,79 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     };
   }
 
+  function elVisivel(el) {
+    if (!el) return false;
+    try {
+      if (el.classList && el.classList.contains('hidden')) return false;
+      if (typeof el.closest === 'function' && el.closest('.hidden')) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function emitirSaudePagina(force) {
     try {
       const now = Date.now();
       const pathStr = String(location.pathname || '');
       const pathLow = pathStr.toLowerCase();
-      const isLoginPath = pathLow.startsWith('/login') || pathLow.startsWith('/entrar') || pathLow.startsWith('/auth');
-      const hasLoginDom = !invState.initialized && !!document.querySelector(
-        'input[type="password"], form[action*="login"], #btn-entrar, #login-form, .login-form, [data-tela="login"]'
-      );
-      const hasCaptchaDom = !invState.initialized && !!document.querySelector(
-        '.cf-turnstile, iframe[src*="challenges.cloudflare.com"], #challenge-running, #cf-please-wait'
-      );
-      const loginRequired = !invState.initialized && (isLoginPath || hasLoginDom);
-      const captchaRequired = hasCaptchaDom;
       const wsReadyNow = !!(activeSocket && activeSocket.readyState === 1);
-      const sig = (loginRequired ? '1' : '0') + '|' + (captchaRequired ? '1' : '0') + '|' + pathStr + '|' + (wsReadyNow ? '1' : '0') + '|' + (invState.initialized ? '1' : '0');
+      const isLoginPath = pathLow.startsWith('/login') || pathLow.startsWith('/entrar') || pathLow.startsWith('/auth');
+      const loadingEl = document.querySelector('#carregando');
+      const portalEl = document.querySelector('#portal');
+      const loginEl = document.querySelector('#login');
+      const sessaoTomadaEl = document.querySelector('#sessao-tomada');
+      const alertaContaEl = document.querySelector('#alerta-conta');
+      const desafioEl = document.querySelector('#desafio-humano');
+
+      const loadingBoot = !wsReadyNow && elVisivel(loadingEl);
+      const portalVisible = elVisivel(portalEl);
+      // Nunca usar document.querySelector('input[type="password"]') cego: #login-senha já existe no DOM mesmo enquanto #login está .hidden durante #carregando!
+      const loginFormVisible = (portalVisible && elVisivel(loginEl))
+        || (portalVisible && !loadingBoot && elVisivel(document.querySelector('#form-entrar, #login-form, .login-form')));
+      const sessionTakenDom = elVisivel(sessaoTomadaEl);
+      const sessionTaken = !wsReadyNow && (sessionTakenDom || lastWsCloseCode === 4001);
+      const ipLimitReached = !wsReadyNow && SOCKET_IP_LIMIT_ALERTS.has(lastSocketAlertKey);
+      const socketNeedsLogin = !wsReadyNow && SOCKET_LOGIN_ALERTS.has(lastSocketAlertKey);
+
+      let alertaTextNow = lastSocketAlertText;
+      if (elVisivel(alertaContaEl)) {
+        const tit = String(document.querySelector('#alerta-conta-titulo')?.textContent || '').trim();
+        const txt = String(document.querySelector('#alerta-conta-texto')?.textContent || '').trim();
+        const merged = [tit, txt].filter(Boolean).join(': ').slice(0, 140);
+        if (merged) alertaTextNow = merged;
+      }
+
+      const hasChallengePage = !!document.querySelector('#challenge-running, #cf-please-wait');
+      const hasInGameCaptcha = inGameCaptchaOpen || elVisivel(desafioEl);
+      const hasLoginTurnstile = loginFormVisible && !!document.querySelector('.cf-turnstile iframe, #turnstile-entrar iframe');
+      const captchaRequired = hasInGameCaptcha || hasChallengePage || hasLoginTurnstile;
+      const loginRequired = !wsReadyNow && !loadingBoot && !sessionTaken && !ipLimitReached && (isLoginPath || loginFormVisible || socketNeedsLogin);
+
+      const sig = [
+        loginRequired ? '1' : '0',
+        captchaRequired ? '1' : '0',
+        sessionTaken ? '1' : '0',
+        ipLimitReached ? '1' : '0',
+        loadingBoot ? '1' : '0',
+        String(lastWsCloseCode || 0),
+        lastSocketAlertKey,
+        pathStr,
+        wsReadyNow ? '1' : '0',
+        invState.initialized ? '1' : '0',
+      ].join('|');
       if (!force && sig === lastHealthSig && now - lastHealthEmitAt < 25000) return;
       lastHealthSig = sig;
       lastHealthEmitAt = now;
       postToPreload('page-health', {
-        loginRequired: loginRequired,
-        captchaRequired: captchaRequired,
+        loginRequired,
+        captchaRequired,
+        sessionTaken,
+        ipLimitReached,
+        loadingBoot,
+        wsCloseCode: lastWsCloseCode || 0,
+        socketAlertKey: lastSocketAlertKey || '',
+        socketAlertText: alertaTextNow || '',
         pageUrl: String(location.origin || '') + pathStr,
         wsReady: wsReadyNow,
         initialized: !!invState.initialized,
@@ -312,15 +375,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     emitirSaudePagina(false);
   }
   const iniciarObservadorVersao = () => {
-    // Polling leve a cada 5s evita MutationObserver(subtree) disparando em todo tick de batalha/chat
+    // Polling leve evita MutationObserver(subtree) disparando em todo tick de batalha/chat
     emitirSaudePagina(true);
     setInterval(checarBannerVersao, (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 15000 : 5000);
   };
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', iniciarObservadorVersao, { once: true });
-  } else {
-    iniciarObservadorVersao();
-  }
 
   function fecharPaineisSobrepostosMercado(manterAvulso = false) {
     for (const [modalSel, closeSel] of [
@@ -1144,6 +1202,11 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           slot: pk.slot != null ? Number(pk.slot) : null,
           active: isActive,
           shiny: !!pk.shiny,
+          potencia: Number(pk.potencia) || 1,
+          quality: pk.quality ?? pk.qualidade ?? null,
+          ivs: pk.ivs && typeof pk.ivs === 'object' ? pk.ivs : null,
+          refino: pk.refino && typeof pk.refino === 'object' ? pk.refino : null,
+          stats: pk.stats && typeof pk.stats === 'object' ? pk.stats : null,
           xpShareHeld: !!pk.xpShareHeld,
           tmAoe: !!pk.tmAoe,
           tmElemental: pk.tmElemental || null,
@@ -1151,6 +1214,12 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
     }
     partyPokemons.sort((a, b) => (Number(b.active) - Number(a.active)) || ((a.slot ?? 99) - (b.slot ?? 99)));
+
+    const ds = c.diaSazonal && typeof c.diaSazonal === 'object' ? {
+      tipo: c.diaSazonal.tipo ? String(c.diaSazonal.tipo).toUpperCase() : null,
+      fim: Number(c.diaSazonal.fim) || 0,
+      ultimos3: Array.isArray(c.diaSazonal.ultimos3) ? c.diaSazonal.ultimos3.slice(0, 3).map((x) => String(x).toUpperCase()) : [],
+    } : null;
 
     const payload = {
       zone,
@@ -1160,6 +1229,11 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       inBoss: !!c.boss?.arena,
       inMistico: !!c.mistico,
       outlandTier: Number(c.outlandTier) || 0,
+      diaSazonal: ds,
+      bonusXp: c.bonusXp && typeof c.bonusXp === 'object' ? c.bonusXp : null,
+      ginasiosPodio: c.ginasiosPodio ?? c.ginasios ?? null,
+      medianaServidor: Number(loja.medianaServidor) || 0,
+      alvoAtrasados: Number(loja.alvoAtrasados) || 0,
       evento: c.evento && typeof c.evento === 'object' ? {
         xpTreinadorPct: Number(c.evento.xpTreinadorPct) || 0,
         xpPokemonPct: Number(c.evento.xpPokemonPct) || 0,
@@ -1223,7 +1297,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } : null,
     };
 
-    const sig = JSON.stringify([payload.zone, payload.noCentro, payload.inTower, payload.inSafari, payload.inBoss, payload.inMistico, payload.evento, payload.extBestXpSlug, payload.pvpAutoFila, payload.pvpEmFila, payload.level, payload.guildBonusPct, payload.bicicleta, payload.vip, payload.passe, payload.automation, payload.items, payload.partyPokemons, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
+    const sig = JSON.stringify([payload.zone, payload.noCentro, payload.inTower, payload.inSafari, payload.inBoss, payload.inMistico, payload.diaSazonal?.tipo, payload.evento, payload.extBestXpSlug, payload.pvpAutoFila, payload.pvpEmFila, payload.level, payload.guildBonusPct, payload.bicicleta, payload.vip, payload.passe, payload.automation, payload.items, payload.partyPokemons, payload.twitch?.bonus, payload.kick?.bonus, payload.kick?.oficiais]);
     if (!force && sig === lastRoutinesSig) return;
     lastRoutinesSig = sig;
     lastRoutinesEmitAt = now;
@@ -1351,7 +1425,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function emitirInventorySync(force) {
     if (!invState.initialized) return;
     const now = Date.now();
-    if (!force && now - invState.lastEmitAt < 1500) return;
+    const minGapMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 6000 : 1500;
+    if (!force && now - invState.lastEmitAt < minGapMs) return;
     invState.lastEmitAt = now;
     const casasRaw = invState.campos.casa?.lista ?? invState.campos.eu?.casa?.lista ?? invState.campos.casas?.lista;
     const casas = Array.isArray(casasRaw)
@@ -1428,6 +1503,31 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
               nivel: Number(h.nivel) || 1,
             }));
           postToPreload('hunts-catalog', { hunts: huntsCompact, ts: Date.now() });
+
+          const huntsFull = m.hunts
+            .filter((h) => h && h.slug)
+            .map((h) => ({
+              slug: String(h.slug),
+              nome: String(h.nome || h.slug),
+              area: String(h.area || ''),
+              regiao: String(h.regiao || h.area || ''),
+              nivel: Number(h.nivel) || 1,
+              totalSpawns: Number(h.totalSpawns) || 0,
+              especies: Array.isArray(h.especies)
+                ? h.especies.filter((e) => e && Number(e.pokeId) > 0).map((e) => ({ pokeId: Number(e.pokeId), pontos: Number(e.pontos) || 1 }))
+                : [],
+            }));
+          postToPreload('hunts-full-catalog', {
+            hunts: huntsFull,
+            consts: {
+              tabelaTipos: m.tabelaTipos && typeof m.tabelaTipos === 'object' ? m.tabelaTipos : {},
+              ampliacaoHunt: Number(m.ampliacaoHunt) || 1.5,
+              multHpSelvagem: Number(m.multHpSelvagem) || 5,
+              multDanoSelvagem: Number(m.multDanoSelvagem) || 1.8,
+              tiposBoost: Array.isArray(m.tiposBoost) ? m.tiposBoost : [],
+            },
+            ts: Date.now(),
+          });
         } catch {}
       }
       if (m.mercado && typeof m.mercado === 'object') {
@@ -1951,6 +2051,16 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       const m = JSON.parse(raw);
       if (!m || typeof m !== 'object') return;
 
+      if (m.t === 'captcha.pedir') {
+        inGameCaptchaOpen = true;
+        setTimeout(() => emitirSaudePagina(true), 120);
+        return;
+      }
+      if (m.t === 'captcha.ok') {
+        inGameCaptchaOpen = false;
+        setTimeout(() => emitirSaudePagina(true), 120);
+        return;
+      }
       if (m.t === 'welcome' || m.t === 'estado') {
         atualizarInventarioLocal(m);
       }
@@ -1958,6 +2068,10 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         postToPreload('twitch-partners', m.estado.twitch.oficiais);
       }
       if (m.t === 'welcome' && m.estado) {
+        inGameCaptchaOpen = false;
+        lastWsCloseCode = 0;
+        lastSocketAlertKey = '';
+        lastSocketAlertText = '';
         postToPreload('player-state', {
           nick: m.estado.nick,
           level: m.estado.level,
@@ -1970,6 +2084,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           pvp: m.estado.pvp || null,
           ecoActive: detectarEcoOuUltraAtivo(),
         });
+        setTimeout(() => emitirSaudePagina(true), 180);
       } else if (m.t === 'estado' && m.estado) {
         const ecoActive = detectarEcoOuUltraAtivo();
         const est = m.estado;
@@ -2113,6 +2228,20 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           partida: partidaCompacta,
           recusa: m.recusa || null,
         });
+      } else if (m.t === 'torre' && m.info && typeof m.info === 'object') {
+        postToPreload('tower-info', {
+          ligada: !!m.info.ligada,
+          usadaHoje: !!m.info.usadaHoje,
+          ativa: !!m.info.ativa,
+          rotacao: Number(m.info.rotacao) || 1,
+          rotacaoAmanha: Number(m.info.rotacaoAmanha) || 1,
+          proximaVirada: Number(m.info.proximaVirada) || 0,
+          tokens: Number(m.info.tokens ?? invState.campos?.items?.[70000] ?? 0) || 0,
+          hoje: m.info.hoje && typeof m.info.hoje === 'object' ? m.info.hoje : null,
+          recordeSemana: m.info.recordeSemana && typeof m.info.recordeSemana === 'object' ? m.info.recordeSemana : null,
+          marcos: Array.isArray(m.info.marcos) ? m.info.marcos : [],
+          ts: Date.now(),
+        });
       } else if (m.t === 'campo.init') {
         aplicarCampoMensagem(m, true);
       } else if (m.t === 'campo') {
@@ -2120,11 +2249,17 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       } else if (m.t === 'batalha' && Array.isArray(m.ev)) {
         const uteis = [];
         const allDrops = [];
+        let wildKilled = false;
+        let wildKillName = '';
         let mudouRecargaTorre = false;
         const pFlip = invState.pendingFlipBuy;
         for (const e of m.ev) {
           if (!e || typeof e !== 'object') continue;
           const tipo = e.k || e.tipo || e.ev;
+          if (tipo === 'morte' && e.quem === 'selvagem') {
+            wildKilled = true;
+            if (!wildKillName && e.nome) wildKillName = String(e.nome);
+          }
           if (EVENTOS_BATALHA_UTEIS.has(tipo)) {
             if (tipo === 'morte') {
               if (e.quem === 'selvagem' && Array.isArray(e.drops) && e.drops.length) {
@@ -2230,6 +2365,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         }
         if (uteis.length) postToPreload('battle-events', uteis);
         if (allDrops.length) postToPreload('item-drops', allDrops);
+        if (wildKilled) {
+          const nowKill = Date.now();
+          if (nowKill - lastMobKillEmitAt >= 8000) {
+            lastMobKillEmitAt = nowKill;
+            postToPreload('combat-progress', { kind: 'abate', nome: wildKillName, ts: nowKill });
+          }
+        }
         if (mudouRecargaTorre && invState.campos?.torre && !invState.campos?.noCentro) {
           emitirTowerState(true);
         }
@@ -2245,7 +2387,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         });
         emitirRoutinesState(true);
       } else if (m.t === 'erro') {
+        const errKey = String(m.chave || '');
         const errText = String(m.msg || m.chave || '');
+        if (errKey && SOCKET_ALL_ALERTS.has(errKey)) {
+          lastSocketAlertKey = errKey;
+          lastSocketAlertText = String(m.msg || errKey).slice(0, 140);
+          setTimeout(() => emitirSaudePagina(true), 150);
+        }
         if (RE_RATE_LIMIT.test(errText)) {
           invState.flipRateLimitUntil = Date.now() + 180000;
           postToPreload('flip-rate-limit', { until: invState.flipRateLimitUntil, msg: errText });
@@ -2320,17 +2468,25 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         postToPreload('ws-status', { readyState: ws.readyState });
         ws.addEventListener('open', () => {
           lastWsMessageAt = Date.now();
+          lastWsCloseCode = 0;
+          lastSocketAlertKey = '';
+          lastSocketAlertText = '';
+          lastPlayerDeltaSig = '';
+          lastRoutinesSig = '';
           postToPreload('ws-status', { readyState: 1 });
           emitirSaudePagina(true);
         });
         ws.addEventListener('close', (ev) => {
           if (activeSocket === ws) activeSocket = null;
+          const code = Number(ev?.code) || 0;
+          lastWsCloseCode = code;
           postToPreload('ws-status', {
             readyState: 3,
-            code: Number(ev?.code) || 0,
+            code,
             reason: String(ev?.reason || '').slice(0, 120),
           });
           emitirSaudePagina(true);
+          setTimeout(() => emitirSaudePagina(true), 180);
         });
         ws.addEventListener('message', (ev) => {
           lastWsMessageAt = Date.now();
@@ -2347,6 +2503,69 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
 
     if (cmd === 'set-auto-reload') {
       autoReloadOnUpdate = args?.enabled !== false;
+    } else if (cmd === 'reclaim-session-soft') {
+      try {
+        const now = Date.now();
+        const sessaoTomadaEl = document.querySelector('#sessao-tomada');
+        const btnJogarAqui = document.querySelector('#sessao-tomada-jogar');
+        const alertaContaEl = document.querySelector('#alerta-conta');
+        const loadingEl = document.querySelector('#carregando');
+        const portalEl = document.querySelector('#portal');
+        const loginEl = document.querySelector('#login');
+        const desafioEl = document.querySelector('#desafio-humano');
+
+        if (elVisivel(sessaoTomadaEl) && btnJogarAqui) {
+          lastWsCloseCode = 0;
+          lastSocketAlertKey = '';
+          lastSocketAlertText = '';
+          btnJogarAqui.click();
+          postToPreload('reclaim-session-result', { ok: true, mode: 'clicked-sessao-tomada', ts: now });
+          setTimeout(() => emitirSaudePagina(true), 450);
+          setTimeout(() => emitirSaudePagina(true), 2200);
+          return;
+        }
+        if (elVisivel(alertaContaEl) && SOCKET_IP_LIMIT_ALERTS.has(lastSocketAlertKey)) {
+          const btnRetry = document.querySelector('#alerta-conta-botoes .principal');
+          if (btnRetry && !btnRetry.disabled) {
+            lastSocketAlertKey = '';
+            lastSocketAlertText = '';
+            btnRetry.click();
+            postToPreload('reclaim-session-result', { ok: true, mode: 'clicked-ip-retry', ts: now });
+            setTimeout(() => emitirSaudePagina(true), 600);
+            return;
+          }
+        }
+        if (inGameCaptchaOpen || elVisivel(desafioEl) || document.querySelector('#challenge-running, #cf-please-wait')) {
+          emitirSaudePagina(true);
+          postToPreload('reclaim-session-result', { ok: false, mode: 'captcha_required', ts: now });
+          return;
+        }
+        if (elVisivel(loadingEl)) {
+          emitirSaudePagina(true);
+          postToPreload('reclaim-session-result', { ok: true, mode: 'booting', ts: now });
+          return;
+        }
+        if ((elVisivel(portalEl) && elVisivel(loginEl)) || SOCKET_LOGIN_ALERTS.has(lastSocketAlertKey)) {
+          emitirSaudePagina(true);
+          postToPreload('reclaim-session-result', { ok: false, mode: 'need_login', ts: now });
+          return;
+        }
+        if (activeSocket && activeSocket.readyState === 1) {
+          try { activeSocket.send(JSON.stringify({ t: 'ping' })); } catch {}
+          emitirSaudePagina(true);
+          postToPreload('reclaim-session-result', {
+            ok: true,
+            mode: 'ws-already-open',
+            noCentro: !!invState.campos?.noCentro,
+            ts: now,
+          });
+          return;
+        }
+        emitirSaudePagina(true);
+        postToPreload('reclaim-session-result', { ok: false, mode: 'needs-reload', ts: now });
+      } catch (e) {
+        postToPreload('reclaim-session-result', { ok: false, mode: 'needs-reload', error: String(e?.message || ''), ts: Date.now() });
+      }
     } else if (cmd === 'set-ultra-light') {
       aplicarModoUltraLight(!!args?.enabled, args?.rafMs, args);
     } else if (cmd === 'set-game-eco') {
@@ -2567,6 +2786,50 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       try { executarEscolhaTorreNoJogo(args); } catch {}
     } else if (cmd === 'sync-tower-state') {
       emitirTowerState(true);
+    } else if (cmd === 'tower-fetch-info') {
+      if (activeSocket && activeSocket.readyState === 1) {
+        activeSocket.send(JSON.stringify({ t: 'torre.info' }));
+      }
+    } else if (cmd === 'tower-enter') {
+      if (!activeSocket || activeSocket.readyState !== 1) return;
+      const alvo = Number(args?.alvo) || 30;
+      if (![10, 20, 30, 40, 50, 60, 100].includes(alvo)) return;
+      const enviarEntrada = () => {
+        if (!activeSocket || activeSocket.readyState !== 1) return;
+        activeSocket.send(JSON.stringify({ t: 'torre.entrar', alvo }));
+        setTimeout(() => {
+          if (activeSocket && activeSocket.readyState === 1) activeSocket.send(JSON.stringify({ t: 'torre.info' }));
+        }, 1200);
+      };
+      if (args?.goCentroFirst !== false) {
+        if (!invState.campos?.noCentro) {
+          activeSocket.send(JSON.stringify({ t: 'centro.ir' }));
+          setTimeout(() => {
+            if (!activeSocket || activeSocket.readyState !== 1) return;
+            activeSocket.send(JSON.stringify({ t: 'centro.curar' }));
+            setTimeout(enviarEntrada, 650);
+          }, 650);
+        } else {
+          activeSocket.send(JSON.stringify({ t: 'centro.curar' }));
+          setTimeout(enviarEntrada, 550);
+        }
+      } else {
+        enviarEntrada();
+      }
+    } else if (cmd === 'tower-exit') {
+      if (activeSocket && activeSocket.readyState === 1) {
+        activeSocket.send(JSON.stringify({ t: 'torre.sair' }));
+      }
+    } else if (cmd === 'go-centro-heal') {
+      if (!activeSocket || activeSocket.readyState !== 1) return;
+      if (!invState.campos?.noCentro) {
+        activeSocket.send(JSON.stringify({ t: 'centro.ir' }));
+        setTimeout(() => {
+          if (activeSocket && activeSocket.readyState === 1) activeSocket.send(JSON.stringify({ t: 'centro.curar' }));
+        }, 600);
+      } else {
+        activeSocket.send(JSON.stringify({ t: 'centro.curar' }));
+      }
     } else if (cmd === 'claim-battle-pass') {
       if (!activeSocket || activeSocket.readyState !== 1) {
         postToPreload('battle-pass-result', { ok: false, error: 'WebSocket desconectado.', ts: Date.now() });
@@ -2664,6 +2927,13 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       }
     } catch {}
   });
+
+  // Inicia observador de saúde/versão após todas as declarações (invState, WebSocket proxy) para evitar TDZ
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', iniciarObservadorVersao, { once: true });
+  } else {
+    iniciarObservadorVersao();
+  }
 })();
 `;
 

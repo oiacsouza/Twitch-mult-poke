@@ -347,4 +347,50 @@ const NOW = 1_700_000_000_000;
   assert.strictEqual(a.sessionXpH, 400_000_000);
 }
 
-console.log('mobile-status.test.js PASS (15/15 strict real-progress, phone-tab kick, recentXpH, XP%, alerts & transfer guards OK)');
+// 16. Sessão tomada (código 4001) e Limite de IP reportam causa exata + alerta crítico
+{
+  const taken = ms.avaliarConfirmacaoFarm({
+    id: 'c1',
+    connected: true,
+    wsReady: false,
+    sessionTaken: true,
+    wsCloseCode: 4001,
+    source: 'mini-pc',
+    nick: 'sucodesaco',
+    lastProgressAt: NOW - 8_000,
+    health: { state: 'session_taken', detail: 'Conta aberta em outra aba/aparelho (código 4001).' },
+  }, NOW, { isMini: true });
+  assert.strictEqual(taken.progressStatus, 'nao_confirmado');
+  assert.strictEqual(taken.farmLabel, 'Sessão tomada');
+  assert.strictEqual(taken.sessionTaken, true);
+
+  const ipLim = ms.avaliarConfirmacaoFarm({
+    id: 'c2',
+    connected: true,
+    wsReady: false,
+    ipLimitReached: true,
+    source: 'mini-pc',
+    health: { state: 'ip_limit', detail: 'Limite de contas online no mesmo IP atingido.' },
+  }, NOW, { isMini: true });
+  assert.strictEqual(ipLim.progressStatus, 'nao_confirmado');
+  assert.strictEqual(ipLim.farmLabel, 'Limite de IP');
+
+  const noCentro = ms.avaliarConfirmacaoFarm({
+    id: 'c1',
+    connected: true,
+    wsReady: true,
+    noCentro: true,
+    source: 'mini-pc',
+    nick: 'sucodesaco',
+    lastWsMsgAt: NOW - 2_000,
+    lastProgressAt: NOW - 150_000,
+  }, NOW, { isMini: true });
+  assert.strictEqual(noCentro.progressStatus, 'nao_confirmado');
+  assert.strictEqual(noCentro.farmLabel, 'No Centro');
+
+  const alerts = ms.construirAlertasMobile({ accounts: [taken, ipLim], nowMs: NOW });
+  assert(alerts.some((x) => x.category === 'session_taken'));
+  assert(alerts.some((x) => x.category === 'ip_limit'));
+}
+
+console.log('mobile-status.test.js PASS (16/16 strict real-progress, 4001 session-taken, IP limit, Centro, recentXpH & transfer guards OK)');

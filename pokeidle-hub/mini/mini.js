@@ -130,7 +130,9 @@
       ? `<button id="btn-fix-banner" class="on">👁️ Abrir ${code} p/ Entrar</button>`
       : (h.state === 'pvp_auto_off'
         ? `<button id="btn-fix-banner" class="on">⚔️ Ligar Fila PvP C1</button>`
-        : `<button id="btn-fix-banner">🔄 Recarregar ${code}</button>`);
+        : (h.state === 'session_taken'
+          ? `<button id="btn-fix-banner" class="on">⚡ Reassumir ${code}</button>`
+          : `<button id="btn-fix-banner">🔄 Recarregar ${code}</button>`));
     banEl.innerHTML = `<span><b>${code}</b> (${esc(h.badge || 'Atenção')}) · ${esc(h.detail || '')}</span><div class="row">${fixBtn}</div>`;
     const btn = $('#btn-fix-banner');
     if (btn) {
@@ -142,6 +144,8 @@
           render();
         } else if (h.state === 'pvp_auto_off') {
           await hub.runRoutineAction({ action: 'set-automation', accountId: target.id, patch: { pvpAutoFila: true } });
+        } else if (h.state === 'session_taken') {
+          hub.sendGameCommand('reclaim-session-soft', {}, target.id);
         } else {
           await hub.reloadGame(target.id);
         }
@@ -321,12 +325,16 @@
       $('#btn-reload-stalled').onclick = async () => {
         let count = 0;
         for (const a of state.accounts || []) {
-          if (a.connected && (a.health?.state === 'ws_offline' || a.health?.state === 'stalled')) {
-            await hub.reloadGame(a.id);
+          if (a.connected && (a.health?.state === 'ws_offline' || a.health?.state === 'stalled' || a.health?.state === 'session_taken' || a.health?.state === 'ip_limit')) {
+            if (a.health?.state === 'session_taken') {
+              hub.sendGameCommand('reclaim-session-soft', {}, a.id);
+            } else {
+              await hub.reloadGame(a.id);
+            }
             count++;
           }
         }
-        setTempLabel($('#btn-reload-stalled'), count ? `✓ ${count} recarregada(s)` : '✓ Tudo OK', '🩺 Destravar', 1800);
+        setTempLabel($('#btn-reload-stalled'), count ? `✓ ${count} retomada(s)` : '✓ Tudo OK', '🩺 Destravar', 1800);
       };
     }
     $('#chk-hunt').onchange = async () => {

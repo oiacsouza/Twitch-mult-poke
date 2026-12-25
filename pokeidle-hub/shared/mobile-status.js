@@ -179,10 +179,24 @@ function avaliarConfirmacaoFarm(acc = {}, nowMs = Date.now(), opts = {}) {
     progressStatus = 'aguardando_confirmacao';
     progressLabel = 'Aguardando confirmação';
     progressDetail = wsReady
-      ? `Jogo conectado — aguardando progresso real (XP/Gold/batalha) após o retorno.`
+      ? (acc.noCentro
+        ? 'Conectada no Centro Pokémon (sem caçar) — volte para a hunt para gerar progresso real.'
+        : 'Jogo conectado — aguardando progresso real (XP/Gold/abate) após o retorno.')
       : (transfer.detail || `Iniciando ${code} no Mini-PC e aguardando progresso real.`);
     farmState = 'aguardando';
     farmLabel = 'Aguardando';
+  } else if (healthState === 'session_taken' || (!wsReady && acc.sessionTaken)) {
+    progressStatus = 'nao_confirmado';
+    progressLabel = 'Farm não confirmado';
+    progressDetail = health.detail || 'Sessão tomada por outra aba/aparelho (4001). Feche a aba do PokeIdle no celular e toque em Voltar p/ Mini-PC.';
+    farmState = 'parada';
+    farmLabel = 'Sessão tomada';
+  } else if (healthState === 'ip_limit' || (!wsReady && acc.ipLimitReached)) {
+    progressStatus = 'nao_confirmado';
+    progressLabel = 'Farm não confirmado';
+    progressDetail = health.detail || 'Limite de contas online no mesmo IP atingido — feche outra aba na mesma rede.';
+    farmState = 'parada';
+    farmLabel = 'Limite de IP';
   } else if (!wsReady) {
     if (lastWsMsgAt > 0) {
       const closedAge = wsClosedAt > 0 ? Math.max(0, now - wsClosedAt) : Math.max(0, now - lastWsMsgAt);
@@ -221,6 +235,12 @@ function avaliarConfirmacaoFarm(acc = {}, nowMs = Date.now(), opts = {}) {
     progressDetail = `Sem dados recentes há ${formatAgeShort(wsAgeMs)}.`;
     farmState = 'sem_dados';
     farmLabel = 'Sem dados recentes';
+  } else if (acc.noCentro) {
+    progressStatus = 'nao_confirmado';
+    progressLabel = 'Farm não confirmado';
+    progressDetail = 'Conta conectada no Centro Pokémon (sem caçar) — toque em Ir p/ Melhor XP ou Ir p/ Outland.';
+    farmState = 'parada';
+    farmLabel = 'No Centro';
   } else if (lastProgressAt > 0) {
     progressStatus = 'nao_confirmado';
     progressLabel = 'Farm não confirmado';
@@ -323,6 +343,9 @@ function avaliarConfirmacaoFarm(acc = {}, nowMs = Date.now(), opts = {}) {
     },
     pvpAutoFila: typeof acc.pvpAutoFila === 'boolean' ? acc.pvpAutoFila : null,
     pvpEmFila: typeof acc.pvpEmFila === 'boolean' ? acc.pvpEmFila : null,
+    sessionTaken: !!acc.sessionTaken || healthState === 'session_taken',
+    ipLimitReached: !!acc.ipLimitReached || healthState === 'ip_limit',
+    wsCloseCode: Number(acc.wsCloseCode) || 0,
     healthState,
     party: normalizarEquipe(acc.partyProgress || acc.party),
     events: normalizarEventos(acc.recentEvents || acc.events),
@@ -381,11 +404,26 @@ function construirAlertasMobile({
   if (miniPc && miniPc.configured && !miniPc.available) {
     push(0, 'critico', 'mini_offline', 'Mini-PC indisponível', miniPc.statusLabel || 'Sem comunicação recente com o Mini-PC.', { jumpTab: 'contas' });
   }
+  if (miniPc && miniPc.available) {
+    if (miniPc.tempC != null && Number(miniPc.tempC) >= 82) {
+      push(1, 'atencao', 'mini_temp', `Mini-PC quente (${Math.round(miniPc.tempC)}°C)`, 'Verifique ventilação ou limpe cache HTTP em Controle.', { jumpTab: 'controle' });
+    }
+    if (miniPc.sysRamTotalMb > 0 && miniPc.sysRamUsedMb != null) {
+      const freeMb = miniPc.sysRamTotalMb - miniPc.sysRamUsedMb;
+      if (freeMb <= 180) {
+        push(1, 'atencao', 'mini_ram', `RAM livre baixa no Mini-PC (${Math.round(freeMb)} MB)`, 'Use "Limpar RAM Mini" em Controle para liberar memória.', { jumpTab: 'controle' });
+      }
+    }
+  }
 
   for (const a of Array.isArray(accounts) ? accounts : []) {
     if (!a) continue;
     if (a.healthState === 'captcha_required' || a.healthState === 'need_login') {
       push(1, 'critico', 'login_captcha', `${a.code} exige atenção (${a.farmLabel})`, a.progressDetail, { accountId: a.id, jumpTab: 'controle' });
+    } else if (a.healthState === 'session_taken' || a.sessionTaken) {
+      push(1, 'critico', 'session_taken', `${a.code}: sessão tomada por outra aba (4001)`, a.progressDetail, { accountId: a.id, jumpTab: 'contas' });
+    } else if (a.healthState === 'ip_limit' || a.ipLimitReached) {
+      push(1, 'critico', 'ip_limit', `${a.code}: limite de contas no mesmo IP`, a.progressDetail, { accountId: a.id, jumpTab: 'contas' });
     } else if (a.transfer?.status === 'falha' && a.progressStatus !== 'farm_confirmado') {
       push(1, 'critico', 'retomada_falha', `${a.code}: retomada não confirmada`, a.transfer.detail || a.progressDetail, { accountId: a.id, jumpTab: 'contas' });
     } else if (a.connected && a.farmState === 'sem_dados') {
@@ -510,6 +548,10 @@ function montarEstadoMobile({
   drops = null,
   eventXp = null,
   autoSell = null,
+  tower = null,
+  diaSazonal = null,
+  twitch = null,
+  pvpSummary = null,
   capabilities = null,
   nowMs = Date.now(),
 } = {}) {
@@ -595,6 +637,10 @@ function montarEstadoMobile({
     drops: drops || null,
     eventXp: eventXp || null,
     autoSell: autoSell || null,
+    tower: tower || null,
+    diaSazonal: diaSazonal || null,
+    twitch: twitch || null,
+    pvpSummary: pvpSummary || null,
     capabilities: capabilities || {
       canReturnToMini: isMini || miniInfo.configured,
       canControlAutomations: true,

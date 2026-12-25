@@ -31,12 +31,13 @@ const KICK_MAX_LIVES = 2;
 const SLOT_TO_ACC = { '1': 'c1', '2': 'c2', '3': 'c3', '4': 'c4' };
 const ACC_TO_SLOT = { c1: '1', c2: '2', c3: '3', c4: '4' };
 
-// Fallback idêntico ao resgatar.js caso twitch-parceiros.json ainda não exista
+// Fallback unificado com os 21 canais oficiais do resgatar.js + parceiros recentes
 const CANAIS_PARCEIROS_PADRAO = [
-  'katsugamess', 'kenji_br', 'fielgg', 'caioxsb', 'vinyy12312',
-  'nottv_021', 'flavio2330', 'surtadooo', 'robson_luan', 'katsuo_o',
-  'xalauu', 'm4t3us_g', 'duduzinho_013', 'kennzy', 'rodil',
-  'lucash1', 'brunoribeiro', 'gustavow1', 'pedrohenrique', 'rafagames', 'zeca_pagodinho',
+  'clovaobengala', 'rodil', 'patopapao', 'tftoddy', 'kennzy',
+  'faturetosl', 'denissnidertv', 'cogu', 'matta', 'surskity11',
+  'dersin2k', 'mecmeno', 'daniels', 'axtlol', 'biscoitao',
+  'luccatv', 'techzz', 'guaxilol1', 'yetz', 'revolta', 'ookina',
+  'katsugamess', 'kenji_br', 'fielgg', 'caioxsb',
 ];
 
 // Fallback de parceiros oficiais da Kick no PokeIdle caso C1 ainda não tenha sincronizado kick.oficiais (ex: C1 no Mini-PC)
@@ -393,13 +394,38 @@ async function injetarCookiesTwitchParticao(partition, token, usuario) {
   return ses;
 }
 
+const configuredUltraPopoutPartitions = new Set();
+
 /**
  * Executa resgate de bônus selecionados via popout chat oculto do Electron (sem Playwright).
+ * Com ultraLightPopout=true (Mini-PC), bloqueia imagens/emotes/vídeo/fontes na sessão do popout
+ * para manter o pico temporário (~12s) em ~45-65 MB e liberar tudo com win.destroy().
  */
-async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos }) {
+async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLightPopout = false }) {
+  if (ultraLightPopout && partition && !configuredUltraPopoutPartitions.has(partition)) {
+    try {
+      const ses = session.fromPartition(partition);
+      configuredUltraPopoutPartitions.add(partition);
+      ses.webRequest.onBeforeRequest(
+        { urls: ['*://*/*'] },
+        (details, callback) => {
+          const rt = String(details.resourceType || '');
+          const u = String(details.url || '');
+          if (
+            rt === 'image' || rt === 'media' || rt === 'font' || rt === 'ping' ||
+            /jtvnw\.net|ttvnw\.net|googletagmanager|google-analytics|doubleclick|sentry\.io/i.test(u)
+          ) {
+            return callback({ cancel: true });
+          }
+          callback({});
+        },
+      );
+    } catch {}
+  }
+
   const win = new BrowserWindow({
-    width: 440,
-    height: 700,
+    width: ultraLightPopout ? 380 : 440,
+    height: ultraLightPopout ? 560 : 700,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -411,7 +437,7 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos }) {
     },
   });
   win.webContents.setAudioMuted(true);
-  win.webContents.setFrameRate(6);
+  win.webContents.setFrameRate(ultraLightPopout ? 2 : 6);
 
   try {
     await win.loadURL(`https://www.twitch.tv/popout/${encodeURIComponent(canal)}/chat?popout=`);

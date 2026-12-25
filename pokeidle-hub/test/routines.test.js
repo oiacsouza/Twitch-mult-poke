@@ -366,6 +366,42 @@ test('Saúde da conta detecta Login, CAPTCHA, WS offline, travamento, Fila PvP O
   assert.strictEqual(alertas[0].status, 'falha');
   assert.strictEqual(alertas[0].scope, 'C1·Mini-PC');
   assert.strictEqual(alertas[0].healthState, 'need_login');
+
+  // Durante #carregando (loadingBoot=true), nunca pode acusar need_login falso!
+  const booting = routines.avaliarSaudeConta({
+    accountId: 'c1',
+    connected: true,
+    wsReady: false,
+    loginRequired: true,
+    loadingBoot: true,
+    connectedAt: t - 4000,
+    nowMs: t,
+  });
+  assert.strictEqual(booting.state, 'connecting');
+  assert.strictEqual(booting.status, 'pendente');
+
+  // Sessão tomada (4001) e limite de IP têm estados próprios
+  const taken = routines.avaliarSaudeConta({
+    accountId: 'c1',
+    connected: true,
+    wsReady: false,
+    sessionTaken: true,
+    wsCloseCode: 4001,
+    nowMs: t,
+  });
+  assert.strictEqual(taken.state, 'session_taken');
+  assert.strictEqual(taken.status, 'falha');
+  assert.ok(taken.detail.includes('4001'));
+
+  const ipLim = routines.avaliarSaudeConta({
+    accountId: 'c2',
+    connected: true,
+    wsReady: false,
+    ipLimitReached: true,
+    nowMs: t,
+  });
+  assert.strictEqual(ipLim.state, 'ip_limit');
+  assert.strictEqual(ipLim.status, 'falha');
 });
 
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

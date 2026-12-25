@@ -9,12 +9,36 @@
   let fetching = false;
   let lastState = null;
   let activeView = 'contas';
+  let lastNonAlertView = 'contas';
   let dashFilter = 'all';
   let selectedCtrlAcc = 'c1';
+  let stratSubView = 'hunt';
+  let selectedHuntAcc = 'c1';
+  let huntLoading = false;
+  let lastHuntResult = null;
+  let calcSubView = 'pvp';
+  let lastCalcPvpData = null;
+  let selectedTowerTarget = 30;
   let marketCategory = 'zmove';
   let modalHandler = null;
   const pendingConfirmReturn = new Map();
   const localSubmitting = new Set();
+
+  const TOWER_TARGETS = [
+    { alvo: 10, custo: 1 },
+    { alvo: 20, custo: 2 },
+    { alvo: 30, custo: 3 },
+    { alvo: 40, custo: 4 },
+    { alvo: 50, custo: 5 },
+    { alvo: 60, custo: 6 },
+    { alvo: 100, custo: 10 },
+  ];
+  const TIPO_PT_MAP = {
+    NORMAL: 'Normal', FIRE: 'Fogo', WATER: 'Água', GRASS: 'Planta', ELECTRIC: 'Elétrico',
+    ICE: 'Gelo', FIGHTING: 'Lutador', POISON: 'Veneno', GROUND: 'Terra', FLYING: 'Voador',
+    PSYCHIC: 'Psíquico', BUG: 'Inseto', ROCK: 'Pedra', GHOST: 'Fantasma', DRAGON: 'Dragão',
+    DARK: 'Sombrio', STEEL: 'Aço', FAIRY: 'Fada',
+  };
 
   const $ = (sel) => document.querySelector(sel);
   const htmlSigCache = new WeakMap();
@@ -197,9 +221,13 @@
   }
 
   function setView(viewId) {
-    activeView = viewId || 'contas';
+    const next = viewId || 'contas';
+    if (next !== 'alertas') lastNonAlertView = next;
+    activeView = next;
     document.querySelectorAll('.view-pane').forEach((p) => p.classList.toggle('active', p.id === `view-${activeView}`));
     document.querySelectorAll('#bottom-nav .nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === activeView));
+    const alertsBtn = $('#btn-alerts');
+    if (alertsBtn) alertsBtn.style.borderColor = activeView === 'alertas' ? 'var(--cyan)' : '';
     if (lastState) renderActiveView(lastState);
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -233,6 +261,9 @@
     const cpuShow = mini.sysCpuPct != null ? mini.sysCpuPct : mini.cpuPct;
     if (cpuShow != null) parts.push(`CPU ${Number(cpuShow).toFixed(0)}%`);
     if (mini.tempC != null) parts.push(`${Math.round(mini.tempC)}°C`);
+    if (state.diaSazonal?.tipo) {
+      parts.push(`Dia: ${TIPO_PT_MAP[state.diaSazonal.tipo] || state.diaSazonal.tipo}`);
+    }
     meta.textContent = parts.join(' · ');
 
     $('#host-sub').textContent = state.hostMode === 'mini'
@@ -272,6 +303,11 @@
       : '';
 
     const tags = [];
+    const twAcc = state.tower?.accounts?.[acc.id];
+    if (acc.inTower || twAcc?.inTower) {
+      const fl = twAcc?.torre?.andar ? `Andar ${twAcc.torre.andar}/${twAcc.torre.alvo || 30}` : 'Na Torre';
+      tags.push(`<span class="pill-tag cyan">🗼 ${esc(fl)}${state.tower?.config?.enabled ? ' · Auto' : ''}</span>`);
+    }
     if (acc.bicicleta?.equipadaRar) tags.push(`<span class="pill-tag cyan">🚲 ${esc(acc.bicicleta.equipadaRar)}</span>`);
     if (acc.routines?.vipShort) tags.push(`<span class="pill-tag ${acc.routines.vip?.status === 'atencao' ? 'warn' : 'ok'}">VIP ${esc(acc.routines.vipShort)}</span>`);
     if (acc.ecoActive) tags.push('<span class="pill-tag">⚡ Eco</span>');
@@ -332,6 +368,8 @@
 
     const isBusy = localSubmitting.has(acc.id) || !!tr?.inFlight;
     const awaitingConfirm = pendingConfirmReturn.get(acc.id) === true;
+    const xpRowCard = (state.strategy?.xpOptimizer?.accounts || []).find((x) => x.id === acc.id);
+    const bestXpSlug = xpRowCard?.bestZone?.slug || '';
 
     let actionHtml = '';
     if (isBusy) {
@@ -341,6 +379,13 @@
         <div class="btn-row">
           <button class="btn sm confirm-step act-confirm" type="button" data-acc="${esc(acc.id)}">Confirmar: enviar ${esc(acc.code)} p/ Mini-PC</button>
           <button class="btn sm auto-w act-cancel" type="button" data-acc="${esc(acc.id)}">Cancelar</button>
+        </div>
+      `;
+    } else if (acc.host === 'mini-pc' && acc.wsReady && acc.noCentro && acc.progressStatus !== 'farm_confirmado' && bestXpSlug) {
+      actionHtml = `
+        <div class="btn-row">
+          <button class="btn sm green act-go-xp" type="button" data-acc="${esc(acc.id)}" data-slug="${esc(bestXpSlug)}">Ir p/ Melhor XP</button>
+          <button class="btn sm auto-w act-open-ctrl" type="button" data-acc="${esc(acc.id)}">Controles</button>
         </div>
       `;
     } else {
@@ -488,6 +533,111 @@
       ? `<div class="transfer-box ${esc(trCtrl.status)}" style="margin-bottom:8px;">${esc(trCtrl.detail || trCtrl.status)}</div>`
       : '';
 
+    // Card Torre Eterna + Auto-Troca V3
+    const twCfg = state.tower?.config || {};
+    const twAcc = state.tower?.accounts?.[acc.id] || {};
+    const twInfo = twAcc.towerInfo || null;
+    const bossTokens = Number(twAcc.bossTokens ?? twInfo?.tokens ?? 0) || 0;
+    const twIn = !!(twAcc.inTower || acc.inTower);
+    const twStatusTxt = twIn
+      ? `Em curso: Andar ${twAcc.torre?.andar || '?'}/${twAcc.torre?.alvo || '?'}`
+      : (twInfo
+        ? (twInfo.usadaHoje ? 'Usada hoje' : (twInfo.ligada ? 'Livre hoje!' : 'Fechada'))
+        : 'Toque em "Ver Info"');
+    const twTargetBtns = TOWER_TARGETS.map((t) => {
+      const isShort = bossTokens < t.custo;
+      return `<button type="button" class="tower-tgt-btn ${selectedTowerTarget === t.alvo ? 'active' : ''} ${isShort ? 'short' : ''}" data-tw-target="${t.alvo}"><span>${t.alvo}</span><small>${t.custo}🥉</small></button>`;
+    }).join('');
+    const twLogsHtml = Array.isArray(twAcc.log) && twAcc.log.length
+      ? `<div class="event-list" style="margin-top:8px;">${twAcc.log.slice(0, 3).map((lg) => `<div class="ev-item"><span class="ev-time">${esc(lg.hora)}</span><span class="ev-text">${esc(lg.text)}</span></div>`).join('')}</div>`
+      : '';
+    const towerCard = `
+      <div class="card" style="${twIn ? 'border-color:rgba(34,211,238,0.55);' : ''}">
+        <div class="card-title-row">
+          <h3>🗼 Torre Eterna &amp; Auto-Troca V3</h3>
+          <span class="pill-tag ${twIn ? 'cyan' : (twCfg.enabled ? 'ok' : '')}">${esc(twStatusTxt)}</span>
+        </div>
+        <div class="muted" style="font-size:12px; margin-bottom:8px;">
+          Boss Tokens: <strong>${fmtNum(bossTokens)} 🥉</strong>
+          ${twInfo?.recordeSemana?.andar ? ` · Recorde semana: <strong>Andar ${twInfo.recordeSemana.andar}</strong>` : ''}
+          ${twIn && twAcc.enemyInfo ? `<br>Alvo: <strong>${esc(twAcc.enemyInfo.nome)}</strong> (${esc((twAcc.enemyInfo.tipos || []).join('/'))})${twAcc.activeEval ? ` · Ativo: <strong>${esc(twAcc.activeEval.nome)}</strong>${twAcc.activeEval.hpPct != null ? ` (${twAcc.activeEval.hpPct}% HP)` : ''}` : ''}` : ''}
+        </div>
+        <div class="switch-list" style="margin-bottom:9px;">
+          <div class="switch-row">
+            <div class="switch-info"><strong>Auto-Torre V3 (Auto-Troca)</strong><small>Troca automaticamente entre os 5 da Equipe</small></div>
+            <button type="button" class="toggle-btn ${twCfg.enabled ? 'on' : ''}" data-tw-cfg="enabled" data-tw-next="${twCfg.enabled ? '0' : '1'}">${twCfg.enabled ? 'ON' : 'OFF'}</button>
+          </div>
+          <div class="switch-row">
+            <div class="switch-info"><strong>Rotação Cooldown (600/Z)</strong><small>Alterna quando golpe forte recarrega</small></div>
+            <button type="button" class="toggle-btn ${twCfg.rotationEnabled !== false ? 'on' : ''}" data-tw-cfg="rotationEnabled" data-tw-next="${twCfg.rotationEnabled !== false ? '0' : '1'}">${twCfg.rotationEnabled !== false ? 'ON' : 'OFF'}</button>
+          </div>
+          <div class="switch-row">
+            <div class="switch-info"><strong>Auto-Escolha (AoE/Cura/Reviver)</strong><small>Escolhe bônus nos andares 10/20/30+</small></div>
+            <button type="button" class="toggle-btn ${twCfg.autoChoiceEnabled !== false ? 'on' : ''}" data-tw-cfg="autoChoiceEnabled" data-tw-next="${twCfg.autoChoiceEnabled !== false ? '0' : '1'}">${twCfg.autoChoiceEnabled !== false ? 'ON' : 'OFF'}</button>
+          </div>
+        </div>
+        ${twIn ? `
+          <div class="btn-grid-2">
+            <button type="button" class="btn sm cyan" data-ctrl-act="tower-swap-now" ${canAuto ? '' : 'disabled'}>⚡ Trocar Melhor Agora</button>
+            <button type="button" class="btn sm danger-outline" data-ctrl-act="tower-exit" ${canAuto ? '' : 'disabled'}>Sair da Torre</button>
+          </div>
+        ` : `
+          <div class="muted" style="font-size:11px; margin-bottom:5px;">Escolha o andar alvo (custo em Boss Tokens):</div>
+          <div class="tower-targets">${twTargetBtns}</div>
+          <div class="btn-grid-2">
+            <button type="button" class="btn sm primary" data-ctrl-act="tower-enter" ${canAuto ? '' : 'disabled'}>🗼 Entrar (Andar ${selectedTowerTarget})</button>
+            <button type="button" class="btn sm" data-ctrl-act="tower-fetch-info" ${canAuto ? '' : 'disabled'}>🔄 Ver Info Torre</button>
+          </div>
+        `}
+        ${twLogsHtml}
+      </div>
+    `;
+
+    // Resumo PvP C1 (somente leitura — nunca altera o time de 5 Pokémon)
+    const pvp = state.pvpSummary;
+    const pvpCard = acc.id === 'c1' && pvp && (pvp.posicao != null || pvp.pontos != null) ? `
+      <div class="card">
+        <div class="card-title-row">
+          <h3>⚔️ PvP Ranqueado (C1 · Leitura)</h3>
+          <span class="pill-tag ${acc.pvpAutoFila === false ? 'warn' : 'ok'}">${acc.pvpAutoFila === false ? 'Fila OFF' : (acc.pvpEmFila ? 'Na Fila' : 'Fila ON')}</span>
+        </div>
+        <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr);">
+          <div class="kpi"><small>Posição</small><strong>#${pvp.posicao ?? '--'}</strong></div>
+          <div class="kpi xp"><small>Pontos</small><strong>${pvp.pontos != null ? fmtNum(pvp.pontos) : '--'}</strong></div>
+          <div class="kpi gold"><small>Winrate</small><strong>${pvp.winrate != null ? `${(pvp.winrate * 100).toFixed(1)}%` : '--'}</strong></div>
+        </div>
+      </div>
+    ` : '';
+
+    // Card Bônus Twitch (funciona no Mini-PC em modo popout ultra-leve com trava de RAM)
+    const twi = state.twitch || {};
+    const twiAccs = Object.values(twi.accounts || {});
+    const twiRows = twiAccs.length
+      ? twiAccs.map((t) => {
+          const bestCh = Array.isArray(t.eligibleChannels) && t.eligibleChannels[0]
+            ? `${t.eligibleChannels[0].canal} (${t.eligibleChannels[0].saldo} pts)`
+            : `${fmtNum(t.totalPoints || 0)} pts`;
+          return `<span>• <strong>${esc(String(t.accountId || '').toUpperCase())}</strong> (${esc(t.login || '--')}): ${t.error ? esc(t.error) : esc(bestCh)}</span>`;
+        }).join('')
+      : '<span>Toque em <strong>Checar Saldos</strong> para consultar via GraphQL (0 MB RAM).</span>';
+    const twitchCard = `
+      <div class="card">
+        <div class="card-title-row">
+          <h3>🟣 Resgate Twitch (${state.hostMode === 'mini' ? 'Mini-PC Ultra-Leve' : 'PC Principal'})</h3>
+          <button type="button" class="toggle-btn ${twi.autoEnabled ? 'on' : ''}" data-ctrl-act="twitch-toggle-auto">${twi.autoEnabled ? 'AUTO ON' : 'AUTO OFF'}</button>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px; display:flex; flex-direction:column; gap:3px;">
+          ${twiRows}
+          ${twi.error ? `<span style="color:#fca5a5;">⚠ ${esc(twi.error)}</span>` : ''}
+          <span style="color:var(--dim);">Consulta 0 MB via GraphQL · Popout sem mídia por ~12s com trava de RAM (&ge; 220 MB livres). Kick segue desativada no Mini-PC.</span>
+        </div>
+        <div class="btn-grid-2">
+          <button type="button" class="btn sm cyan" data-ctrl-act="twitch-check" ${twi.checking ? 'disabled' : ''}>${twi.checking ? 'Checando...' : '🔍 Checar Saldos'}</button>
+          <button type="button" class="btn sm primary" data-ctrl-act="twitch-redeem" ${twi.redeeming ? 'disabled' : ''}>${twi.redeeming ? 'Resgatando...' : '🎁 Resgatar Agora'}</button>
+        </div>
+      </div>
+    `;
+
     const ctrlHtml = `
       <div class="card">
         <div class="card-title-row">
@@ -507,11 +657,15 @@
           <button type="button" class="btn sm" data-ctrl-act="toggle-eco" ${acc.connected ? '' : 'disabled'}>${acc.ecoActive ? '⚡ Eco ON' : '🎮 Ligar Eco'}</button>
           <button type="button" class="btn sm" data-ctrl-act="peek" ${acc.connected ? '' : 'disabled'}>👁 Ver Tela</button>
         </div>
-        <div class="btn-grid-2">
-          <button type="button" class="btn sm" data-ctrl-act="clean-cache">🧹 Limpar RAM Mini</button>
-          <button type="button" class="btn sm danger-outline" data-ctrl-act="disconnect" ${acc.connected ? '' : 'disabled'}>Desconectar</button>
+        <div class="btn-grid-3">
+          <button type="button" class="btn sm green" data-ctrl-act="go-centro-heal" ${canAuto ? '' : 'disabled'}>🏥 Centro</button>
+          <button type="button" class="btn sm" data-ctrl-act="clean-cache">🧹 RAM</button>
+          <button type="button" class="btn sm danger-outline" data-ctrl-act="disconnect" ${acc.connected ? '' : 'disabled'}>Sair</button>
         </div>
       </div>
+
+      ${towerCard}
+      ${pvpCard}
 
       <div class="card">
         <div class="card-title-row">
@@ -542,6 +696,8 @@
         </div>
       </div>
 
+      ${twitchCard}
+
       <div class="card">
         <div class="card-title-row">
           <h3>Rotinas Diárias &amp; Estoque</h3>
@@ -565,7 +721,300 @@
     setHtmlIfChanged($('#ctrl-body'), ctrlHtml);
   }
 
+  function renderHuntHeader(state) {
+    document.querySelectorAll('#strat-sub-chips .sub-chip').forEach((b) => b.classList.toggle('active', b.dataset.stratSub === stratSubView));
+    $('#strat-hunt-pane')?.classList.toggle('hidden', stratSubView !== 'hunt');
+    $('#strat-body')?.classList.toggle('hidden', stratSubView !== 'outland');
+
+    document.querySelectorAll('#hunt-acc-bar .acc-pill').forEach((b) => b.classList.toggle('active', b.dataset.huntAcc === selectedHuntAcc));
+    const ds = state.diaSazonal;
+    const badge = $('#hunt-day-badge');
+    const meta = $('#hunt-day-meta');
+    if (badge) {
+      badge.textContent = ds?.tipo ? `Dia: ${TIPO_PT_MAP[ds.tipo] || ds.tipo}` : 'Dia: --';
+      badge.className = ds?.tipo ? 'pill-tag cyan' : 'pill-tag';
+    }
+    if (meta) {
+      meta.textContent = ds?.tipo
+        ? `Tipagem do Dia (${TIPO_PT_MAP[ds.tipo] || ds.tipo}): 2× dano / ¼ dano sofrido no Mapa`
+        : 'Aguardando diaSazonal do jogo (ou selecione manualmente abaixo)';
+    }
+
+    const sel = $('#hunt-poke-sel');
+    if (sel && document.activeElement !== sel) {
+      const acc = (state.accounts || []).find((a) => a.id === selectedHuntAcc);
+      const party = Array.isArray(acc?.party) ? acc.party : [];
+      const curVal = sel.value;
+      const optsHtml = `<option value="">Ativo atual${party[0] ? ` (${esc(party[0].nome)} Nv ${party[0].level})` : ''}</option>`
+        + party.map((pk) => `<option value="${esc(pk.id)}">${pk.shiny ? '★ ' : ''}${esc(pk.nome)} Nv ${pk.level}${pk.tmAoe ? ' [AoE]' : ''}${pk.active ? ' (Ativo)' : ''}</option>`).join('');
+      if (htmlSigCache.get(sel) !== optsHtml) {
+        htmlSigCache.set(sel, optsHtml);
+        sel.innerHTML = optsHtml;
+        if (curVal && party.some((p) => String(p.id) === curVal)) sel.value = curVal;
+      }
+    }
+  }
+
+  function renderHuntResults(data) {
+    const host = $('#hunt-results');
+    if (!host) return;
+    if (!data) return;
+    if (!data.ok) {
+      setHtmlIfChanged(host, `<div class="auth-error">${esc(data.error || 'Falha ao calcular /hunt.')}</div>`);
+      return;
+    }
+    const rec = data.recommendation || {};
+    const ds = data.diaSazonal || {};
+    const pk = data.pokemon || {};
+    const cur = data.currentHunt;
+    const best = data.bestHunt;
+    const bx = data.bonusXp || {};
+    const recCls = rec.action === 'TROCAR' ? 'warn' : 'ok';
+
+    const recCard = `
+      <div class="card" style="${rec.action === 'TROCAR' ? 'border-color:rgba(245,158,11,0.55);' : 'border-color:rgba(16,185,129,0.5);'}">
+        <div class="card-title-row">
+          <h3>${pk.shiny ? '★ ' : ''}${esc(pk.nome)} Nv ${fmtNum(pk.level)} ${pk.tmAoe ? '[AoE]' : ''}</h3>
+          <span class="pill-tag ${recCls}">${rec.action === 'TROCAR' ? `+${rec.deltaPct}% XP/h` : 'Top #1'}</span>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:7px;">
+          Tipos: <strong>${esc((pk.tipos || []).join('/'))}</strong>
+          ${ds.tipoAplicado ? ` · Dia Sazonal: <strong>${esc(ds.tipoLabel)}</strong>${ds.pkBuff2x ? ' <strong style="color:#86efac;">(SEU 2× BUFF!)</strong>' : ''}${ds.escudoNovato ? ' · Shield Novato' : ''}` : ' · Sem Tipagem do Dia'}
+          · Bônus XP: <strong>${bx.treinador || 1}×</strong>${data.bicicleta ? ` · 🚲 ${esc(data.bicicleta.rar)}` : ''}
+        </div>
+        <div style="font-size:12.5px; color:var(--text); margin-bottom:9px;">${esc(rec.summary || '')}</div>
+        ${cur ? `
+          <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr); margin-bottom:9px;">
+            <div class="kpi"><small>Atual: ${esc(cur.nome)}</small><strong>${fmtCompact(cur.xpTreinadorH)} XP/h</strong></div>
+            <div class="kpi xp"><small>#1: ${esc(best?.nome || '--')}</small><strong>${best ? fmtCompact(best.xpTreinadorH) : '--'} XP/h</strong></div>
+          </div>
+        ` : ''}
+        ${rec.action === 'TROCAR' && best?.slug ? `<button type="button" class="btn sm green" data-hunt-go="${esc(best.slug)}">🚀 Ir p/ ${esc(best.nome)} agora</button>` : ''}
+      </div>
+    `;
+
+    const rowsHtml = (data.topHunts || []).map((h) => {
+      const cls = `hunt-row${h.isCurrent ? ' current' : ''}${h.rank === 1 ? ' top1' : ''}${h.mortesH >= 1 || h.umHit ? ' risk' : ''}`;
+      return `
+        <div class="${cls}">
+          <div class="row between">
+            <div style="min-width:0;">
+              <strong>#${h.rank} ${esc(h.nome)}</strong>
+              <span class="muted" style="font-size:11px;"> Nv ${fmtNum(h.nivel)} · ${esc(h.regiao)}</span>
+            </div>
+            <div class="row" style="gap:4px;">
+              ${h.isCurrent ? '<span class="pill-tag cyan">Atual</span>' : ''}
+              ${h.mobTemTipoDia ? '<span class="pill-tag warn">Dia ¼×</span>' : ''}
+              ${h.mortesH >= 1 || h.umHit ? `<span class="pill-tag" style="border-color:rgba(239,68,68,0.5);color:#fca5a5;">☠ ${h.umHit ? '1-hit' : `${h.mortesH}/h`}</span>` : ''}
+            </div>
+          </div>
+          <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr);">
+            <div class="kpi xp"><small>XP/h</small><strong>${fmtCompact(h.xpTreinadorH)}</strong></div>
+            <div class="kpi gold"><small>Ouro/h</small><strong>${fmtCompact(h.ouroH)}</strong></div>
+            <div class="kpi"><small>Abates/h</small><strong>${fmtNum(h.kph)}</strong></div>
+          </div>
+          <div class="row between" style="font-size:11.5px;">
+            <span class="muted">Efet: <strong>${h.efetividade}×</strong> · TTK ${h.ttk != null ? `${h.ttk}s` : '--'}${h.melhorGolpe ? ` · ${esc(h.melhorGolpe)}` : ''}</span>
+            <button type="button" class="btn sm auto-w ${h.isCurrent ? '' : 'cyan'}" data-hunt-go="${esc(h.slug)}" ${h.isCurrent ? 'disabled' : ''}>${h.isCurrent ? 'Aqui' : 'Ir'}</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    setHtmlIfChanged(host, recCard + rowsHtml);
+  }
+
+  async function runHuntAnalysis() {
+    if (huntLoading) return;
+    huntLoading = true;
+    const btn = $('#btn-run-hunt');
+    if (btn) { btn.disabled = true; btn.textContent = 'Calculando /Hunt...'; }
+    try {
+      const payload = {
+        accountId: selectedHuntAcc,
+        pokemonId: $('#hunt-poke-sel')?.value || '',
+        tipoDoDiaOverride: $('#hunt-day-sel')?.value || 'auto',
+        ordem: $('#hunt-order-sel')?.value || 'xp',
+        area: $('#hunt-area-sel')?.value || 'mapa',
+        limit: 15,
+      };
+      const res = await apiFetch('/api/mobile/hunt-analyze', 'POST', payload, 20_000);
+      lastHuntResult = res.data || { ok: false, error: 'Sem resposta do servidor.' };
+      renderHuntResults(lastHuntResult);
+      if (!res.ok) showToast(lastHuntResult.error || 'Erro no /Hunt.', 'err');
+    } catch (e) {
+      if (e.isAuth) { saveToken(''); showAuth(e.message); }
+      else {
+        renderHuntResults({ ok: false, error: e.message || 'Erro de rede' });
+        showToast(`Erro /Hunt: ${e.message || 'rede'}`, 'err');
+      }
+    } finally {
+      huntLoading = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'Calcular Melhor /Hunt Agora'; }
+    }
+  }
+
+  function renderCalcSubView() {
+    document.querySelectorAll('#calc-sub-chips .sub-chip').forEach((b) => b.classList.toggle('active', b.dataset.calcSub === calcSubView));
+    $('#calc-pvp-pane')?.classList.toggle('hidden', calcSubView !== 'pvp');
+    $('#calc-xp-pane')?.classList.toggle('hidden', calcSubView !== 'xp');
+  }
+
+  function renderCalcPvpResult(data) {
+    const host = $('#mob-calc-pvp-out');
+    if (!host) return;
+    if (!data || !data.ok) {
+      setHtmlIfChanged(host, `<div class="auth-error">${esc(data?.error || 'Erro ao simular Pokémon.')}</div>`);
+      return;
+    }
+    lastCalcPvpData = data;
+    const sim = data.simulation;
+    const p = data.parsed;
+
+    // Popula dropdown de evoluções preservando seleção atual
+    const sel = $('#mob-calc-target-sp');
+    if (sel && Array.isArray(data.destinations)) {
+      const opts = data.destinations.map((d) => `<option value="${d.id}">${esc(d.name)} (${d.kind === 'mega' ? 'Mega' : (d.kind === 'final' ? 'Final' : 'Base')})</option>`).join('');
+      if (htmlSigCache.get(sel) !== opts) {
+        htmlSigCache.set(sel, opts);
+        sel.innerHTML = opts;
+      }
+      sel.value = String(data.targetSpeciesId);
+    }
+
+    const st = sim.stats || {};
+    const warnHtml = Array.isArray(sim.ivLossWarnings) && sim.ivLossWarnings.length
+      ? `<div class="transfer-box atencao" style="margin-top:8px;">⚠ ${sim.ivLossWarnings.map((w) => esc(w)).join(' · ')}</div>`
+      : '';
+    const compHtml = Array.isArray(data.comparisons) && data.comparisons.length > 1
+      ? `
+        <div class="card">
+          <div class="card-title-row"><h3>Evoluções &amp; Megas (Nv ${fmtNum(data.targetLevel)})</h3><span class="muted" style="font-size:11px;">Toque p/ escolher</span></div>
+          <table class="calc-table">
+            <thead><tr><th>Forma</th><th>Alc</th><th>Sem Z</th><th>Com Z</th></tr></thead>
+            <tbody>
+              ${data.comparisons.map((c) => `
+                <tr class="${c.speciesId === data.targetSpeciesId ? 'sel' : ''}" data-calc-pick-sp="${c.speciesId}" style="cursor:pointer;">
+                  <td><strong>${esc(c.nome)}</strong></td>
+                  <td>${c.alc}${c.alc >= 2 ? '🏹' : '🗡️'}</td>
+                  <td>${fmtNum(c.poderSemZ)}</td>
+                  <td style="color:#7dd3fc;"><strong>${fmtNum(c.poderComZ)}</strong></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `
+      : '';
+
+    setHtmlIfChanged(host, `
+      <div class="card" style="border-color:rgba(34,211,238,0.5);">
+        <div class="card-title-row">
+          <h3>${p.shiny ? '★ ' : ''}${esc(sim.targetName)} · Nv ${fmtNum(data.targetLevel)}</h3>
+          <span class="pill-tag cyan">N=${sim.nivelEfetivo} · ${sim.alc}${sim.alc >= 2 ? '🏹' : '🗡️'}</span>
+        </div>
+        <div class="muted" style="font-size:11.5px; margin-bottom:8px;">
+          ${esc((sim.tipos || []).join(' / '))} · P${p.potencia} · Q ${Number(p.quality).toFixed(3)}${sim.pasNome ? ` · Passiva: ${esc(sim.pasNome)}` : ''}
+        </div>
+        <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr); margin-bottom:9px;">
+          <div class="kpi"><small>Poder PvP (sem Z)</small><strong>${fmtNum(sim.poderSemZ)}</strong></div>
+          <div class="kpi xp"><small>Poder PvP (com Z-Move)</small><strong>${fmtNum(sim.poderComZ)}</strong></div>
+        </div>
+        <div class="calc-stat-grid">
+          <div class="calc-stat-box"><small>HP Combate</small><strong>${fmtNum(st.hpCombate)}</strong></div>
+          <div class="calc-stat-box"><small>ATK / SP.ATK</small><strong>${fmtNum(st.atk)} / ${fmtNum(st.spAtk)}</strong></div>
+          <div class="calc-stat-box"><small>DEF Média</small><strong>${fmtNum(Math.round(st.defMedia || 0))}</strong></div>
+          <div class="calc-stat-box"><small>DEF</small><strong>${fmtNum(st.def)}</strong></div>
+          <div class="calc-stat-box"><small>SP.DEF</small><strong>${fmtNum(st.spDef)}</strong></div>
+          <div class="calc-stat-box"><small>SPD</small><strong>${fmtNum(st.speed)}</strong></div>
+        </div>
+        ${warnHtml}
+      </div>
+      ${compHtml}
+    `);
+  }
+
+  async function runCalcPvp(overrideTargetSp = null) {
+    const fichaText = ($('#mob-calc-ficha')?.value || '').trim();
+    const species = ($('#mob-calc-species')?.value || '').trim();
+    if (!fichaText && !species) {
+      showToast('Cole uma ficha ou digite uma espécie (ex: Eevee, Tyranitar).', 'warn');
+      return;
+    }
+    const payload = {
+      mode: 'pvp-sim',
+      fichaText,
+      species,
+      level: Number($('#mob-calc-lv')?.value) || 1000,
+      targetSpeciesId: overrideTargetSp != null ? Number(overrideTargetSp) : (Number($('#mob-calc-target-sp')?.value) || 0),
+      targetLevel: Number($('#mob-calc-target-lv')?.value) || 3000,
+      potencia: Number($('#mob-calc-pot')?.value) || 1,
+      quality: Number($('#mob-calc-q')?.value) || 1.1,
+      ivDefault: Number($('#mob-calc-iv')?.value) || 22,
+      shiny: !!$('#mob-calc-shiny')?.checked,
+      comZmove: !!$('#mob-calc-zmove')?.checked,
+    };
+    try {
+      const res = await apiFetch('/api/mobile/calc', 'POST', payload, 10_000);
+      renderCalcPvpResult(res.data || { ok: false, error: 'Erro ao calcular.' });
+      if (res.ok && res.data?.parsed && fichaText) {
+        $('#mob-calc-species').value = res.data.parsed.nome || '';
+        $('#mob-calc-lv').value = String(res.data.parsed.level || 1000);
+        $('#mob-calc-pot').value = String(res.data.parsed.potencia || 1);
+        $('#mob-calc-q').value = String(res.data.parsed.quality || 1.1);
+        $('#mob-calc-shiny').checked = !!res.data.parsed.shiny;
+        $('#mob-calc-zmove').checked = !!res.data.parsed.comZmove;
+      }
+    } catch (e) {
+      if (e.isAuth) { saveToken(''); showAuth(e.message); }
+      else renderCalcPvpResult({ ok: false, error: e.message || 'Erro de rede' });
+    }
+  }
+
+  async function runCalcXpEta(accIdOverride = '') {
+    const payload = {
+      mode: 'xp-eta',
+      accountId: accIdOverride || '',
+      currentLevel: Number($('#mob-xp-cur-lv')?.value) || 0,
+      targetLevel: Number($('#mob-xp-tgt-lv')?.value) || 0,
+      xpPerHour: ($('#mob-xp-rate')?.value || '').trim(),
+      eventPct: Number($('#mob-xp-ev')?.value) || 0,
+      rateAlreadyIncludesEvent: !!$('#mob-xp-inc-ev')?.checked,
+    };
+    try {
+      const res = await apiFetch('/api/mobile/calc', 'POST', payload, 10_000);
+      const d = res.data;
+      const host = $('#mob-calc-xp-out');
+      if (!d || !d.ok) {
+        setHtmlIfChanged(host, `<div class="auth-error">${esc(d?.error || 'Informe nível atual, nível alvo e XP/h.')}</div>`);
+        return;
+      }
+      const etaDate = d.etaTimestamp ? new Date(d.etaTimestamp).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '--';
+      setHtmlIfChanged(host, `
+        <div class="card" style="border-color:rgba(16,185,129,0.5);">
+          <div class="card-title-row">
+            <h3>Nv ${fmtNum(d.currentLevel)} → Nv ${fmtNum(d.targetLevel)}</h3>
+            <span class="pill-tag ok">${esc(d.tempoFormatado || '--')}</span>
+          </div>
+          <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr); margin-bottom:8px;">
+            <div class="kpi xp"><small>XP/h Efetivo</small><strong>${fmtCompact(d.taxaEfetiva)}</strong></div>
+            <div class="kpi gold"><small>XP Faltando</small><strong>${fmtCompact(d.xpRestante)}</strong></div>
+          </div>
+          <div class="muted" style="font-size:12px;">
+            Previsão: <strong>${esc(etaDate)}</strong>
+            ${d.tempoSemEventoFormatado && d.eventPct > 0 ? `<br>Sem evento (+0%): <strong>${esc(d.tempoSemEventoFormatado)}</strong> (evento +${d.eventPct}% economiza tempo!)` : ''}
+          </div>
+        </div>
+      `);
+    } catch (e) {
+      if (e.isAuth) { saveToken(''); showAuth(e.message); }
+      else setHtmlIfChanged($('#mob-calc-xp-out'), `<div class="auth-error">${esc(e.message || 'Erro de rede')}</div>`);
+    }
+  }
+
   function renderEstrategiaView(state) {
+    renderHuntHeader(state);
+    if (stratSubView !== 'outland') return;
     const stratHost = $('#strat-body');
     const st = state.strategy;
     if (!st) {
@@ -849,6 +1298,7 @@
     if (activeView === 'contas') renderContasView(state);
     else if (activeView === 'controle') renderControleView(state);
     else if (activeView === 'estrategia') renderEstrategiaView(state);
+    else if (activeView === 'calc') renderCalcSubView();
     else if (activeView === 'mercado') renderMercadoView(state);
     else if (activeView === 'alertas') renderAlertasView(state);
   }
@@ -912,6 +1362,11 @@
       else showToast(`Retomada enviada para ${accId.toUpperCase()} — feche a aba do PokeIdle no celular e aguarde ficar 🟢 Farm confirmado.`, 'warn', 5200);
       if (res.data?.state) renderState(res.data.state);
       else await refreshState(false);
+      // Como a retomada suave (clicar "Jogar aqui") costuma confirmar em 2-5s, agenda 2 leituras rápidas
+      if (res.ok) {
+        setTimeout(() => { if (!document.hidden && token) refreshState(false); }, 2200);
+        setTimeout(() => { if (!document.hidden && token) refreshState(false); }, 5500);
+      }
     } catch (e) {
       if (e.isAuth) { saveToken(''); showAuth(e.message); }
       else showToast(`Erro de rede: ${e.message || 'sem resposta'}`, 'err');
@@ -1088,6 +1543,11 @@
       if (token) startPolling();
     });
 
+    $('#btn-alerts')?.addEventListener('click', () => {
+      if (activeView === 'alertas') setView(lastNonAlertView || 'contas');
+      else setView('alertas');
+    });
+    $('#btn-alerts-back')?.addEventListener('click', () => setView(lastNonAlertView || 'contas'));
     $('#btn-refresh').addEventListener('click', () => refreshState(true));
     $('#btn-logout').addEventListener('click', () => {
       saveToken('');
@@ -1135,6 +1595,11 @@
         setView('controle');
         return;
       }
+      if (btn.classList.contains('act-go-xp')) {
+        const slug = btn.dataset.slug;
+        if (slug) sendMobileAction({ action: 'select-hunt', accountId: accId, slug });
+        return;
+      }
       if (btn.classList.contains('act-cancel')) {
         pendingConfirmReturn.delete(accId);
         if (lastState) renderContasView(lastState);
@@ -1153,6 +1618,23 @@
 
     // Ações na aba Controle
     $('#ctrl-body').addEventListener('click', async (ev) => {
+      const twTgt = ev.target.closest('[data-tw-target]');
+      if (twTgt) {
+        selectedTowerTarget = Number(twTgt.dataset.twTarget) || 30;
+        if (lastState) renderControleView(lastState);
+        return;
+      }
+
+      const twCfgBtn = ev.target.closest('[data-tw-cfg]');
+      if (twCfgBtn && !twCfgBtn.disabled) {
+        const key = twCfgBtn.dataset.twCfg;
+        const val = twCfgBtn.dataset.twNext === '1';
+        setCtrlStatus(`Atualizando Auto-Torre (${key} = ${val ? 'ON' : 'OFF'})...`);
+        const r = await sendMobileAction({ action: 'tower-set-config', config: { [key]: val } });
+        setCtrlStatus(r.ok ? (r.data?.message || 'Auto-Torre atualizada!') : r.error, r.ok ? 'ok' : 'err');
+        return;
+      }
+
       const autoBtn = ev.target.closest('[data-auto-key]');
       if (autoBtn && !autoBtn.disabled) {
         const key = autoBtn.dataset.autoKey;
@@ -1169,6 +1651,58 @@
 
       if (act === 'return-mini') {
         await triggerReturnToMini(selectedCtrlAcc);
+      } else if (act === 'tower-fetch-info') {
+        setCtrlStatus(`Consultando Torre de ${selectedCtrlAcc.toUpperCase()}...`);
+        const r = await sendMobileAction({ action: 'tower-fetch-info', accountId: selectedCtrlAcc });
+        setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
+        setTimeout(() => { if (!document.hidden && token) refreshState(false); }, 1400);
+      } else if (act === 'tower-enter') {
+        const tgt = TOWER_TARGETS.find((x) => x.alvo === selectedTowerTarget) || { alvo: 30, custo: 3 };
+        openConfirmSpendModal({
+          title: `Entrar na Torre (${selectedCtrlAcc.toUpperCase()})`,
+          summary: `Vai ao Centro, cura a equipe, ativa Auto-Troca V3 e entra na Torre até o Andar ${tgt.alvo}.`,
+          costText: `${tgt.custo} Boss Token(s) 🥉`,
+          onConfirm: async () => {
+            setCtrlStatus(`Entrando na Torre (Andar ${tgt.alvo}) com ${selectedCtrlAcc.toUpperCase()}...`);
+            const r = await sendMobileAction({
+              action: 'tower-enter',
+              accountId: selectedCtrlAcc,
+              alvo: tgt.alvo,
+              goCentroFirst: true,
+              enableAutoTower: true,
+              confirmed: true,
+            });
+            setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
+            setTimeout(() => { if (!document.hidden && token) refreshState(false); }, 2500);
+          },
+        });
+      } else if (act === 'tower-exit') {
+        openConfirmSpendModal({
+          title: `Sair da Torre (${selectedCtrlAcc.toUpperCase()})`,
+          summary: `Encerra a subida atual da Torre em ${selectedCtrlAcc.toUpperCase()}.`,
+          costText: 'Encerra a tentativa de hoje',
+          onConfirm: async () => {
+            const r = await sendMobileAction({ action: 'tower-exit', accountId: selectedCtrlAcc, confirmed: true });
+            setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
+          },
+        });
+      } else if (act === 'tower-swap-now') {
+        const r = await sendMobileAction({ action: 'tower-swap-now', accountId: selectedCtrlAcc });
+        setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
+      } else if (act === 'go-centro-heal') {
+        const r = await sendMobileAction({ action: 'go-centro-heal', accountId: selectedCtrlAcc });
+        setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
+      } else if (act === 'twitch-toggle-auto') {
+        const r = await sendMobileAction({ action: 'twitch-toggle-auto' });
+        setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
+      } else if (act === 'twitch-check') {
+        setCtrlStatus('Consultando saldos Twitch via GraphQL...');
+        const r = await sendMobileAction({ action: 'twitch-check' });
+        setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
+      } else if (act === 'twitch-redeem') {
+        setCtrlStatus('Executando resgate de bônus Twitch (popout ultra-leve)...');
+        const r = await sendMobileAction({ action: 'twitch-redeem' });
+        setCtrlStatus(r.ok ? r.data?.message : r.error, r.ok ? 'ok' : 'err');
       } else if (act === 'reload') {
         setCtrlStatus(`Recarregando ${selectedCtrlAcc.toUpperCase()}...`);
         const r = await sendMobileAction({ action: 'reload-account', accountId: selectedCtrlAcc });
@@ -1215,6 +1749,80 @@
         await sendMobileAction({ action: 'autosell-action', accountId: selectedCtrlAcc, subAction: 'step' });
       }
     });
+
+    // Sub-abas /Hunt vs Outland & Metas
+    $('#strat-sub-chips')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.sub-chip[data-strat-sub]');
+      if (!btn) return;
+      stratSubView = btn.dataset.stratSub;
+      if (lastState) renderEstrategiaView(lastState);
+    });
+    $('#hunt-acc-bar')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.acc-pill[data-hunt-acc]');
+      if (!btn) return;
+      selectedHuntAcc = btn.dataset.huntAcc;
+      if (lastState) renderHuntHeader(lastState);
+      runHuntAnalysis();
+    });
+    $('#btn-run-hunt')?.addEventListener('click', () => runHuntAnalysis());
+    $('#hunt-results')?.addEventListener('click', async (ev) => {
+      const goBtn = ev.target.closest('[data-hunt-go]');
+      if (!goBtn || goBtn.disabled) return;
+      const slug = goBtn.dataset.huntGo;
+      if (!slug) return;
+      await sendMobileAction({ action: 'select-hunt', accountId: selectedHuntAcc, slug });
+    });
+
+    // Sub-abas e eventos da Calculadora Mobile (PvP + Evolução & Tempo p/ Nível)
+    $('#calc-sub-chips')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.sub-chip[data-calc-sub]');
+      if (!btn) return;
+      calcSubView = btn.dataset.calcSub;
+      renderCalcSubView();
+    });
+    $('#btn-calc-clear')?.addEventListener('click', () => {
+      if ($('#mob-calc-ficha')) $('#mob-calc-ficha').value = '';
+      if ($('#mob-calc-species')) $('#mob-calc-species').value = '';
+      if ($('#mob-calc-target-sp')) $('#mob-calc-target-sp').innerHTML = '<option value="">Mesma / Auto</option>';
+      setHtmlIfChanged($('#mob-calc-pvp-out'), '');
+    });
+    $('#mob-calc-ficha')?.addEventListener('paste', () => {
+      setTimeout(() => runCalcPvp(0), 60);
+    });
+    $('#mob-calc-lv-btns')?.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-qlv]');
+      if (!b) return;
+      const v = b.dataset.qlv;
+      const tgt = $('#mob-calc-target-lv');
+      if (tgt) tgt.value = v === 'atual' ? ($('#mob-calc-lv')?.value || '1000') : v;
+      if (($('#mob-calc-ficha')?.value || '').trim() || ($('#mob-calc-species')?.value || '').trim()) {
+        runCalcPvp();
+      }
+    });
+    $('#mob-calc-target-sp')?.addEventListener('change', () => runCalcPvp());
+    $('#mob-calc-zmove')?.addEventListener('change', () => {
+      if (lastCalcPvpData) runCalcPvp();
+    });
+    $('#btn-calc-pvp-run')?.addEventListener('click', () => runCalcPvp());
+    $('#mob-calc-pvp-out')?.addEventListener('click', (ev) => {
+      const tr = ev.target.closest('tr[data-calc-pick-sp]');
+      if (!tr) return;
+      const spId = Number(tr.dataset.calcPickSp);
+      if (spId > 0) runCalcPvp(spId);
+    });
+    $('#mob-xp-fill-bar')?.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-xp-acc]');
+      if (!b || !lastState) return;
+      const acc = (lastState.accounts || []).find((a) => a.id === b.dataset.xpAcc);
+      if (!acc) return;
+      if ($('#mob-xp-cur-lv')) $('#mob-xp-cur-lv').value = String(acc.level || 1);
+      if ($('#mob-xp-tgt-lv')) $('#mob-xp-tgt-lv').value = String(Math.ceil(((acc.level || 1) + 50) / 100) * 100);
+      if ($('#mob-xp-rate')) $('#mob-xp-rate').value = acc.xpH > 0 ? String(Math.round(acc.xpH)) : '';
+      const evPct = Number(lastState.strategy?.outland?.evento?.xpTreinadorPct) || 0;
+      if ($('#mob-xp-ev')) $('#mob-xp-ev').value = String(evPct);
+      runCalcXpEta(acc.id);
+    });
+    $('#btn-calc-xp-run')?.addEventListener('click', () => runCalcXpEta());
 
     // Ações na aba Estratégia / Outland
     $('#strat-body').addEventListener('submit', async (ev) => {

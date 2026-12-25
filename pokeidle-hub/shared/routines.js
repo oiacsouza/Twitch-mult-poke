@@ -802,6 +802,11 @@
     updatedAt = 0,
     loginRequired = false,
     captchaRequired = false,
+    sessionTaken = false,
+    ipLimitReached = false,
+    loadingBoot = false,
+    wsCloseCode = 0,
+    socketAlertText = '',
     pageUrl = '',
     pvpAutoFila = null,
     pvpEmFila = null,
@@ -846,15 +851,40 @@
         'Verificação Turnstile/CAPTCHA aberta — abra Ver ou Print para concluir manualmente.',
       );
     }
-    if (loginRequired) {
+    if (sessionTaken && !wsReady) {
+      return make(
+        'session_taken',
+        'falha',
+        false,
+        true,
+        'Sessão Tomada',
+        `Conta aberta em outra aba/aparelho (código ${Number(wsCloseCode) || 4001}) — feche a outra aba e clique em Voltar p/ Mini-PC.`,
+      );
+    }
+    if (ipLimitReached && !wsReady) {
+      return make(
+        'ip_limit',
+        'falha',
+        false,
+        true,
+        'Limite de IP',
+        socketAlertText || 'Limite de contas online no mesmo IP atingido — feche outra aba na mesma rede.',
+      );
+    }
+    if (loginRequired && !loadingBoot) {
       return make(
         'need_login',
         'falha',
         false,
         false,
         'Precisa Login',
-        'Conta parada na tela de login — abra Ver/Print para entrar ou puxe p/ Aqui.',
+        socketAlertText
+          ? `Sessão encerrada (${socketAlertText}) — abra Ver/Print no Mini-PC para entrar novamente.`
+          : 'Conta parada na tela de login — abra Ver/Print para entrar ou puxe p/ Aqui.',
       );
+    }
+    if (loadingBoot && !wsReady) {
+      return make('connecting', 'pendente', false, false, 'Carregando...', 'Carregando catálogos e conectando WebSocket do jogo...');
     }
     if (!wsReady || !String(nick || '').trim()) {
       const ageConn = connAt > 0 ? Math.max(0, now - connAt) : 30_000;
@@ -919,7 +949,7 @@
       const code = String(acc.id || '').toUpperCase();
       const hostTag = acc.source === 'mini-pc' ? 'Mini-PC' : 'PC';
       const h = acc.health;
-      if (acc.connected && h && (h.state === 'captcha_required' || h.state === 'need_login' || h.state === 'ws_offline')) {
+      if (acc.connected && h && (h.state === 'captcha_required' || h.state === 'need_login' || h.state === 'session_taken' || h.state === 'ip_limit' || h.state === 'ws_offline')) {
         push(0, 'falha', `${code}·${hostTag}`, h.detail, {
           accountId: String(acc.id || '').toLowerCase(),
           source: acc.source || 'local',

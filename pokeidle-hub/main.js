@@ -16,6 +16,7 @@ const { FlipService } = require('./shared/flip-service');
 const mobileStatus = require('./shared/mobile-status');
 const strategyPlanner = require('./shared/strategy-planner');
 const evaluator = require('./shared/evaluator');
+const huntAdvisor = require('./shared/hunt-advisor');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
 const NO_GPU = process.argv.includes('--no-gpu') || process.env.POKEIDLE_NO_GPU === '1';
@@ -42,13 +43,12 @@ if (NO_GPU) {
   app.disableHardwareAcceleration();
 }
 
-// Mantém temporizadores e WebSocket ativos mesmo com vídeo oculto ou janela minimizada
+// Mantém temporizadores e WebSocket ativos mesmo com vídeo oculto, janela minimizada ou coberta por btop/RustDesk
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
-if (!IS_MINI) {
-  app.commandLine.appendSwitch('disable-renderer-backgrounding');
-  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-} else {
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+if (IS_MINI) {
   app.commandLine.appendSwitch('mute-audio');
   app.commandLine.appendSwitch('enable-low-end-device-mode');
   app.commandLine.appendSwitch('js-flags', '--max-old-space-size=224');
@@ -97,7 +97,13 @@ const MINI_BLOCKED_HOSTS = new Set([
   'connect.facebook.net',
   'www.facebook.com',
 ]);
-const MINI_BLOCKED_URL_PATTERNS = [...MINI_BLOCKED_HOSTS].map((h) => `*://${h}/*`);
+const MINI_BLOCKED_URL_PATTERNS = [
+  ...[...MINI_BLOCKED_HOSTS].map((h) => `*://${h}/*`),
+  '*://pokeidle.io/*.mp3*',
+  '*://pokeidle.io/*.ogg*',
+  '*://pokeidle.io/*.wav*',
+  '*://pokeidle.io/midia/*',
+];
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('PokeIdle.Hub');
@@ -267,6 +273,36 @@ let strategyScanStatus = { running: false, progress: '', lastAt: 0 };
 // ── Automação Evento XP (Contas Alternativas C2–C4) ─────────────────────────
 let eventXpConfig = eventXpFarm.normalizarConfigEventoXp(eventXpFarm.DEFAULT_EVENT_XP_CONFIG);
 let huntsCatalogCache = [];
+let huntsFullCatalogCache = [];
+let huntConstsCache = {};
+let lastHuntCatalogDiskSaveAt = 0;
+
+function huntCatalogCacheFile() {
+  return path.join(app.getPath('userData'), 'hunt-catalog-cache.json');
+}
+
+function carregarHuntCatalogCacheDisco() {
+  try {
+    const p = huntCatalogCacheFile();
+    if (!fs.existsSync(p)) return;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (Array.isArray(raw?.huntsFull) && raw.huntsFull.length) huntsFullCatalogCache = raw.huntsFull;
+    if (raw?.consts && typeof raw.consts === 'object') huntConstsCache = raw.consts;
+  } catch {}
+}
+
+function salvarHuntCatalogCacheDisco() {
+  const now = Date.now();
+  if (now - lastHuntCatalogDiskSaveAt < 30_000) return;
+  lastHuntCatalogDiskSaveAt = now;
+  try {
+    fs.promises.writeFile(
+      huntCatalogCacheFile(),
+      JSON.stringify({ savedAt: now, huntsFull: huntsFullCatalogCache, consts: huntConstsCache }),
+      'utf8',
+    ).catch(() => {});
+  } catch {}
+}
 let eventXpRememberedHome = {};
 let remoteMiniEventXp = null;
 let eventXpTickTimer = null;
@@ -527,6 +563,7 @@ function createEmptyTowerRuntime() {
     inTower: false,
     noCentro: false,
     torre: null,
+    towerInfo: null,
     trainerLevel: 0,
     activeId: null,
     postoIds: [],
@@ -606,6 +643,7 @@ function buildTowerSnapshot(accId = activeAccountId) {
     inTower: !!rt.inTower,
     noCentro: !!rt.noCentro,
     torre: rt.torre,
+    towerInfo: rt.towerInfo || null,
     mobsCount: Array.isArray(rt.mobs) ? rt.mobs.length : 0,
     enemyInfo: plan.enemyInfo || null,
     best: plan.best || null,
@@ -1753,6 +1791,7 @@ function createEmptyTelemetry() {
     wsReady: false,
     hasBaselineState: false,
     wsClosedAt: 0,
+    wsCloseCode: 0,
     ecoActive: false,
     connectedAt: 0,
     lastWsMsgAt: 0,
@@ -1761,6 +1800,11 @@ function createEmptyTelemetry() {
     recentEvents: [],
     loginRequired: false,
     captchaRequired: false,
+    sessionTaken: false,
+    ipLimitReached: false,
+    loadingBoot: false,
+    socketAlertKey: '',
+    socketAlertText: '',
     pageUrl: '',
     zone: '',
     noCentro: false,
@@ -2209,12 +2253,18 @@ function calcularTaxasConta(acc) {
   const { xpSamples: _omitSamples, ...farmSessionClean } = s;
   return {
     wsReady: t.wsReady,
+    wsCloseCode: Number(t.wsCloseCode) || 0,
     ecoActive: t.ecoActive,
     connectedAt: t.connectedAt || 0,
     lastWsMsgAt: t.lastWsMsgAt || 0,
     lastProgressAt: t.lastProgressAt || 0,
     loginRequired: !!t.loginRequired,
     captchaRequired: !!t.captchaRequired,
+    sessionTaken: !!t.sessionTaken,
+    ipLimitReached: !!t.ipLimitReached,
+    loadingBoot: !!t.loadingBoot,
+    socketAlertKey: String(t.socketAlertKey || ''),
+    socketAlertText: String(t.socketAlertText || ''),
     pageUrl: t.pageUrl || '',
     zone: t.zone || '',
     noCentro: !!t.noCentro,
@@ -2240,6 +2290,11 @@ function avaliarSaudeSnapshotConta(s, acc, connected, rt) {
     updatedAt: rt?.updatedAt || 0,
     loginRequired: !!t.loginRequired,
     captchaRequired: !!t.captchaRequired,
+    sessionTaken: !!t.sessionTaken,
+    ipLimitReached: !!t.ipLimitReached,
+    loadingBoot: !!t.loadingBoot,
+    wsCloseCode: Number(t.wsCloseCode) || 0,
+    socketAlertText: String(t.socketAlertText || ''),
     pageUrl: t.pageUrl || '',
     pvpAutoFila: t.pvpAutoFila ?? rt?.pvpAutoFila ?? null,
     pvpEmFila: t.pvpEmFila ?? rt?.pvpEmFila ?? null,
@@ -2417,10 +2472,17 @@ function buildLocalAccountRoutineView(accId) {
     connectedAt: Number(acc?.telemetry?.connectedAt || 0),
     lastWsMsgAt: Number(acc?.telemetry?.lastWsMsgAt || 0),
     wsClosedAt: Number(acc?.telemetry?.wsClosedAt || 0),
+    wsCloseCode: Number(acc?.telemetry?.wsCloseCode || 0),
+    sessionTaken: !!acc?.telemetry?.sessionTaken,
+    ipLimitReached: !!acc?.telemetry?.ipLimitReached,
+    loadingBoot: !!acc?.telemetry?.loadingBoot,
     lastProgressAt: Number(acc?.telemetry?.lastProgressAt || 0),
     lastProgressKind: String(acc?.telemetry?.lastProgressKind || ''),
     recentEvents: Array.isArray(acc?.telemetry?.recentEvents) ? acc.telemetry.recentEvents.slice(0, 8) : [],
     aoeItems: aoeGoal.extrairItensMetaAoe(rt.items),
+    bossTokens: Number(rt.items?.[70000] ?? rt.items?.['70000'] ?? 0) || 0,
+    diaSazonal: rt.diaSazonal || null,
+    bonusXp: rt.bonusXp || null,
     bicicleta: rt.bicicleta || null,
     guildBonusPct: Number(rt.guildBonusPct) || 0,
     extBestXpSlug: String(rt.extBestXpSlug || ''),
@@ -3382,10 +3444,18 @@ async function checarSaldosTwitchMain() {
 }
 
 async function resgatarTwitchMain(targetAccountId = null) {
-  if (IS_MINI) {
-    return { ok: false, error: 'Resgate automático da Twitch roda no Deck do PC principal (Mini-PC foca em assistir lives).' };
-  }
   if (twitchState.redeeming) return { ok: false, error: 'Resgate Twitch já está em andamento.' };
+  // Trava de segurança de RAM no Mini-PC: evita abrir popout temporário se a RAM disponível estiver crítica
+  if (IS_MINI && process.platform === 'linux') {
+    const sysRam = lerRamSistemaMb();
+    const availMb = Math.max(0, (sysRam.totalMb || 0) - (sysRam.usedMb || 0));
+    if (sysRam.totalMb > 0 && availMb < 220) {
+      const msg = `RAM livre baixa no Mini-PC (${availMb} MB livres) — resgate Twitch adiado para proteger o farm.`;
+      twitchState.error = msg;
+      broadcastBonusState();
+      return { ok: false, error: msg };
+    }
+  }
   twitchState.redeeming = true;
   twitchState.error = null;
   broadcastBonusState();
@@ -3468,7 +3538,12 @@ async function resgatarTwitchMain(targetAccountId = null) {
         if (!alvos.length) continue;
 
         await twitchKick.injetarCookiesTwitchParticao(part, item.token, gql.usuario);
-        const r = await twitchKick.resgatarNoPopoutTwitchElectron({ partition: part, canal: ch.canal, alvos });
+        const r = await twitchKick.resgatarNoPopoutTwitchElectron({
+          partition: part,
+          canal: ch.canal,
+          alvos,
+          ultraLightPopout: IS_MINI,
+        });
         if (!r.ok) {
           redeemLedger = routines.registrarResgateLedger(redeemLedger, {
             accountId: item.accountId,
@@ -4122,10 +4197,11 @@ async function executarRotinasAutomaticas() {
         }
       }
     }
-    // 2. Resgate automático de bônus Twitch no Deck do PC principal (Mini-PC apenas assiste)
-    if (!IS_MINI && routineSettings.autoRedeemTwitch) {
+    // 2. Resgate automático de bônus Twitch (funciona no PC principal e também no Mini-PC em modo popout ultra-leve com trava de RAM)
+    if (routineSettings.autoRedeemTwitch) {
       const now = Date.now();
-      if (now - (twitchState.lastRedeemAt || 0) >= 25 * 60_000) {
+      const minGapMs = IS_MINI ? 30 * 60_000 : 25 * 60_000;
+      if (now - (twitchState.lastRedeemAt || 0) >= minGapMs) {
         await resgatarTwitchMain(null).catch(() => {});
       }
     }
@@ -4265,10 +4341,61 @@ async function conectarConta(accountId, opts = {}) {
     wc.on('console-message', (ev) => {
       console.log(`[SMOKE][game console lv=${ev.level}] ${ev.message}`);
     });
-    wc.on('did-fail-load', (_ev, code, desc, url) => {
-      console.error(`[SMOKE][game fail-load] ${code} ${desc} (${url})`);
-    });
   }
+
+  wc.on('did-fail-load', (_ev, code, desc, url, isMainFrame) => {
+    if (IS_SMOKE && acc.id === 'c1') {
+      console.error(`[SMOKE][game fail-load] ${code} ${desc} (${url})`);
+    }
+    // Ignora ERR_ABORTED (-3) disparado por reloads intencionais e subframes (ads/turnstile)
+    if (!isMainFrame || code === -3) return;
+    if (acc.telemetry) {
+      acc.telemetry.wsReady = false;
+      acc.telemetry.loadingBoot = false;
+    }
+    const now = Date.now();
+    if (now - (acc._loadFailResetAt || 0) > 120_000) {
+      acc._loadFailCount = 0;
+      acc._loadFailResetAt = now;
+    }
+    acc._loadFailCount = (acc._loadFailCount || 0) + 1;
+    if (acc._loadFailCount <= 3 && !IS_SMOKE) {
+      const waitMs = [4000, 10000, 20000][acc._loadFailCount - 1] || 15000;
+      if (acc._loadRetryTimer) clearTimeout(acc._loadRetryTimer);
+      acc._loadRetryTimer = setTimeout(() => {
+        acc._loadRetryTimer = null;
+        if (acc.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+          acc.telemetry.loadingBoot = true;
+          acc.view.webContents.loadURL(GAME_URL).catch(() => {});
+        }
+      }, waitMs);
+    }
+    broadcastAccountsState();
+  });
+
+  wc.on('render-process-gone', (_ev, details) => {
+    const reason = String(details?.reason || 'unknown');
+    if (reason === 'clean-exit') return;
+    if (acc.telemetry) {
+      acc.telemetry.wsReady = false;
+      acc.telemetry.loadingBoot = false;
+      acc.telemetry.wsClosedAt = Date.now();
+    }
+    registrarEventoRecenteConta(acc, 'info', `Renderer reiniciando (${reason})`);
+    const now = Date.now();
+    if (!IS_SMOKE && now - (acc._lastCrashRecoverAt || 0) > 15_000) {
+      acc._lastCrashRecoverAt = now;
+      if (acc._loadRetryTimer) clearTimeout(acc._loadRetryTimer);
+      acc._loadRetryTimer = setTimeout(() => {
+        acc._loadRetryTimer = null;
+        if (acc.connected && acc.view && !acc.view.webContents.isDestroyed()) {
+          acc.telemetry.loadingBoot = true;
+          acc.view.webContents.loadURL(GAME_URL).catch(() => {});
+        }
+      }, 3000);
+    }
+    broadcastAccountsState();
+  });
 
   wc.setWindowOpenHandler(({ url }) => {
     if (ehUrlAuthPermitida(url)) {
@@ -4305,6 +4432,11 @@ async function conectarConta(accountId, opts = {}) {
   wc.on('did-navigate-in-page', (_ev, navUrl) => registrarUrlNavegacao(navUrl));
 
   wc.on('did-finish-load', () => {
+    acc._loadFailCount = 0;
+    if (acc._loadRetryTimer) {
+      clearTimeout(acc._loadRetryTimer);
+      acc._loadRetryTimer = null;
+    }
     registrarUrlNavegacao(wc.getURL());
     sincronizarVisibilidadeContas();
     wc.send('game:command', 'set-auto-reload', { enabled: autoReloadEnabled });
@@ -4508,6 +4640,14 @@ function desconectarConta(accountId) {
   const acc = accounts.get(accountId);
   if (!acc) return false;
   limparPendingMarketDeal(accountId);
+  if (acc._softReclaimFallbackTimer) {
+    clearTimeout(acc._softReclaimFallbackTimer);
+    acc._softReclaimFallbackTimer = null;
+  }
+  if (acc._loadRetryTimer) {
+    clearTimeout(acc._loadRetryTimer);
+    acc._loadRetryTimer = null;
+  }
   if (acc.view) {
     try {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -4564,24 +4704,62 @@ function confirmarTransferenciaLocalSeProgresso(acc) {
   }
 }
 
-function recarregarSessaoParaMini(acc) {
+function recarregarSessaoParaMini(acc, opts = {}) {
   if (!acc?.view || acc.view.webContents.isDestroyed()) return false;
   const wc = acc.view.webContents;
+  const forceHard = !!opts.hard;
   acc.videoMode = 'headless';
   acc.muted = true;
+  if (acc._softReclaimFallbackTimer) {
+    clearTimeout(acc._softReclaimFallbackTimer);
+    acc._softReclaimFallbackTimer = null;
+  }
+  sincronizarVisibilidadeContas();
+
+  const curUrl = String(wc.getURL() || '');
+  const onGamePage = curUrl.startsWith(GAME_URL);
+
+  // Caminho 1 (preferido): retomada suave sem recarregar 89k linhas de JS nem refazer bootstrap()
+  // Clica diretamente em #sessao-tomada-jogar ("Jogar aqui") no DOM quando o celular tomou a sessão (4001)
+  if (!forceHard && onGamePage) {
+    if (acc.telemetry) {
+      acc.telemetry.connectedAt = Date.now();
+    }
+    try {
+      wc.send('game:command', 'reclaim-session-soft', {});
+    } catch {
+      return recarregarSessaoParaMini(acc, { hard: true });
+    }
+    // Se em 7s a retomada suave não abrir WS (e não estiver carregando, em login nem CAPTCHA), escala para reload completo
+    acc._softReclaimFallbackTimer = setTimeout(() => {
+      acc._softReclaimFallbackTimer = null;
+      if (!acc.connected || !acc.view || acc.view.webContents.isDestroyed()) return;
+      const t = acc.telemetry;
+      if (t?.wsReady || t?.loginRequired || t?.captchaRequired || t?.loadingBoot) return;
+      recarregarSessaoParaMini(acc, { hard: true });
+    }, 7000);
+    broadcastAccountsState();
+    return true;
+  }
+
+  // Caminho 2 (fallback / hard): reload completo ou retorno à URL oficial do jogo
   acc.autoEcoDone = false;
   acc.autoEcoTries = 0;
   if (acc.telemetry) {
     acc.telemetry.wsReady = false;
     acc.telemetry.hasBaselineState = false;
     acc.telemetry.wsClosedAt = 0;
+    acc.telemetry.wsCloseCode = 0;
     acc.telemetry.loginRequired = false;
     acc.telemetry.captchaRequired = false;
+    acc.telemetry.sessionTaken = false;
+    acc.telemetry.ipLimitReached = false;
+    acc.telemetry.loadingBoot = true;
+    acc.telemetry.socketAlertKey = '';
+    acc.telemetry.socketAlertText = '';
     acc.telemetry.connectedAt = Date.now();
   }
-  sincronizarVisibilidadeContas();
-  const curUrl = String(wc.getURL() || '');
-  if (curUrl.startsWith(GAME_URL)) {
+  if (onGamePage) {
     wc.reload();
   } else {
     wc.loadURL(GAME_URL).catch(() => {});
@@ -4595,27 +4773,104 @@ function atualizarTelemetriaConta(acc, type, payload) {
   const now = Date.now();
   if (type === 'ws-status') {
     const prevReady = !!t.wsReady;
+    const code = Number(payload?.code) || 0;
     t.wsReady = payload?.readyState === 1;
     if (t.wsReady) {
       t.lastWsMsgAt = now;
       t.wsClosedAt = 0;
+      t.wsCloseCode = 0;
+      t.sessionTaken = false;
+      t.ipLimitReached = false;
+      t.loadingBoot = false;
+      t.socketAlertKey = '';
+      t.socketAlertText = '';
+      if (acc._softReclaimFallbackTimer) {
+        clearTimeout(acc._softReclaimFallbackTimer);
+        acc._softReclaimFallbackTimer = null;
+      }
     } else if (prevReady || payload?.readyState === 3) {
       t.wsClosedAt = now;
+      if (code > 0) t.wsCloseCode = code;
+      if (code === 4001) {
+        t.sessionTaken = true;
+        t.loadingBoot = false;
+        registrarEventoRecenteConta(acc, 'info', 'Sessão tomada por outra aba/aparelho (4001)', now);
+      }
     }
   } else if (type === 'page-health' && payload && typeof payload === 'object') {
     t.loginRequired = !!payload.loginRequired;
     t.captchaRequired = !!payload.captchaRequired;
+    t.sessionTaken = !!payload.sessionTaken;
+    t.ipLimitReached = !!payload.ipLimitReached;
+    t.loadingBoot = !!payload.loadingBoot;
+    if (Number(payload.wsCloseCode) > 0) t.wsCloseCode = Number(payload.wsCloseCode);
+    if (typeof payload.socketAlertKey === 'string') t.socketAlertKey = payload.socketAlertKey;
+    if (typeof payload.socketAlertText === 'string') t.socketAlertText = payload.socketAlertText;
     if (payload.pageUrl) t.pageUrl = String(payload.pageUrl);
     if (Number(payload.lastWsMsgAt) > t.lastWsMsgAt) t.lastWsMsgAt = Number(payload.lastWsMsgAt);
     if (typeof payload.wsReady === 'boolean') {
       if (t.wsReady && !payload.wsReady) t.wsClosedAt = now;
       t.wsReady = payload.wsReady;
-      if (t.wsReady) t.wsClosedAt = 0;
+      if (t.wsReady) {
+        t.wsClosedAt = 0;
+        t.sessionTaken = false;
+        t.ipLimitReached = false;
+        t.loadingBoot = false;
+      }
     }
     if (payload.initialized && t.wsReady) {
       t.loginRequired = false;
-      t.captchaRequired = false;
+      if (!payload.captchaRequired) t.captchaRequired = false;
       if (!t.lastWsMsgAt) t.lastWsMsgAt = now;
+    }
+  } else if (type === 'reclaim-session-result' && payload && typeof payload === 'object') {
+    const mode = String(payload.mode || '');
+    const entry = miniTransferVerifyByAccount[acc.id];
+    if (mode === 'needs-reload') {
+      if (acc._softReclaimFallbackTimer) {
+        clearTimeout(acc._softReclaimFallbackTimer);
+        acc._softReclaimFallbackTimer = null;
+      }
+      recarregarSessaoParaMini(acc, { hard: true });
+      if (entry && entry.status === 'pendente') {
+        entry.hardReloaded = true;
+        entry.detail = `Recarregando ${acc.id.toUpperCase()} no Mini-PC e aguardando progresso real...`;
+        broadcastRoutinesState();
+      }
+    } else if (mode === 'clicked-sessao-tomada' || mode === 'clicked-ip-retry') {
+      if (entry && entry.status === 'pendente') {
+        entry.detail = mode === 'clicked-sessao-tomada'
+          ? `Botão "Jogar aqui" acionado em ${acc.id.toUpperCase()} no Mini-PC — aguardando progresso real (XP/Gold/abate)...`
+          : `Tentando reconectar ${acc.id.toUpperCase()} após limite de IP no Mini-PC...`;
+        broadcastRoutinesState();
+      }
+    } else if (mode === 'ws-already-open') {
+      if (acc._softReclaimFallbackTimer) {
+        clearTimeout(acc._softReclaimFallbackTimer);
+        acc._softReclaimFallbackTimer = null;
+      }
+      if (entry && entry.status === 'pendente') {
+        entry.detail = payload.noCentro
+          ? `${acc.id.toUpperCase()} conectada no Centro Pokémon (sem caçar) — volte para a hunt em Controle.`
+          : `WebSocket ativo em ${acc.id.toUpperCase()} — aguardando progresso real (XP/Gold/abate)...`;
+        broadcastRoutinesState();
+      }
+    } else if (mode === 'need_login' || mode === 'captcha_required' || mode === 'booting') {
+      if (acc._softReclaimFallbackTimer) {
+        clearTimeout(acc._softReclaimFallbackTimer);
+        acc._softReclaimFallbackTimer = null;
+      }
+      if (mode === 'booting' && entry && entry.status === 'pendente') {
+        entry.detail = `Jogo ainda carregando catálogos em ${acc.id.toUpperCase()} no Mini-PC — aguardando conexão e progresso real...`;
+        broadcastRoutinesState();
+      }
+    }
+  } else if (type === 'combat-progress' && payload && typeof payload === 'object') {
+    t.lastWsMsgAt = now;
+    if (t.wsReady) {
+      t.lastProgressAt = now;
+      t.lastProgressKind = String(payload.kind || 'abate');
+      confirmarTransferenciaLocalSeProgresso(acc);
     }
   } else if (type === 'game-eco-state') {
     t.ecoActive = !!payload?.ativo;
@@ -4647,7 +4902,7 @@ function atualizarTelemetriaConta(acc, type, payload) {
     }
     if (t.player.nick) {
       t.loginRequired = false;
-      t.captchaRequired = false;
+      if (type === 'player-state') t.captchaRequired = false;
     }
     if (t.player.nick && (!t.farmSession.anchored || (type === 'player-state' && oldNick && oldNick !== t.player.nick))) {
       t.farmSession.anchored = true;
@@ -4780,6 +5035,17 @@ ipcMain.on('game:event', (ev, payload) => {
       }));
     persistirEstadoContasConfig();
     broadcastEventXpState();
+  } else if (evType === 'hunts-full-catalog' && evData && Array.isArray(evData.hunts) && evData.hunts.length) {
+    huntsFullCatalogCache = evData.hunts;
+    if (evData.consts && typeof evData.consts === 'object') {
+      huntConstsCache = { ...huntConstsCache, ...evData.consts };
+    }
+    salvarHuntCatalogCacheDisco();
+  } else if (evType === 'tower-info' && evData && typeof evData === 'object') {
+    const rt = getTowerRuntime(acc.id);
+    rt.towerInfo = evData;
+    rt.updatedAt = Date.now();
+    broadcastTowerState(acc.id);
   } else if (evType === 'hunt-select-sent' && evData) {
     if (!evData.ok && evData.error) {
       appendEventXpLog(`${acc.id.toUpperCase()} troca adiada: ${evData.error}`);
@@ -4796,6 +5062,11 @@ ipcMain.on('game:event', (ev, payload) => {
       inBoss: !!evData.inBoss,
       inMistico: !!evData.inMistico,
       outlandTier: Number(evData.outlandTier) || 0,
+      diaSazonal: evData.diaSazonal && typeof evData.diaSazonal === 'object' ? evData.diaSazonal : rt.diaSazonal,
+      bonusXp: evData.bonusXp && typeof evData.bonusXp === 'object' ? evData.bonusXp : rt.bonusXp,
+      ginasiosPodio: evData.ginasiosPodio !== undefined ? evData.ginasiosPodio : rt.ginasiosPodio,
+      medianaServidor: Number(evData.medianaServidor) || rt.medianaServidor || 0,
+      alvoAtrasados: Number(evData.alvoAtrasados) || rt.alvoAtrasados || 0,
       evento: evData.evento || null,
       pvpAutoFila: typeof evData.pvpAutoFila === 'boolean' ? evData.pvpAutoFila : rt.pvpAutoFila,
       pvpEmFila: typeof evData.pvpEmFila === 'boolean' ? evData.pvpEmFila : rt.pvpEmFila,
@@ -4826,7 +5097,6 @@ ipcMain.on('game:event', (ev, payload) => {
     acc.telemetry.pvpEmFila = rt.pvpEmFila;
     if (rt.nick) {
       acc.telemetry.loginRequired = false;
-      acc.telemetry.captchaRequired = false;
     }
     if (rt.items) {
       dropsStore = routines.sincronizarInventarioDrops(dropsStore, {
@@ -5331,7 +5601,7 @@ ipcMain.handle('hub:routines-action', async (_ev, body = {}) => {
     if (s.minPotions != null) routineSettings.minPotions = Math.max(0, Math.min(99999, Number(s.minPotions) || 30));
     if (s.minRevives != null) routineSettings.minRevives = Math.max(0, Math.min(99999, Number(s.minRevives) || 15));
     if (typeof s.autoClaimBattlePass === 'boolean') routineSettings.autoClaimBattlePass = s.autoClaimBattlePass;
-    if (typeof s.autoRedeemTwitch === 'boolean') routineSettings.autoRedeemTwitch = !IS_MINI && s.autoRedeemTwitch;
+    if (typeof s.autoRedeemTwitch === 'boolean') routineSettings.autoRedeemTwitch = s.autoRedeemTwitch;
     if (typeof s.autoRedeemKickC1 === 'boolean') {
       routineSettings.autoRedeemKickC1 = !IS_MINI && s.autoRedeemKickC1;
       if (routineSettings.autoRedeemKickC1 && !IS_SMOKE) {
@@ -6319,10 +6589,10 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
           const snap = getAccountsSnapshot();
           for (const a of snap) {
             if (!a.connected) continue;
-            if (a.health?.state === 'ws_offline' || a.health?.state === 'stalled') {
+            if (a.health?.state === 'ws_offline' || a.health?.state === 'stalled' || a.health?.state === 'session_taken' || a.health?.state === 'ip_limit') {
               const target = accounts.get(a.id);
               if (target?.view && !target.view.webContents.isDestroyed()) {
-                target.view.webContents.reload();
+                recarregarSessaoParaMini(target, { hard: a.health?.state === 'stalled' });
                 reloaded++;
               }
             }
@@ -6339,6 +6609,11 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
           'flip-fetch-listings',
           'strategy-fetch-item-offers',
           'open-market-deal',
+          'tower-fetch-info',
+          'tower-enter',
+          'tower-exit',
+          'go-centro-heal',
+          'sync-tower-state',
         ]);
         if (cmd) {
           const cmdStr = String(cmd);
@@ -6361,7 +6636,7 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
           if (!acc.connected || !acc.view || acc.view.webContents.isDestroyed()) {
             await conectarConta(acc.id, { makeActive: false, videoMode: 'headless', muted: true });
           } else {
-            recarregarSessaoParaMini(acc);
+            recarregarSessaoParaMini(acc, { hard: !!body?.forceHard });
           }
           persistirEstadoContasConfig();
         } else if (action === 'reload') {
@@ -6401,6 +6676,8 @@ async function iniciarOuPararLanServer(ativar, portaCustom) {
       getMobileState: () => buildMobileState(),
       returnToMini: (accountId) => executarRetornoFarmParaMini(accountId),
       mobileAction: (body) => handleMobileAction(body),
+      mobileHuntAnalyze: (body) => handleMobileHuntAnalyze(body),
+      mobileCalc: (body) => handleMobileCalc(body),
       handleRoutines: async (body = {}) => {
         const action = String(body?.action || '');
         const accId = String(body?.accountId || activeAccountId).toLowerCase();
@@ -6616,10 +6893,79 @@ function buildMobileMarketSnapshot(strategySnap) {
   };
 }
 
+let cachedMiniStrategySnap = null;
+let cachedMiniStrategyAt = 0;
+
+function buildMobileTowerSummary() {
+  const perAcc = {};
+  for (const s of ACCOUNT_SLOTS) {
+    const snap = buildTowerSnapshot(s.id);
+    const rt = getRoutineRuntime(s.id);
+    const bossTokens = Number(snap.towerInfo?.tokens ?? rt?.items?.[70000] ?? rt?.items?.['70000'] ?? 0) || 0;
+    perAcc[s.id] = {
+      connected: !!snap.connected,
+      inTower: !!snap.inTower,
+      noCentro: !!snap.noCentro,
+      torre: snap.torre || null,
+      towerInfo: snap.towerInfo || null,
+      bossTokens,
+      mobsCount: snap.mobsCount || 0,
+      enemyInfo: snap.enemyInfo ? {
+        nome: snap.enemyInfo.nome,
+        level: snap.enemyInfo.level,
+        tipos: snap.enemyInfo.tipos || [],
+        chefeTorre: !!snap.enemyInfo.chefeTorre,
+        hpPct: snap.enemyInfo.hpPct ?? null,
+      } : null,
+      activeEval: snap.activeEval ? {
+        nome: snap.activeEval.nome,
+        level: snap.activeEval.level,
+        hpPct: snap.activeEval.hpPct ?? null,
+        atkMult: snap.activeEval.atkMult ?? null,
+        defMult: snap.activeEval.defMult ?? null,
+      } : null,
+      best: snap.best ? {
+        nome: snap.best.nome,
+        level: snap.best.level,
+        atkMult: snap.best.atkMult ?? null,
+        defMult: snap.best.defMult ?? null,
+      } : null,
+      canSwapNow: !!snap.canSwapNow,
+      choicePlan: snap.choicePlan || null,
+      log: Array.isArray(snap.log) ? snap.log.slice(0, 6) : [],
+    };
+  }
+  return {
+    config: { ...towerConfig },
+    accounts: perAcc,
+  };
+}
+
+function obterDiaSazonalGlobal(combinedAccounts) {
+  for (const a of Array.isArray(combinedAccounts) ? combinedAccounts : []) {
+    if (a?.diaSazonal?.tipo) return a.diaSazonal;
+  }
+  for (const s of ACCOUNT_SLOTS) {
+    const rt = getRoutineRuntime(s.id);
+    if (rt?.diaSazonal?.tipo) return rt.diaSazonal;
+  }
+  return null;
+}
+
 function buildMobileState() {
   const combined = buildCombinedRoutinesSnapshot();
   const localMetrics = getMetricsSnapshot();
-  const strategySnap = buildStrategySnapshot(combined, { allowOnMini: true });
+  const nowMs = Date.now();
+  let strategySnap;
+  if (IS_MINI && cachedMiniStrategySnap && (nowMs - cachedMiniStrategyAt) < 2500) {
+    strategySnap = cachedMiniStrategySnap;
+  } else {
+    strategySnap = buildStrategySnapshot(combined, { allowOnMini: true });
+    if (IS_MINI) {
+      cachedMiniStrategySnap = strategySnap;
+      cachedMiniStrategyAt = nowMs;
+    }
+  }
   const marketSnap = buildMobileMarketSnapshot(strategySnap);
   const eventXpSnap = buildCombinedEventXpSnapshot();
   const autoSellSnap = getAllAutoSellSnapshot();
@@ -6654,11 +7000,34 @@ function buildMobileState() {
     tempC: localMetrics.tempC ?? null,
     sysRamUsedMb: localMetrics.sysRamUsedMb ?? null,
     sysRamTotalMb: localMetrics.sysRamTotalMb ?? null,
+    processCount: localMetrics.processCount ?? null,
     lowPower: true,
   } : (remoteMiniRoutines?.miniMetrics || null);
 
   // Resume drops raros recentes (últimos 25) para exibição mobile leve
   const rareDrops = (combined.drops?.recent || []).filter((d) => d && d.isOutlandRare).slice(0, 25);
+  const diaSazonal = obterDiaSazonalGlobal(combined.accounts);
+  const towerSummary = buildMobileTowerSummary();
+  const twitchSummary = {
+    autoEnabled: !!routineSettings.autoRedeemTwitch,
+    checking: !!twitchState.checking,
+    redeeming: !!twitchState.redeeming,
+    lastCheckAt: twitchState.lastCheckAt || 0,
+    lastRedeemAt: twitchState.lastRedeemAt || 0,
+    error: twitchState.error || null,
+    accounts: twitchState.accounts || {},
+    supportedOnMini: true,
+    kickDisabledOnMini: IS_MINI,
+  };
+  const pvpSummary = {
+    nick: pvpMonitorState.nick || '',
+    posicao: pvpMonitorState.posicao ?? null,
+    pontos: pvpMonitorState.pontos ?? null,
+    tierNome: pvpMonitorState.tierNome || '',
+    winrate: pvpMonitorState.winrate ?? null,
+    emFila: pvpMonitorState.emFila ?? null,
+    updatedAt: pvpMonitorState.updatedAt || 0,
+  };
 
   return mobileStatus.montarEstadoMobile({
     isMini: IS_MINI,
@@ -6667,7 +7036,7 @@ function buildMobileState() {
     miniPc: IS_MINI ? {
       configured: true,
       online: true,
-      lastSyncAt: Date.now(),
+      lastSyncAt: nowMs,
       ...miniMetrics,
     } : {
       configured: !!(remoteMiniConfig.endpoint && remoteMiniConfig.token),
@@ -6680,6 +7049,7 @@ function buildMobileState() {
       tempC: miniMetrics?.tempC ?? null,
       sysRamUsedMb: miniMetrics?.sysRamUsedMb ?? null,
       sysRamTotalMb: miniMetrics?.sysRamTotalMb ?? null,
+      processCount: miniMetrics?.processCount ?? null,
       mode: miniMetrics?.mode || 'mini',
       lowPower: miniMetrics?.lowPower ?? true,
     },
@@ -6699,6 +7069,10 @@ function buildMobileState() {
       accounts: eventXpSnap?.accounts || {},
     },
     autoSell: autoSellSummary,
+    tower: towerSummary,
+    diaSazonal,
+    twitch: twitchSummary,
+    pvpSummary,
     capabilities: {
       canReturnToMini: IS_MINI || !!(remoteMiniConfig.endpoint && remoteMiniConfig.token),
       canControlAutomations: true,
@@ -6707,9 +7081,243 @@ function buildMobileState() {
       canBuyFlip: !IS_MINI && !!flipServiceInstance,
       canOpenInDeck: !IS_MINI,
       canPeekScreen: true,
+      canHuntAnalyze: true,
+      canTowerControl: true,
+      canCalc: true,
+      canTwitchRedeem: true,
     },
-    nowMs: Date.now(),
+    nowMs,
   });
+}
+
+async function handleMobileHuntAnalyze(body = {}) {
+  const accId = String(body?.accountId || 'c1').trim().toLowerCase();
+  if (!['c1', 'c2', 'c3', 'c4'].includes(accId)) {
+    return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+  }
+  const acc = accounts.get(accId);
+  const localConnected = !!acc?.connected && !!acc?.view && !acc.view.webContents.isDestroyed();
+
+  if (!localConnected && !IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+    const remRes = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/mobile/hunt-analyze', 'POST', body, 20_000);
+    return remRes || { ok: false, error: 'Mini-PC não respondeu ao /hunt.' };
+  }
+
+  const rt = getRoutineRuntime(accId);
+  const party = Array.isArray(rt.partyPokemons) ? rt.partyPokemons : [];
+  const requestedPkId = body?.pokemonId ? String(body.pokemonId) : '';
+  const selectedPk = (requestedPkId ? party.find((p) => String(p.id) === requestedPkId) : null)
+    || party.find((p) => p && p.active)
+    || party[0]
+    || null;
+
+  if (!selectedPk) {
+    return { ok: false, statusCode: 400, error: `${accId.toUpperCase()} ainda não sincronizou a equipe Pokémon (aguarde conectar).` };
+  }
+
+  if (!huntsFullCatalogCache.length) {
+    carregarHuntCatalogCacheDisco();
+  }
+
+  const res = await huntAdvisor.analisarHuntsConta({
+    accountId: accId,
+    trainerLevel: Number(acc?.telemetry?.player?.level || rt.level) || selectedPk.level || 1,
+    currentZoneSlug: String(rt.zone || acc?.telemetry?.zone || ''),
+    pokemon: selectedPk,
+    hunts: huntsFullCatalogCache,
+    consts: huntConstsCache,
+    diaSazonal: rt.diaSazonal || obterDiaSazonalGlobal([]),
+    bonusXp: rt.bonusXp || null,
+    vip: rt.vip || null,
+    evento: rt.evento || null,
+    guildBonusPct: Number(rt.guildBonusPct) || 0,
+    twitch: rt.twitch || null,
+    kick: rt.kick || null,
+    bicicleta: rt.bicicleta || null,
+    ginasiosPodio: rt.ginasiosPodio || null,
+    medianaServidor: Number(rt.medianaServidor) || 0,
+    alvoAtrasados: Number(rt.alvoAtrasados) || 0,
+    automation: rt.automation || null,
+    userDataDir: app.getPath('userData'),
+    opts: {
+      ordem: body?.ordem || 'xp',
+      area: body?.area || 'mapa',
+      tipoDoDiaOverride: body?.tipoDoDiaOverride || 'auto',
+      soLiberadas: body?.soLiberadas !== false,
+      comPocao: body?.comPocao !== false,
+      limit: Number(body?.limit) || 15,
+    },
+  });
+
+  if (res.ok) {
+    res.partyOptions = party.map((p) => ({
+      id: String(p.id),
+      speciesId: Number(p.speciesId) || 0,
+      nome: p.nome || `#${p.speciesId}`,
+      level: Number(p.level) || 1,
+      active: !!p.active,
+      shiny: !!p.shiny,
+      tmAoe: !!p.tmAoe,
+    }));
+  }
+  return res;
+}
+
+function formatarHorasHumano(h) {
+  const num = Number(h);
+  if (!Number.isFinite(num) || num <= 0) return '--';
+  const totalMin = Math.round(num * 60);
+  if (totalMin < 60) return `${Math.max(1, totalMin)}m`;
+  const totalH = Math.floor(totalMin / 60);
+  const remM = totalMin % 60;
+  if (totalH < 24) return remM > 0 ? `${totalH}h ${remM}m` : `${totalH}h`;
+  const d = Math.floor(totalH / 24);
+  const remH = totalH % 24;
+  return remH > 0 ? `${d}d ${remH}h` : `${d}d`;
+}
+
+function handleMobileCalc(body = {}) {
+  const mode = String(body?.mode || 'pvp-sim').toLowerCase();
+  const pokedex = getPokedexMap();
+
+  if (mode === 'xp-eta') {
+    const accId = String(body?.accountId || '').trim().toLowerCase();
+    let currentLevel = Number(body?.currentLevel) || 0;
+    let currentXp = body?.currentXp != null && body.currentXp !== '' ? Number(body.currentXp) : null;
+    let xpPerHour = evaluator.parseTaxaXp(body?.xpPerHour);
+    let eventPct = body?.eventPct != null && body.eventPct !== '' ? Number(body.eventPct) : 0;
+
+    if (['c1', 'c2', 'c3', 'c4'].includes(accId) && (!currentLevel || !xpPerHour)) {
+      const combined = buildCombinedRoutinesSnapshot();
+      const accSnap = (combined.accounts || []).find((a) => a.id === accId);
+      if (accSnap) {
+        if (!currentLevel) currentLevel = Number(accSnap.level) || 1;
+        if (currentXp == null && accSnap.xp != null) currentXp = Number(accSnap.xp);
+        if (!xpPerHour) xpPerHour = Number(accSnap.recentXpH || accSnap.xpH) || 0;
+      }
+    }
+    if (!(xpPerHour > 0)) {
+      return { ok: false, statusCode: 400, error: 'Informe um XP/h maior que zero (ex: 1.4B ou 850M) ou puxe de uma conta farmando.' };
+    }
+    const targetLevel = Number(body?.targetLevel) || (currentLevel ? currentLevel + 100 : 1000);
+    const res = evaluator.calcularTempoParaNivelXp({
+      currentLevel,
+      targetLevel,
+      currentXp,
+      xpRatePerHour: xpPerHour,
+      eventBonusPct: eventPct,
+      rateIncludesEvent: body?.rateAlreadyIncludesEvent !== false,
+    });
+    return {
+      ok: true,
+      ...res,
+      taxaEfetiva: res.effectiveXpPerHour,
+      xpRestante: res.xpMissing,
+      eventPct: res.eventBonusPct,
+      etaTimestamp: res.constantEtaAt,
+      tempoFormatado: res.alreadyReached ? 'Já atingido!' : formatarHorasHumano(res.constantHours),
+      tempoSemEventoFormatado: res.noEventHours ? formatarHorasHumano(res.noEventHours) : null,
+    };
+  }
+
+  // Modo padrão: Simulador de Poder PvP com Evolução Automática + Nível Alvo Livre
+  let parsed = null;
+  const fichaText = String(body?.fichaText || '').trim();
+  if (fichaText) {
+    parsed = evaluator.parseFichaTexto(fichaText, pokedex);
+    if (!parsed) {
+      return { ok: false, statusCode: 400, error: 'Não foi possível ler a ficha colada. Cole a ficha completa do PokeIdle ou preencha os campos manuais.' };
+    }
+  } else {
+    const rawSp = String(body?.species || body?.speciesId || '').trim();
+    if (!rawSp) return { ok: false, statusCode: 400, error: 'Informe uma espécie ou cole uma ficha do PokeIdle.' };
+    let sp = pokedex[rawSp] || pokedex[String(Number(rawSp))];
+    if (!sp) {
+      const q = rawSp.toLowerCase();
+      sp = Object.values(pokedex).find((x) => x && String(x.name || '').toLowerCase() === q)
+        || Object.values(pokedex).find((x) => x && String(x.name || '').toLowerCase().includes(q));
+    }
+    if (!sp) return { ok: false, statusCode: 400, error: `Espécie "${rawSp}" não encontrada na Pokédex.` };
+    const ivVal = (k) => Math.max(1, Math.min(32, Number(body?.ivs?.[k] ?? body?.ivDefault ?? 20) || 20));
+    parsed = {
+      speciesId: Number(sp.id),
+      nome: sp.name,
+      level: Math.max(1, Number(body?.level) || 1000),
+      potencia: Math.max(1, Math.min(5, Number(body?.potencia) || 1)),
+      quality: Math.max(0.8, Math.min(1.8, Number(body?.quality) || 1.1)),
+      shiny: body?.shiny !== false,
+      tmElemental: body?.comZmove ? 'Z' : null,
+      tmAoe: !!body?.tmAoe,
+      ivs: { hp: ivVal('hp'), atk: ivVal('atk'), def: ivVal('def'), spAtk: ivVal('spAtk'), spDef: ivVal('spDef'), speed: ivVal('speed') },
+      refino: {
+        hp: Number(body?.refino?.hp) || 0,
+        atk: Number(body?.refino?.atk) || 0,
+        def: Number(body?.refino?.def) || 0,
+        spAtk: Number(body?.refino?.spAtk) || 0,
+        spDef: Number(body?.refino?.spDef) || 0,
+      },
+    };
+  }
+
+  const dests = evaluator.listarDestinosEvolucao(parsed.speciesId, pokedex);
+  let targetSpeciesId = Number(body?.targetSpeciesId) || 0;
+  if (!targetSpeciesId || !pokedex[targetSpeciesId]) {
+    const finals = dests.filter((d) => d.kind === 'final');
+    targetSpeciesId = finals.length === 1 ? finals[0].id : parsed.speciesId;
+  }
+  const targetLevel = Math.max(1, Number(body?.targetLevel) || Number(parsed.level) || 1000);
+  const comZmove = typeof body?.comZmove === 'boolean' ? body.comZmove : !!parsed.tmElemental;
+
+  const sim = evaluator.simularEvolucaoPvp(parsed, targetSpeciesId, targetLevel, { withZMove: comZmove }, pokedex);
+  if (!sim || sim.erro) {
+    return { ok: false, statusCode: 400, error: sim?.erro || 'Falha ao simular evolução PvP.' };
+  }
+
+  const comparisons = dests.slice(0, 12).map((d) => {
+    const s = evaluator.simularEvolucaoPvp(parsed, d.id, targetLevel, { withZMove: comZmove }, pokedex);
+    return s && !s.erro ? {
+      speciesId: d.id,
+      nome: d.name,
+      kind: d.kind,
+      alc: s.alc,
+      tipos: s.tipos,
+      poderSemZ: s.poderSemZMove,
+      poderComZ: s.poderComZMove,
+      poderAtivo: s.poderAtivo,
+      hpCombate: s.stats.hpCombate,
+    } : null;
+  }).filter(Boolean).sort((a, b) => b.poderAtivo - a.poderAtivo);
+
+  return {
+    ok: true,
+    parsed: {
+      speciesId: parsed.speciesId,
+      nome: parsed.nome || pokedex[parsed.speciesId]?.name || `#${parsed.speciesId}`,
+      level: parsed.level,
+      potencia: parsed.potencia,
+      quality: parsed.quality,
+      shiny: !!parsed.shiny,
+      ivs: parsed.ivs,
+      refino: parsed.refino,
+      comZmove,
+    },
+    targetSpeciesId,
+    targetLevel,
+    destinations: dests,
+    simulation: {
+      targetName: sim.targetName,
+      nivelEfetivo: sim.nivelPvp,
+      alc: sim.alc,
+      tipos: sim.tipos,
+      pasNome: sim.pasNome,
+      poderSemZ: sim.poderSemZMove,
+      poderComZ: sim.poderComZMove,
+      poderAtivo: sim.poderAtivo,
+      stats: sim.stats,
+      ivLossWarnings: Array.isArray(sim.ivLoss?.warnings) ? sim.ivLoss.warnings : [],
+    },
+    comparisons,
+  };
 }
 
 async function dispatchGameCommandLocalOrMini(accId, cmd, args = {}) {
@@ -7067,6 +7675,138 @@ async function handleMobileAction(body = {}) {
     return { ok: true, confirmed: true, message: 'Cache HTTP limpo localmente.', state: buildMobileState() };
   }
 
+  if (action === 'tower-set-config') {
+    const patch = body?.config && typeof body.config === 'object' ? body.config : {};
+    towerConfig = towerCounter.normalizarConfigTorre({ ...towerConfig, ...patch });
+    persistirEstadoContasConfig();
+    for (const s of ACCOUNT_SLOTS) {
+      atualizarTimerRotacaoTorre(s.id);
+      if (getTowerRuntime(s.id).inTower) avaliarEExecutarTrocaTorre(s.id, false);
+    }
+    if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/mobile/action', 'POST', { action: 'tower-set-config', config: patch }, 6000).catch(() => {});
+    }
+    return {
+      ok: true,
+      confirmed: true,
+      message: `Auto-Torre V3 ${towerConfig.enabled ? 'ATIVADA' : 'DESATIVADA'}.`,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'tower-fetch-info') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const r = await dispatchGameCommandLocalOrMini(accId, 'tower-fetch-info', {});
+    return {
+      ...r,
+      pending: !!r.ok,
+      message: r.ok ? `Consultando Torre de ${accId.toUpperCase()}...` : r.error,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'tower-enter') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    if (body?.confirmed !== true) {
+      return { ok: false, statusCode: 400, error: 'Confirmação explícita obrigatória para gastar Boss Tokens e entrar na Torre.' };
+    }
+    const alvo = Number(body?.alvo) || 30;
+    if (![10, 20, 30, 40, 50, 60, 100].includes(alvo)) {
+      return { ok: false, statusCode: 400, error: 'Andar alvo inválido (use 10, 20, 30, 40, 50, 60 ou 100).' };
+    }
+    if (body?.enableAutoTower !== false && !towerConfig.enabled) {
+      towerConfig = towerCounter.normalizarConfigTorre({ ...towerConfig, enabled: true });
+      persistirEstadoContasConfig();
+      if (!IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+        await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/mobile/action', 'POST', { action: 'tower-set-config', config: { enabled: true } }, 6000).catch(() => {});
+      }
+    }
+    const r = await dispatchGameCommandLocalOrMini(accId, 'tower-enter', { alvo, goCentroFirst: body?.goCentroFirst !== false });
+    return {
+      ...r,
+      pending: !!r.ok,
+      message: r.ok ? `Entrando na Torre (Andar ${alvo}) com ${accId.toUpperCase()}${towerConfig.enabled ? ' · Auto-Troca V3 ON' : ''}...` : r.error,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'tower-exit') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    if (body?.confirmed !== true) {
+      return { ok: false, statusCode: 400, error: 'Confirmação explícita obrigatória para sair da Torre.' };
+    }
+    const r = await dispatchGameCommandLocalOrMini(accId, 'tower-exit', {});
+    return {
+      ...r,
+      pending: !!r.ok,
+      message: r.ok ? `Pedido de saída da Torre enviado para ${accId.toUpperCase()}.` : r.error,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'tower-swap-now') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const acc = accounts.get(accId);
+    if (!acc?.connected && !IS_MINI && remoteMiniConfig.endpoint && remoteMiniConfig.token) {
+      const remRes = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/mobile/action', 'POST', { action: 'tower-swap-now', accountId: accId }, 6000);
+      return { ok: !!remRes?.ok, pending: !!remRes?.ok, message: remRes?.message || 'Troca solicitada no Mini-PC.', error: remRes?.error || null, state: buildMobileState() };
+    }
+    const r = avaliarEExecutarTrocaTorre(accId, true);
+    return {
+      ok: !!r?.ok,
+      confirmed: !!r?.swapped,
+      message: r?.swapped ? `Troca executada na Torre (${accId.toUpperCase()})!` : (r?.error || 'Pokémon ativo já é a melhor opção agora.'),
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'go-centro-heal') {
+    if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
+    const r = await dispatchGameCommandLocalOrMini(accId, 'go-centro-heal', {});
+    return {
+      ...r,
+      pending: !!r.ok,
+      message: r.ok ? `Indo ao Centro Pokémon e curando equipe de ${accId.toUpperCase()}...` : r.error,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'twitch-toggle-auto') {
+    routineSettings.autoRedeemTwitch = !routineSettings.autoRedeemTwitch;
+    persistirEstadoContasConfig();
+    broadcastBonusState();
+    broadcastRoutinesState();
+    return {
+      ok: true,
+      confirmed: true,
+      message: `Auto-Resgate Twitch ${routineSettings.autoRedeemTwitch ? 'ATIVADO' : 'DESATIVADO'} neste host (${IS_MINI ? 'Mini-PC ultra-leve' : 'PC Principal'}).`,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'twitch-check') {
+    await checarSaldosTwitchMain();
+    return {
+      ok: !twitchState.error,
+      confirmed: !twitchState.error,
+      message: twitchState.error || 'Saldos de pontos da Twitch atualizados via GraphQL (0 MB RAM)!',
+      error: twitchState.error || null,
+      state: buildMobileState(),
+    };
+  }
+
+  if (action === 'twitch-redeem') {
+    const target = body?.accountId && validAcc ? accId : null;
+    const r = await resgatarTwitchMain(target);
+    return {
+      ok: !!r?.ok,
+      confirmed: !!r?.ok,
+      message: r?.ok ? 'Resgate de bônus Twitch finalizado!' : (r?.error || 'Falha no resgate Twitch.'),
+      error: r?.error || null,
+      state: buildMobileState(),
+    };
+  }
+
   if (action === 'peek-snapshot') {
     if (!validAcc) return { ok: false, statusCode: 400, error: 'Conta inválida.' };
     const acc = accounts.get(accId);
@@ -7100,7 +7840,7 @@ function iniciarVerificacaoLocalMini(accountId, baselineProgressAt = 0) {
   };
   broadcastRoutinesState();
 
-  const delays = [6000, 15000, 28000, 46000, 70000];
+  const delays = [4000, 12000, 24000, 42000, 68000];
   miniTransferTimersByAccount[accountId] = delays.map((ms, idx) => setTimeout(() => {
     const entry = miniTransferVerifyByAccount[accountId];
     if (!entry || entry.status === 'concluido' || entry.status === 'falha') return;
@@ -7122,7 +7862,7 @@ function iniciarVerificacaoLocalMini(accountId, baselineProgressAt = 0) {
       broadcastRoutinesState();
       return;
     }
-    if (h?.state === 'need_login' || h?.state === 'captcha_required') {
+    if ((h?.state === 'need_login' && !acc?.telemetry?.loadingBoot) || h?.state === 'captcha_required') {
       entry.status = 'falha';
       entry.phase = h.state;
       entry.detail = `${code} parou no Mini-PC (${h.badge}): ${h.detail}`;
@@ -7143,30 +7883,60 @@ function iniciarVerificacaoLocalMini(accountId, baselineProgressAt = 0) {
       broadcastRoutinesState();
       return;
     }
-    // Se na checagem intermediária (28s) o WS caiu/não abriu (ex: aba do celular ainda estava fechando), faz 1 nova retomada automática
-    if (idx === 2 && !entry.autoRetried && !acc?.telemetry?.wsReady) {
-      entry.autoRetried = true;
-      recarregarSessaoParaMini(acc);
-      entry.detail = `Tentativa 2: reconectando sessão de ${code} no Mini-PC (certifique-se de ter fechado a aba do PokeIdle no celular)...`;
+    // Se em 12s ou 24s o WS ainda não abriu (ex: aba do celular fechou alguns segundos depois ou 4001 bateu de novo),
+    // tenta retomada suave (clicar "Jogar aqui") se #sessao-tomada estiver na tela, ou escala para hard reload
+    if ((idx === 1 || idx === 2) && !acc?.telemetry?.wsReady && !acc?.telemetry?.loadingBoot) {
+      if (acc?.telemetry?.sessionTaken) {
+        recarregarSessaoParaMini(acc, { hard: false });
+        entry.detail = `Tentativa ${idx + 1}: clicando "Jogar aqui" em ${code} no Mini-PC (certifique-se de ter fechado a aba do PokeIdle no celular)...`;
+        broadcastRoutinesState();
+        return;
+      }
+      if (!entry.hardReloaded) {
+        entry.hardReloaded = true;
+        recarregarSessaoParaMini(acc, { hard: true });
+        entry.detail = `Tentativa ${idx + 1}: recarregando sessão completa de ${code} no Mini-PC...`;
+        broadcastRoutinesState();
+        return;
+      }
+    }
+    // Se em 24s o WS parece aberto, NÃO está no Centro Pokémon, mas não gerou 1 único XP/Gold/abate -> faz 1 hard reload p/ destravar socket zumbi
+    if (idx === 2 && acc?.telemetry?.wsReady && !rt.noCentro && !entry.hardReloaded) {
+      entry.hardReloaded = true;
+      recarregarSessaoParaMini(acc, { hard: true });
+      entry.detail = `Sem progresso após 24s em ${rt.nick || code} — recarregando sessão limpa no Mini-PC...`;
       broadcastRoutinesState();
       return;
     }
     if (isLast) {
-      entry.status = h?.state === 'ws_offline' || !acc?.telemetry?.wsReady ? 'falha' : 'atencao';
-      entry.phase = !acc?.telemetry?.wsReady ? 'ws_offline' : 'awaiting_progress';
-      entry.detail = !acc?.telemetry?.wsReady
-        ? `${code} não manteve WebSocket no Mini-PC — verifique se fechou a aba do jogo no celular (ou abra Ver Tela) e tente novamente.`
-        : (rt.noCentro
-          ? `${rt.nick || code} está conectado no Centro Pokémon (sem farm ativo) — volte para a hunt na aba Controle.`
-          : `Jogo conectado em ${rt.nick || code}, mas sem progresso real (XP/Gold/batalha) em 70s.`);
+      entry.status = !acc?.telemetry?.wsReady ? 'falha' : 'atencao';
+      if (!acc?.telemetry?.wsReady) {
+        if (acc?.telemetry?.sessionTaken || h?.state === 'session_taken') {
+          entry.phase = 'session_taken';
+          entry.detail = `Sessão tomada novamente (4001) — a aba do PokeIdle ainda está aberta no celular ou em outro aparelho. Feche a aba do jogo primeiro e tente novamente.`;
+        } else if (acc?.telemetry?.ipLimitReached || h?.state === 'ip_limit') {
+          entry.phase = 'ip_limit';
+          entry.detail = `Limite de contas online no mesmo IP atingido — feche outra aba na mesma rede e tente novamente.`;
+        } else {
+          entry.phase = 'ws_offline';
+          entry.detail = `${code} não manteve WebSocket no Mini-PC — verifique se fechou a aba do jogo no celular (ou abra Ver Tela) e tente novamente.`;
+        }
+      } else {
+        entry.phase = rt.noCentro ? 'no_centro' : 'awaiting_progress';
+        entry.detail = rt.noCentro
+          ? `${rt.nick || code} está conectada no Centro Pokémon (sem caçar) — toque em "Ir p/ Melhor XP" ou "Ir p/ Outland".`
+          : `Jogo conectado em ${rt.nick || code}, mas sem progresso real (XP/Gold/abate) em 68s.`;
+      }
       limparTimersTransferenciaConta(accountId);
       broadcastRoutinesState();
       return;
     }
     if (acc?.telemetry?.wsReady) {
       entry.detail = rt.noCentro
-        ? `Conectado em ${rt.nick || code} (Centro Pokémon) — aguardando voltar para a hunt e gerar progresso real...`
-        : `Jogo conectado em ${rt.nick || code} — aguardando progresso real (XP/Gold/batalha)...`;
+        ? `Conectada em ${rt.nick || code} (Centro Pokémon) — volte para a hunt para gerar progresso real...`
+        : `Jogo conectado em ${rt.nick || code} — aguardando progresso real (XP/Gold/abate)...`;
+    } else if (acc?.telemetry?.loadingBoot) {
+      entry.detail = `Carregando jogo e catálogos de ${code} no Mini-PC...`;
     }
     broadcastRoutinesState();
   }, ms));
@@ -7189,7 +7959,7 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baseline
   };
   broadcastRoutinesState();
 
-  const delays = [6000, 15000, 28000, 46000, 70000];
+  const delays = [4000, 12000, 24000, 42000, 68000];
   miniTransferTimersByAccount[accountId] = delays.map((ms, idx) => setTimeout(async () => {
     const entry = miniTransferVerifyByAccount[accountId];
     if (!entry || entry.status === 'concluido' || entry.status === 'falha') return;
@@ -7270,20 +8040,26 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baseline
       return;
     }
 
-    if (idx === 2 && !entry.autoRetried && !rem?.wsReady) {
-      entry.autoRetried = true;
-      await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reclaim-session', accountId }).catch(() => {});
-      entry.detail = `Tentativa 2: reconectando sessão de ${code} no Mini-PC (verifique se fechou a aba do jogo no celular)...`;
+    if ((idx === 1 || idx === 2) && !rem?.wsReady && !rem?.loadingBoot) {
+      const forceHard = idx === 2 && !rem?.sessionTaken;
+      await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reclaim-session', accountId, forceHard }).catch(() => {});
+      entry.detail = rem?.sessionTaken
+        ? `Tentativa ${idx + 1}: clicando "Jogar aqui" em ${code} no Mini-PC (feche a aba do PokeIdle no celular)...`
+        : `Tentativa ${idx + 1}: reconectando sessão de ${code} no Mini-PC...`;
       broadcastRoutinesState();
       return;
     }
 
     if (h?.state === 'healthy' || h?.state === 'pvp_auto_off') {
-      entry.detail = `Jogo aberto em ${rem.nick || code} — aguardando progresso real (XP/Gold/batalha)...`;
+      entry.detail = rem?.noCentro
+        ? `Conectada em ${rem.nick || code} (Centro Pokémon) — volte para a hunt em Controle...`
+        : `Jogo aberto em ${rem.nick || code} — aguardando progresso real (XP/Gold/abate)...`;
       if (isLast) {
         entry.status = 'atencao';
-        entry.phase = 'awaiting_progress';
-        entry.detail = `WebSocket ativo em ${rem.nick || code}, mas sem progresso real (XP/Gold/batalha) após 70s.`;
+        entry.phase = rem?.noCentro ? 'no_centro' : 'awaiting_progress';
+        entry.detail = rem?.noCentro
+          ? `${rem.nick || code} está no Centro Pokémon (sem caçar) — toque em Ir p/ Melhor XP ou Ir p/ Outland.`
+          : `WebSocket ativo em ${rem.nick || code}, mas sem progresso real (XP/Gold/abate) após 68s.`;
         limparTimersTransferenciaConta(accountId);
         broadcastRoutinesState();
         return;
@@ -7292,10 +8068,10 @@ function iniciarVerificacaoPosTransferencia(accountId, endpoint, token, baseline
       return;
     }
 
-    if (h?.state === 'ws_offline' || isLast) {
+    if (h?.state === 'ws_offline' || h?.state === 'session_taken' || h?.state === 'ip_limit' || isLast) {
       entry.status = 'falha';
       entry.phase = h?.state || 'timeout';
-      entry.detail = h?.detail || `Timeout (70s): ${code} no Mini-PC ainda não abriu WebSocket — verifique Print/Login!`;
+      entry.detail = h?.detail || `Timeout (68s): ${code} no Mini-PC ainda não abriu WebSocket — verifique Print/Login!`;
       limparTimersTransferenciaConta(accountId);
       notificarAlertaMiniPc(accountId, entry.phase, `🚨 ${code} sem WebSocket no Mini-PC`, entry.detail, true);
       broadcastRoutinesState();
@@ -7369,7 +8145,7 @@ async function executarTransferenciaParaMini(accountId, endpoint, token, opts = 
         const remHealth = remPingAcc?.health?.state || '';
         const remLastProg = Number(remPingAcc?.telemetry?.lastProgressAt || remBefore?.lastProgressAt || 0);
         const staleOnMini = !remLastProg || (Date.now() - remLastProg) > mobileStatus.PROGRESS_FRESH_MS;
-        if (staleOnMini || !remPingAcc?.telemetry?.wsReady || remHealth === 'ws_offline' || remHealth === 'stalled' || remHealth === 'need_login') {
+        if (staleOnMini || !remPingAcc?.telemetry?.wsReady || remHealth === 'ws_offline' || remHealth === 'stalled' || remHealth === 'need_login' || remHealth === 'session_taken' || remHealth === 'ip_limit') {
           r = await lanBridge.callLanApi(endpoint, token, '/api/command', 'POST', { action: 'reclaim-session', accountId });
         } else {
           r = { ok: true, reloaded: false, alreadyConnected: true };
@@ -7601,7 +8377,9 @@ app.whenReady().then(async () => {
     routineSettings = {
       ...routineSettings,
       ...cfg.routineSettings,
-      autoRedeemTwitch: !IS_MINI && cfg.routineSettings.autoRedeemTwitch !== false,
+      autoRedeemTwitch: typeof cfg.routineSettings.autoRedeemTwitch === 'boolean'
+        ? cfg.routineSettings.autoRedeemTwitch
+        : !IS_MINI,
       autoRedeemKickC1: !IS_MINI && !!cfg.routineSettings.autoRedeemKickC1,
       bonusPrefs: twitchKick.normalizarBonusPrefs(cfg.routineSettings.bonusPrefs),
       kickManualChannels: Array.isArray(cfg.routineSettings.kickManualChannels)
@@ -7609,6 +8387,7 @@ app.whenReady().then(async () => {
         : ['', ''],
     };
   }
+  carregarHuntCatalogCacheDisco();
   if (cfg?.towerConfig && typeof cfg.towerConfig === 'object') {
     towerConfig = towerCounter.normalizarConfigTorre(cfg.towerConfig);
   }

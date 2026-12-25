@@ -406,6 +406,26 @@ function createLanServer({ port = 4789, host = '0.0.0.0', token, handlers }) {
         return sendJson(res, status, { ok: r?.ok !== false, ...r });
       }
 
+      if (req.method === 'POST' && pathname === '/api/mobile/hunt-analyze') {
+        if (!handlers.mobileHuntAnalyze) {
+          return sendJson(res, 404, { ok: false, error: 'Analisador /hunt indisponível neste host' });
+        }
+        const body = await readJsonBody(req);
+        const r = await handlers.mobileHuntAnalyze(body);
+        const status = r?.ok === false ? (Number(r.statusCode) || 400) : 200;
+        return sendJson(res, status, { ok: r?.ok !== false, ...r });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mobile/calc') {
+        if (!handlers.mobileCalc) {
+          return sendJson(res, 404, { ok: false, error: 'Calculadora móvel indisponível neste host' });
+        }
+        const body = await readJsonBody(req);
+        const r = await handlers.mobileCalc(body);
+        const status = r?.ok === false ? (Number(r.statusCode) || 400) : 200;
+        return sendJson(res, status, { ok: r?.ok !== false, ...r });
+      }
+
       return sendJson(res, 404, { ok: false, error: 'Endpoint não encontrado' });
     } catch (e) {
       const status = Number(e?.statusCode) || 500;
