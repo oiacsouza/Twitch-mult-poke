@@ -55,6 +55,12 @@ if (IS_MINI) {
   app.commandLine.appendSwitch('disk-cache-size', '16777216');
   app.commandLine.appendSwitch('media-cache-size', '1048576');
   app.commandLine.appendSwitch('disable-background-networking');
+  app.commandLine.appendSwitch('disable-component-update');
+  app.commandLine.appendSwitch('disable-domain-reliability');
+  app.commandLine.appendSwitch('disable-sync');
+  app.commandLine.appendSwitch('no-pings');
+  app.commandLine.appendSwitch('disable-speech-api');
+  app.commandLine.appendSwitch('disable-client-side-phishing-detection');
 }
 app.commandLine.appendSwitch('log-level', '3');
 
@@ -2202,8 +2208,33 @@ async function configurarSessaoParticao(particao) {
     });
 
     if (IS_MINI) {
-      ses.webRequest.onBeforeRequest({ urls: MINI_BLOCKED_URL_PATTERNS }, (_details, callback) => {
-        callback({ cancel: true });
+      const partitionAccountId = ACCOUNT_SLOTS.find((s) => s.partition === particao)?.id || null;
+      const RE_MINI_KEEP_VISUAL = /captcha|desafio|verif|turnstile|auth|login|oauth|hcaptcha|recaptcha/i;
+      const RE_MINI_ALWAYS_BLOCK_MEDIA = /\.(mp3|ogg|wav)(\?|$)|\/midia\//i;
+      ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+        try {
+          const url = String(details?.url || '');
+          let host = '';
+          try { host = new URL(url).hostname.toLowerCase(); } catch {}
+          if (MINI_BLOCKED_HOSTS.has(host)) {
+            return callback({ cancel: true });
+          }
+          const isPokeIdleHost = host === 'pokeidle.io' || host.endsWith('.pokeidle.io');
+          if (isPokeIdleHost && RE_MINI_ALWAYS_BLOCK_MEDIA.test(url)) {
+            return callback({ cancel: true });
+          }
+          // Em Sem Vídeo (headless) no Mini-PC, evita baixar/decodificar sprites, tiles e fontes do jogo em RAM/HDD.
+          // Libera automaticamente ao clicar em "Ver" (videoMode === 'normal') ou se CAPTCHA/login estiver aberto.
+          const rType = details?.resourceType || '';
+          if (isPokeIdleHost && (rType === 'image' || rType === 'font' || rType === 'media')) {
+            const acc = partitionAccountId ? accounts.get(partitionAccountId) : null;
+            const isHiddenFarm = acc && acc.videoMode === 'headless' && !acc.telemetry?.captchaRequired && !acc.telemetry?.loginRequired;
+            if (isHiddenFarm && !RE_MINI_KEEP_VISUAL.test(url)) {
+              return callback({ cancel: true });
+            }
+          }
+        } catch {}
+        callback({ cancel: false });
       });
     }
   }
@@ -8518,8 +8549,8 @@ app.whenReady().then(async () => {
     }, 30_000);
   }
   if (!IS_SMOKE && !miniCacheTrimTimer) {
-    // Limpa apenas cache HTTP periodicamente (15 min no Mini-PC, 45 min no PC Principal — sessões/cookies ficam 100% intactos)
-    miniCacheTrimTimer = setInterval(() => { limparCacheHttpParticoes().catch(() => {}); }, IS_MINI ? 15 * 60_000 : 45 * 60_000);
+    // Limpa apenas cache HTTP periodicamente (60 min no Mini-PC p/ poupar HDD mecânico, 45 min no PC Principal — sessões/cookies ficam 100% intactos)
+    miniCacheTrimTimer = setInterval(() => { limparCacheHttpParticoes().catch(() => {}); }, IS_MINI ? 60 * 60_000 : 45 * 60_000);
   }
   if (!IS_SMOKE && !autoSellTickTimer) {
     autoSellTickTimer = setInterval(tickAutoSellMain, IS_MINI ? 10_000 : 5000);
@@ -8566,11 +8597,13 @@ app.whenReady().then(async () => {
   if (IS_SMOKE) {
     await conectarConta('c1', { makeActive: true, videoMode: 'normal', muted: false });
   } else if (IS_MINI) {
-    // No Mini-PC nunca toma C1 sem ordem explícita: só restaura contas habilitadas em Sem Vídeo + Mudo
-    const toRestore = Array.isArray(cfg?.enabledAccounts) ? cfg.enabledAccounts : [];
-    for (const id of toRestore) {
-      if (accounts.has(id)) {
-        await conectarConta(id, { makeActive: id === toRestore[0], videoMode: 'headless', muted: true });
+    // No Mini-PC nunca toma C1 sem ordem explícita: restaura contas escalonadamente (2.5s) para evitar pico de CPU/HDD no boot
+    const toRestore = Array.isArray(cfg?.enabledAccounts) ? cfg.enabledAccounts.filter((id) => accounts.has(id)) : [];
+    for (let idx = 0; idx < toRestore.length; idx++) {
+      const id = toRestore[idx];
+      await conectarConta(id, { makeActive: idx === 0, videoMode: 'headless', muted: true });
+      if (idx + 1 < toRestore.length) {
+        await new Promise((r) => setTimeout(r, 2500));
       }
     }
   } else {

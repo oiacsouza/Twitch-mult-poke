@@ -30,4 +30,10 @@ fi
 
 export POKEIDLE_MINI=1
 export POKEIDLE_HUB_USER_DATA="$MINI_DATA"
-exec "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini "$@"
+if command -v nice >/dev/null 2>&1 && command -v ionice >/dev/null 2>&1; then
+  exec nice -n 5 ionice -c 2 -n 6 "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini "$@"
+elif command -v nice >/dev/null 2>&1; then
+  exec nice -n 5 "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini "$@"
+else
+  exec "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini "$@"
+fi

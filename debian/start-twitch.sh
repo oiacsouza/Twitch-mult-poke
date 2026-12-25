@@ -13,4 +13,10 @@ fi
 export TWITCH_PERFIL="${TWITCH_PERFIL:-rot-1}"
 
 echo "[Twitch Mod] Iniciando em modo Mini-PC leve (perfil=${TWITCH_PERFIL}, usando GPU X11)..."
-exec "$ELECTRON_BIN" "$ROOT_DIR/main.js" --perfil="$TWITCH_PERFIL" "$@"
+if command -v nice >/dev/null 2>&1 && command -v ionice >/dev/null 2>&1; then
+  exec nice -n 6 ionice -c 2 -n 6 "$ELECTRON_BIN" "$ROOT_DIR/main.js" --perfil="$TWITCH_PERFIL" "$@"
+elif command -v nice >/dev/null 2>&1; then
+  exec nice -n 6 "$ELECTRON_BIN" "$ROOT_DIR/main.js" --perfil="$TWITCH_PERFIL" "$@"
+else
+  exec "$ELECTRON_BIN" "$ROOT_DIR/main.js" --perfil="$TWITCH_PERFIL" "$@"
+fi

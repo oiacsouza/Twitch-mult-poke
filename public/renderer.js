@@ -450,12 +450,15 @@ function gerarScriptInjecao() {
     if (btnErro) btnErro.click();
   }
 
-  setInterval(() => {
+  function executarRotinaLeveWebview() {
     dispensarAvisosEAbrirChat();
     gerenciarVideoEQualidade();
     coletarBauEVerificarErros();
     limparDomPesado();
-  }, 6000);
+  }
+
+  setTimeout(executarRotinaLeveWebview, 3000);
+  setInterval(executarRotinaLeveWebview, 15000);
 })();
 `;
 }
@@ -480,7 +483,7 @@ function escHtml(s) {
 }
 
 function agendarRenderPainelOculto(imediato = false) {
-  if (!painelOculto || !modoOculto) return;
+  if (!painelOculto || !modoOculto || document.hidden) return;
   const agora = Date.now();
   if (imediato || agora - lastPainelRenderAt >= 2800) {
     lastPainelRenderAt = agora;
@@ -813,7 +816,7 @@ function criarCelulaConta(canalNome, conta) {
           registroCel.ticksTravado = 0;
         } else {
           registroCel.ticksTravado++;
-          if (registroCel.ticksTravado >= 14) {
+          if (registroCel.ticksTravado >= 9) {
             registroCel.ticksTravado = 0;
             player.reload();
           }
@@ -846,7 +849,7 @@ function criarCelulaConta(canalNome, conta) {
     }
   }
 
-  registroCel.intervalCheck = setInterval(checarStatusCelula, 20000);
+  registroCel.intervalCheck = setInterval(checarStatusCelula, 35000);
 
   player.addEventListener('new-window', (evento) => {
     evento.preventDefault();
@@ -1190,5 +1193,9 @@ if (typeof window.twitchMod.aoCrashWebview === 'function') {
     }
   });
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && modoOculto) agendarRenderPainelOculto(true);
+});
 
 iniciar();

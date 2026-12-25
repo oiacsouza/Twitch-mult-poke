@@ -39,4 +39,10 @@ export POKEIDLE_HUB_USER_DATA="$MINI_DATA"
 
 echo "[PokeIdle Mini] Iniciando em modo servidor virtual Xvfb (--mini --no-gpu)..."
 echo "Conecte pelo PokeIdle Hub no PC Principal usando a aba Mini-PC (porta padrao 4789)."
-exec xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu "$@"
+if command -v nice >/dev/null 2>&1 && command -v ionice >/dev/null 2>&1; then
+  exec nice -n 5 ionice -c 2 -n 6 xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu "$@"
+elif command -v nice >/dev/null 2>&1; then
+  exec nice -n 5 xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu "$@"
+else
+  exec xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu "$@"
+fi

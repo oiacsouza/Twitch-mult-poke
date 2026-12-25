@@ -251,12 +251,14 @@
 
     hub.onAccountsState((s) => {
       state = s;
+      if (document.hidden) return;
       render();
     });
 
     hub.onGameEvent(async () => {
+      if (document.hidden) return;
       const now = Date.now();
-      if (now - lastRenderAt < 3000) return;
+      if (now - lastRenderAt < 4000) return;
       lastRenderAt = now;
       state = await hub.getAccountsState();
       render();

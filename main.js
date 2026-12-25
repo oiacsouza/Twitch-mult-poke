@@ -24,9 +24,17 @@ app.commandLine.appendSwitch(
 );
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('mute-audio');
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=384');
+app.commandLine.appendSwitch('enable-low-end-device-mode');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
 app.commandLine.appendSwitch('disable-smooth-scrolling');
 app.commandLine.appendSwitch('disable-breakpad');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+app.commandLine.appendSwitch('disable-domain-reliability');
+app.commandLine.appendSwitch('disable-sync');
+app.commandLine.appendSwitch('no-pings');
+app.commandLine.appendSwitch('disable-speech-api');
+app.commandLine.appendSwitch('disable-client-side-phishing-detection');
 app.commandLine.appendSwitch('log-level', '3');
 
 // Mantém cache leve de JS/V8 (64MB) para não recompilar Twitch a cada boot, sem cachear vídeo no HDD
@@ -565,6 +573,10 @@ function configurarTodasSessoes() {
     '*://*.krxd.net/*',
     '*://*.bluekai.com/*',
     '*://*.jtvnw.net/user-default-pictures-uv/*',
+    '*://*.jtvnw.net/bits/*',
+    '*://*.jtvnw.net/custom-reward-images/*',
+    '*://*.jtvnw.net/reward-queue-icons/*',
+    '*://*.jtvnw.net/team-logos/*',
     '*://clips-media-assets2.twitch.tv/*'
   ];
 
@@ -749,7 +761,8 @@ ipcMain.handle('live', async () => {
   const cfg = lerCfg();
   const lives = await consultarLives(cfg);
   const auditoria = await obterAuditoriaCanais(false).catch(() => ({ parceirosMap: {}, saldosPorConta: {} }));
-  const canaisOnline = lives.map(l => l.canal);
+  // Limita o IRC aos top 4 canais ao vivo em vez de todos os 21 (evita receber firehose de 80+ chats no Node do Mini-PC)
+  const canaisOnline = lives.slice(0, 4).map(l => l.canal);
 
   const contas = await verificarTodasContas();
   for (const conta of contas) {
@@ -964,6 +977,11 @@ let currentWebviewFps = 1;
 ipcMain.on('set-webview-fps', (_ev, fpsRaw) => {
   const fps = Math.max(1, Math.min(30, Math.round(Number(fpsRaw) || 1)));
   currentWebviewFps = fps;
+  try {
+    if (janelaPrincipal && !janelaPrincipal.isDestroyed()) {
+      janelaPrincipal.webContents.setFrameRate(fps <= 1 ? 2 : 10);
+    }
+  } catch {}
   for (const wc of webContents.getAllWebContents()) {
     try {
       if (!wc.isDestroyed() && wc.getType() === 'webview') {
