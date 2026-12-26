@@ -934,7 +934,7 @@
     `);
   }
 
-  async function runCalcPvp(overrideTargetSp = null) {
+  async function runCalcPvp(overrideTargetSp = null, fromPaste = false) {
     const fichaText = ($('#mob-calc-ficha')?.value || '').trim();
     const species = ($('#mob-calc-species')?.value || '').trim();
     if (!fichaText && !species) {
@@ -952,7 +952,7 @@
       quality: Number($('#mob-calc-q')?.value) || 1.1,
       ivDefault: Number($('#mob-calc-iv')?.value) || 22,
       shiny: !!$('#mob-calc-shiny')?.checked,
-      comZmove: !!$('#mob-calc-zmove')?.checked,
+      comZmove: fromPaste ? null : !!$('#mob-calc-zmove')?.checked,
     };
     try {
       const res = await apiFetch('/api/mobile/calc', 'POST', payload, 10_000);
@@ -972,10 +972,16 @@
   }
 
   async function runCalcXpEta(accIdOverride = '') {
+    const accMatch = accIdOverride && lastState
+      ? (lastState.accounts || []).find((a) => a.id === accIdOverride)
+      : null;
+    const curLvVal = Number($('#mob-xp-cur-lv')?.value) || 0;
+    const currentXp = (accMatch && accMatch.xp != null && Number(accMatch.level) === curLvVal) ? Number(accMatch.xp) : null;
     const payload = {
       mode: 'xp-eta',
       accountId: accIdOverride || '',
-      currentLevel: Number($('#mob-xp-cur-lv')?.value) || 0,
+      currentLevel: curLvVal,
+      currentXp,
       targetLevel: Number($('#mob-xp-tgt-lv')?.value) || 0,
       xpPerHour: ($('#mob-xp-rate')?.value || '').trim(),
       eventPct: Number($('#mob-xp-ev')?.value) || 0,
@@ -1787,7 +1793,7 @@
       setHtmlIfChanged($('#mob-calc-pvp-out'), '');
     });
     $('#mob-calc-ficha')?.addEventListener('paste', () => {
-      setTimeout(() => runCalcPvp(0), 60);
+      setTimeout(() => runCalcPvp(0, true), 60);
     });
     $('#mob-calc-lv-btns')?.addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-qlv]');

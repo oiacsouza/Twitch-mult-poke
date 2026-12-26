@@ -22,6 +22,9 @@
     try {
       ws.addEventListener('message', function(event) {
         if (typeof event.data === 'string') {
+          // Filtro rápido: evita JSON.parse em dezenas de pacotes/s de campo/chat/ping irrelevantes ao Sniper
+          const head = event.data.slice(0, 44);
+          if (head.includes('"t":"campo') || head.includes('"t":"chat"') || head.includes('"t":"ping"') || head.includes('"t":"pong"')) return;
           try {
             const packet = JSON.parse(event.data);
             handleMarketPacket(packet);
@@ -1552,25 +1555,8 @@
   }, 3000);
 
   // =========================================================================
-  // 4. INTERCEPTAÇÃO DE WEBSOCKET
+  // 4. INTERCEPTAÇÃO DE WEBSOCKET (já instalada no topo — sem re-embrulhar 2x)
   // =========================================================================
-  WebSocket.prototype.send = function(data) {
-    hookWebSocketInstance(this);
-    return originalProtoSend.apply(this, arguments);
-  };
-
-  window.WebSocket = function(url, protocols) {
-    const ws = new OriginalWebSocket(url, protocols);
-    hookWebSocketInstance(ws);
-    console.log('[PokéIdle Rotom Sniper]: Conexão WebSocket interceptada:', url);
-    return ws;
-  };
-
-  window.WebSocket.prototype = OriginalWebSocket.prototype;
-  window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
-  window.WebSocket.OPEN = OriginalWebSocket.OPEN;
-  window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
-  window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
 
   // =========================================================================
   // 5. ESCUTAR COMANDOS DO POPUP

@@ -693,7 +693,14 @@ async function tentarResgateKickC1({
         const vid = document.querySelector('video');
         if (vid) {
           if (vid.paused && isLive !== false) {
-            try { vid.muted = true; vid.play().catch(() => {}); } catch {}
+            try {
+              vid.muted = false;
+              vid.volume = 0.05;
+              const p = vid.play();
+              if (p && typeof p.catch === 'function') {
+                p.catch(() => { try { vid.muted = true; vid.play().catch(() => {}); } catch {} });
+              }
+            } catch {}
           }
           videoPaused = !!vid.paused;
           videoTime = Number(vid.currentTime || 0) || 0;
@@ -759,6 +766,19 @@ async function tentarResgateKickC1({
 
     const balance = Number(probe.points) || 0;
     const rewards = Array.isArray(probe.rewards) ? probe.rewards : [];
+    const matchingRewards = rewards.filter((r) =>
+      r && r.id && r.is_enabled !== false && !r.is_paused && r.is_in_stock !== false && !r.is_user_input_required
+      && (r.global_limit_remaining == null || Number(r.global_limit_remaining) > 0)
+      && Number(r.cost) > 0
+      && (() => {
+        const mb = textoBateBonusKick(r.title || '', allowedList);
+        if (!mb) return false;
+        if (mb.id === 'xp' && Number(r.cost) < 100 && !RE_POKEIDLE_KICK.test(String(r.title || ''))) return false;
+        return true;
+      })()
+    );
+    const hasMatchingReward = matchingRewards.length > 0;
+    const minMatchingCost = matchingRewards.reduce((m, r) => Math.min(m, Number(r.cost) || Infinity), Infinity);
     const alvos = selecionarAlvosKick({
       rewards,
       balance,
@@ -774,6 +794,8 @@ async function tentarResgateKickC1({
       videoPlaying: typeof probe.videoPlaying === 'boolean' ? probe.videoPlaying : null,
       videoPaused: typeof probe.videoPaused === 'boolean' ? probe.videoPaused : null,
       videoTime: Number(probe.videoTime) || 0,
+      hasMatchingReward,
+      minMatchingCost: Number.isFinite(minMatchingCost) ? minMatchingCost : null,
     };
 
     if (dryRun) {
@@ -790,9 +812,6 @@ async function tentarResgateKickC1({
     }
 
     if (!alvos.length) {
-      const minMatchingCost = rewards
-        .filter((r) => r.is_enabled && !r.is_paused && r.is_in_stock !== false && !r.is_user_input_required && textoBateBonusKick(r.title, allowedList))
-        .reduce((m, r) => Math.min(m, Number(r.cost) || Infinity), Infinity);
       const msg = Number.isFinite(minMatchingCost)
         ? `Saldo atual em #${canal}: ${balance} pts (aguardando ${minMatchingCost} pts).`
         : `Nenhuma recompensa de PokeIdle compatível com os bônus marcados em #${canal} (saldo: ${balance} pts).`;
@@ -902,19 +921,19 @@ async function tentarResgateKickC1({
 
 /**
  * Sonda na origem kick.com quais parceiros da lista estão realmente AO VIVO agora (/api/v2/channels/:slug).
- * Útil quando C1 está no Mini-PC ou quando a lista kick.oficiais do jogo está desatualizada.
+ * Verifica todos os parceiros oficiais (até 45) sem cortar canais do fim da lista (ex: #26 darklinkzin, #32 bak).
  */
-async function sondarCanaisKickAoVivo({ webContents, slugs = [], maxLive = 6 } = {}) {
+async function sondarCanaisKickAoVivo({ webContents, slugs = [], maxLive = 10 } = {}) {
   if (!webContents || webContents.isDestroyed()) return { ok: false, live: [], offline: [] };
-  const clean = [...new Set((Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 18);
+  const clean = [...new Set((Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 45);
   if (!clean.length) return { ok: true, live: [], offline: [] };
   try {
     const res = await webContents.executeJavaScript(`(async () => {
       const slugs = ${JSON.stringify(clean)};
       const live = [];
       const offline = [];
-      for (let i = 0; i < slugs.length; i += 4) {
-        const batch = slugs.slice(i, i + 4);
+      for (let i = 0; i < slugs.length; i += 5) {
+        const batch = slugs.slice(i, i + 5);
         const rows = await Promise.all(batch.map(async (slug) => {
           try {
             const r = await fetch('/api/v2/channels/' + encodeURIComponent(slug), { credentials: 'include', headers: { Accept: 'application/json' } });
@@ -937,7 +956,7 @@ async function sondarCanaisKickAoVivo({ webContents, slugs = [], maxLive = 6 } =
           if (row.isLive) live.push({ slug: row.slug, nome: row.nome, ativo: true, aoVivo: true, viewers: row.viewers });
           else offline.push(row.slug);
         }
-        if (live.length >= ${Math.max(2, Number(maxLive) || 6)}) break;
+        if (live.length >= ${Math.max(2, Number(maxLive) || 10)}) break;
       }
       live.sort((a, b) => (b.viewers || 0) - (a.viewers || 0));
       return { ok: true, live, offline };
@@ -945,6 +964,78 @@ async function sondarCanaisKickAoVivo({ webContents, slugs = [], maxLive = 6 } =
     return res && typeof res === 'object' ? res : { ok: false, live: [], offline: [] };
   } catch {
     return { ok: false, live: [], offline: [] };
+  }
+}
+
+/**
+ * Varre rapidamente (em lotes paralelos de 5) o saldo de pontos de TODOS os parceiros oficiais da Kick
+ * sem abrir novas janelas, retornando quais canais já têm saldo >= minPoints para resgate imediato.
+ */
+async function varrerSaldosParceirosKick({ webContents, sessionRef = null, slugs = [], minPoints = 200 } = {}) {
+  if (!webContents || webContents.isDestroyed()) return { ok: false, ready: [], balances: {} };
+  const clean = [...new Set((Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 45);
+  if (!clean.length) return { ok: true, ready: [], balances: {} };
+
+  let bearerToken = '';
+  let xsrfToken = '';
+  try {
+    const ses = sessionRef || webContents.session;
+    if (ses && ses.cookies) {
+      const cookies = await ses.cookies.get({ domain: 'kick.com' });
+      for (const c of cookies) {
+        if (c.name === 'session_token' && c.value) bearerToken = decodeURIComponent(c.value);
+        else if (c.name === 'XSRF-TOKEN' && c.value) xsrfToken = decodeURIComponent(c.value);
+      }
+    }
+  } catch {}
+
+  try {
+    const res = await webContents.executeJavaScript(`(async () => {
+      const readCookie = (name) => {
+        const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+        return m ? decodeURIComponent(m[1]) : '';
+      };
+      const xsrf = readCookie('XSRF-TOKEN') || ${JSON.stringify(xsrfToken)};
+      const bearer = readCookie('session_token') || ${JSON.stringify(bearerToken)};
+      const headers = { 'Accept': 'application/json' };
+      if (xsrf) headers['X-XSRF-TOKEN'] = xsrf;
+      if (bearer) headers['Authorization'] = 'Bearer ' + bearer;
+
+      const slugs = ${JSON.stringify(clean)};
+      const minPts = ${Math.max(1, Number(minPoints) || 200)};
+      const balances = {};
+      const ready = [];
+      let authErr = null;
+
+      for (let i = 0; i < slugs.length; i += 5) {
+        const batch = slugs.slice(i, i + 5);
+        const rows = await Promise.all(batch.map(async (slug) => {
+          try {
+            const r = await fetch('/api/v2/channels/' + encodeURIComponent(slug) + '/points', { credentials: 'include', headers });
+            if (r.status === 401) return { slug, authErr: 'login' };
+            if (r.status === 403) return { slug, authErr: 'captcha' };
+            if (!r.ok) return { slug, points: 0 };
+            const d = await r.json().catch(() => null);
+            const raw = d?.data?.points ?? d?.data?.balance ?? d?.points ?? d?.balance ?? d?.data ?? 0;
+            const pts = Number(raw);
+            return { slug, points: Number.isFinite(pts) ? pts : 0 };
+          } catch {
+            return { slug, points: 0 };
+          }
+        }));
+        for (const row of rows) {
+          if (row.authErr && !authErr) authErr = row.authErr;
+          if (row.points > 0) balances[row.slug] = row.points;
+          if (row.points >= minPts) ready.push({ slug: row.slug, points: row.points });
+        }
+        if (authErr) break;
+      }
+      ready.sort((a, b) => b.points - a.points);
+      return { ok: !authErr, authErr, ready, balances };
+    })()`, true);
+    return res && typeof res === 'object' ? res : { ok: false, ready: [], balances: {} };
+  } catch {
+    return { ok: false, ready: [], balances: {} };
   }
 }
 
@@ -969,6 +1060,7 @@ module.exports = {
   carregarCanaisParceirosKick,
   salvarCanaisParceirosKick,
   sondarCanaisKickAoVivo,
+  varrerSaldosParceirosKick,
   lerTokensContasSeguro,
   carregarCanaisParceirosTwitch,
   consultarSaldosTwitchGql,

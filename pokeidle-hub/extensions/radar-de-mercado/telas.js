@@ -327,17 +327,28 @@
     if (chaveDoAnuncio === chave) desenharAnuncio(form, campo, r);
   }
 
+  const abaOculta = () => document.hidden || document.documentElement?.dataset?.pokeidleHubHidden === '1';
+  const painelAlvoAberto = () => {
+    const f = document.getElementById('ficha');
+    if (f && !f.classList.contains('hidden')) return true;
+    const m = document.getElementById('modal');
+    if (m && !m.classList.contains('hidden')) return true;
+    return Boolean(document.querySelector('.cm-folha'));
+  };
+
   // ---- olha a tela quando ela muda ---------------------------------------------------------------------------------
   let agendado = null;
   function agendar() {
-    if (agendado) return;
+    if (agendado || abaOculta() || !painelAlvoAberto()) return;
     agendado = setTimeout(() => {
       agendado = null;
+      if (abaOculta() || !painelAlvoAberto()) return;
       olharFicha().catch((e) => console.error('[radar-mercado] ficha', e));
       olharAnuncio().catch((e) => console.error('[radar-mercado] anúncio', e));
-    }, 150);
+    }, 280);
   }
   new MutationObserver((muts) => {
+    if (abaOculta() || !painelAlvoAberto()) return;
     if (muts.some((m) => !(m.target instanceof Element && m.target.closest('[id^="rdm-"], .rdm-etiqueta')))) agendar();
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   agendar();

@@ -104,9 +104,24 @@
   // a faixa e os textos ficam em cartao.js (3 linhas claras no card, detalhe ao passar o mouse)
   const etiqueta = (card, a) => globalThis.RadarCartao.desenhar(card, a);
 
+  const abaOculta = () => document.hidden || document.documentElement?.dataset?.pokeidleHubHidden === '1';
+  const mercadoAberto = () => {
+    const md = document.getElementById('modal');
+    if (md && !md.classList.contains('hidden')) return true;
+    return Boolean(document.querySelector('.cm-card, .cm-folha'));
+  };
+
   // ---- ciclo (as janelas flutuantes ficam em janelas.js) ---------------------------------------------------------
   function passar() {
-    if (document.hidden) return;
+    if (abaOculta()) return;
+    if (!mercadoAberto()) {
+      const sobras = document.querySelectorAll('.rdm-etiqueta');
+      if (sobras.length) {
+        for (const s of sobras) s.remove();
+        globalThis.RadarCartao.esconderDica();
+      }
+      return;
+    }
     const cards = [];
     if (ligado) {
       const doJogo = document.querySelectorAll('.cm-card');
@@ -120,7 +135,7 @@
           cards.push(card);
         }
       } else {
-        // reserva: o jogo mudou a tela e o número do anúncio sumiu
+        // reserva: o jogo mudou a tela e o número do anúncio sumiu (só roda com #modal aberto!)
         for (const b of botoesVerFicha()) {
           const card = cardDe(b);
           const c = lerCard(card);
@@ -136,13 +151,14 @@
   // a tela mudou (página nova do Mercado, filtro, ficha fechada): a etiqueta entra em seguida, sem esperar o intervalo
   let agendado = null;
   function agendar() {
-    if (agendado) return;
+    if (agendado || abaOculta() || !mercadoAberto()) return;
     agendado = setTimeout(() => {
       agendado = null;
       try { passar(); } catch (e) { console.error('[radar-mercado]', e); }
-    }, 120);
+    }, 280);
   }
   new MutationObserver((muts) => {
+    if (abaOculta() || !mercadoAberto()) return;
     // as mudanças que a própria etiqueta faz não contam
     if (muts.some((m) => !(m.target instanceof Element && m.target.closest('.rdm-etiqueta, [id^="rdm-"]')))) agendar();
   }).observe(document.body, { childList: true, subtree: true });

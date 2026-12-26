@@ -678,6 +678,8 @@
 
   let farmRenderTimer = null;
   let lastFarmRenderAt = 0;
+  let pendingHiddenUiRefresh = false;
+  let lastHiddenAccountsState = null;
   function scheduleFarmPanelRender() {
     if (!isTabActive('farm') && currentVideoMode !== 'headless') return;
     const now = Date.now();
@@ -736,6 +738,10 @@
       }
     }
 
+    if (document.hidden) {
+      pendingHiddenUiRefresh = true;
+      return;
+    }
     if (accId === activeAccountId) updatePlayerBar();
     if (isWelcome || !oldNick) renderAccountBar();
     scheduleFarmPanelRender();
@@ -4319,6 +4325,7 @@
     const intervalMs = lowPowerMode ? 15000 : 5000;
     if (metricsTimer) clearInterval(metricsTimer);
     metricsTimer = setInterval(async () => {
+      if (document.hidden) return;
       const m = await hub.getMetrics();
       const modeTag = lowPowerMode ? ' · Leve' : '';
       $('#pill-metrics').textContent = `RAM: ${fmtNum(m.ramMb)} MB · CPU: ${m.cpuPct}%${modeTag}`;
@@ -4329,6 +4336,7 @@
     if (miniPollTimer) {
       clearInterval(miniPollTimer);
       miniPollTimer = setInterval(() => {
+        if (document.hidden) return;
         if (isTabActive('minipc')) refreshMiniState(false);
       }, lowPowerMode ? 15000 : 8000);
     }
@@ -5268,7 +5276,49 @@
     window.addEventListener('resize', syncGameBounds);
     syncGameBounds();
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || !pendingHiddenUiRefresh) return;
+      pendingHiddenUiRefresh = false;
+      if (lastHiddenAccountsState) {
+        const stAcc = lastHiddenAccountsState;
+        lastHiddenAccountsState = null;
+        applyAccountsState(stAcc);
+        if (asMod.ehContaPermitidaAutoVenda(stAcc?.activeAccountId)) {
+          autoSellViewAccId = stAcc.activeAccountId;
+        }
+        syncGameBounds();
+      }
+      updatePlayerBar();
+      renderPriorityAlertsBar();
+      renderMiniVerificationBanner();
+      renderAccountBar();
+      renderAccountsOverview();
+      updateTabDots();
+      if (isTabActive('rotina')) renderRoutinesPanel();
+      if (isTabActive('farm')) {
+        renderFarmPanel();
+        renderAoeGoalPanel();
+        renderOutlandDropsPanel();
+        renderTowerPanel();
+        renderEventXpPanel();
+      }
+      if (isTabActive('bonus')) renderBonusPanel();
+      if (isTabActive('strategy')) renderStrategyPanel();
+      if (isTabActive('flip')) renderFlipPanel();
+      if (isTabActive('autosell')) {
+        renderAutoSellPanel();
+        renderHouseSellerPanel();
+      }
+      if (isTabActive('pvp')) renderPvpAgentPanel();
+      if (currentVideoMode === 'headless') renderHeadlessPartyXpAndPvp();
+    });
+
     hub.onAccountsState((state) => {
+      if (document.hidden) {
+        lastHiddenAccountsState = state;
+        pendingHiddenUiRefresh = true;
+        return;
+      }
       applyAccountsState(state);
       if (asMod.ehContaPermitidaAutoVenda(state?.activeAccountId)) {
         autoSellViewAccId = state.activeAccountId;
@@ -5300,6 +5350,10 @@
       if (!snap) return;
       routinesState = snap;
       if (typeof snap.lowPowerMode === 'boolean') applyLowPowerUi(snap.lowPowerMode);
+      if (document.hidden) {
+        pendingHiddenUiRefresh = true;
+        return;
+      }
       renderPriorityAlertsBar();
       renderMiniVerificationBanner();
       renderAccountBar();
@@ -5334,6 +5388,7 @@
     hub.onBonusState((snap) => {
       if (!snap) return;
       bonusState = snap;
+      if (document.hidden) { pendingHiddenUiRefresh = true; return; }
       if (isTabActive('bonus')) renderBonusPanel();
     });
 
@@ -5342,6 +5397,7 @@
     hub.onTowerState((snap) => {
       if (!snap) return;
       towerState = snap;
+      if (document.hidden) { pendingHiddenUiRefresh = true; return; }
       if (isTabActive('farm')) renderTowerPanel();
     });
 
@@ -5350,6 +5406,7 @@
     hub.onEventXpState((snap) => {
       if (!snap) return;
       eventXpState = snap;
+      if (document.hidden) { pendingHiddenUiRefresh = true; return; }
       if (isTabActive('farm')) renderEventXpPanel();
       if (isTabActive('calc') && calcSubTab === 'xp') syncXpCalcFromLive(false);
     });
@@ -5359,6 +5416,7 @@
     hub.onHouseSellerState((snap) => {
       if (!snap) return;
       houseSellerState = snap;
+      if (document.hidden) { pendingHiddenUiRefresh = true; return; }
       updateTabDots();
       if (isTabActive('autosell')) renderHouseSellerPanel();
     });
@@ -5368,6 +5426,7 @@
     hub.onPvpAgentState((snap) => {
       if (!snap) return;
       pvpAgentState = snap;
+      if (document.hidden) { pendingHiddenUiRefresh = true; return; }
       if (isTabActive('pvp')) renderPvpAgentPanel();
       if (isTabActive('calc')) updateCalc();
     });
@@ -5377,6 +5436,7 @@
     hub.onFlipState((snap) => {
       if (!snap) return;
       flipState = snap;
+      if (document.hidden) { pendingHiddenUiRefresh = true; return; }
       updateTabDots();
       if (isTabActive('flip')) renderFlipPanel();
     });
@@ -5388,6 +5448,7 @@
       hub.onStrategyState((snap) => {
         if (!snap) return;
         strategyState = snap;
+        if (document.hidden) { pendingHiddenUiRefresh = true; return; }
         updateTabDots();
         if (isTabActive('strategy')) renderStrategyPanel();
       });
@@ -5397,6 +5458,7 @@
     hub.onAutoSellState((snap) => {
       if (snap && snap.accounts) {
         localAutoSellState = snap;
+        if (document.hidden) { pendingHiddenUiRefresh = true; return; }
         if (isTabActive('autosell')) renderAutoSellPanel();
       }
     });

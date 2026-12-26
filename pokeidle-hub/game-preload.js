@@ -37,7 +37,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   let lastMarketQueryAt = 0;
   let autoReloadOnUpdate = true;
   let ultraLightOn = __BOOT_ULTRA__ || (__BOOT_MINI__ && __BOOT_HIDDEN__);
-  let ultraRafMinMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 1500 : (__BOOT_MINI__ ? 250 : 95);
+  let hiddenThrottleOn = __BOOT_HIDDEN__;
+  let ultraRafMinMs = __BOOT_HIDDEN__ ? (__BOOT_MINI__ ? 2200 : 1500) : (__BOOT_MINI__ ? 250 : 95);
   let bootVersao = null;
   let reloadDisparado = false;
   let pendingOpenDeal = null;
@@ -60,6 +61,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     'login.limiteOnlineIp', 'login.limiteOnlineIpLista', 'termos.precisaAceite',
   ]);
   let lastPlayerDeltaSig = '';
+  let lastPlayerDeltaAt = 0;
+  let lastPlayerDeltaLevel = 0;
   let cancelUltraRafHook = null;
 
   // Limitador leve de rAF (configurável ~10 FPS normal, ~4 FPS mini-PC, ~2 FPS sem vídeo)
@@ -88,7 +91,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     };
 
     window.requestAnimationFrame = function (cb) {
-      if (!ultraLightOn) return origRAF(cb);
+      if (!ultraLightOn && !hiddenThrottleOn) return origRAF(cb);
       const id = seqId++;
       pendingCbs.set(id, cb);
       if (!timerId) {
@@ -104,25 +107,54 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
     };
   }
 
+  // Pausa draw calls repetitivos de Canvas 2D (#cena e sprites.mjs setInterval 220ms) enquanto a aba está oculta,
+  // mas SEMPRE permite canvases offscreen (slicing de sprite sheets) e o 1º frame de sprites estáticos (zero sprite quebrado!).
+  try {
+    const CtxProto = window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype;
+    if (CtxProto && !CtxProto.__pokeidleHubCanvasGuarded) {
+      CtxProto.__pokeidleHubCanvasGuarded = true;
+      for (const methodName of ['drawImage', 'fillRect', 'clearRect', 'strokeRect', 'fillText', 'strokeText', 'putImageData']) {
+        const origFn = CtxProto[methodName];
+        if (typeof origFn !== 'function') continue;
+        CtxProto[methodName] = function () {
+          if (hiddenThrottleOn && this.canvas && this.canvas.isConnected) {
+            if (this.canvas.id === 'cena' || this.__pokeidleDrawnOnce) return;
+            if (methodName === 'drawImage' || methodName === 'putImageData') this.__pokeidleDrawnOnce = true;
+          }
+          return origFn.apply(this, arguments);
+        };
+      }
+    }
+  } catch {}
+
   function aplicarModoUltraLight(enabled, rafMs, opts = {}) {
     ultraLightOn = !!enabled;
+    hiddenThrottleOn = !!(opts && opts.hidden);
+    try {
+      if (document.documentElement) {
+        document.documentElement.dataset.pokeidleHubHidden = hiddenThrottleOn ? '1' : '0';
+      }
+    } catch {}
+    const shouldThrottle = ultraLightOn || hiddenThrottleOn;
     const parsedRaf = Number(rafMs);
     if (Number.isFinite(parsedRaf) && parsedRaf >= 30 && parsedRaf <= 2500) {
       ultraRafMinMs = parsedRaf;
     } else {
-      ultraRafMinMs = 95;
+      ultraRafMinMs = hiddenThrottleOn ? 1500 : 95;
     }
     const styleId = 'pokeidle-hub-lowcpu-css';
     const headlessId = 'pokeidle-hub-headless-css';
     let st = document.getElementById(styleId);
     let stHidden = document.getElementById(headlessId);
-    if (ultraLightOn) {
+    if (shouldThrottle) {
       try {
-        if (localStorage.getItem('cfg-otimizado') !== '1') localStorage.setItem('cfg-otimizado', '1');
-        if (localStorage.getItem('cfg-janelas-cenario') !== '0') localStorage.setItem('cfg-janelas-cenario', '0');
-        if (localStorage.getItem('cfg-luz-horario') !== '0') localStorage.setItem('cfg-luz-horario', '0');
-        if (localStorage.getItem('cfg-golpes-hud') !== '0') localStorage.setItem('cfg-golpes-hud', '0');
-        if (opts && opts.mini && localStorage.getItem('cfg-audio-mudo') !== '1') localStorage.setItem('cfg-audio-mudo', '1');
+        if (ultraLightOn || (opts && opts.mini)) {
+          if (localStorage.getItem('cfg-otimizado') !== '1') localStorage.setItem('cfg-otimizado', '1');
+          if (localStorage.getItem('cfg-janelas-cenario') !== '0') localStorage.setItem('cfg-janelas-cenario', '0');
+          if (localStorage.getItem('cfg-luz-horario') !== '0') localStorage.setItem('cfg-luz-horario', '0');
+          if (localStorage.getItem('cfg-golpes-hud') !== '0') localStorage.setItem('cfg-golpes-hud', '0');
+          if (opts && opts.mini && localStorage.getItem('cfg-audio-mudo') !== '1') localStorage.setItem('cfg-audio-mudo', '1');
+        }
       } catch {}
       if (!st) {
         st = document.createElement('style');
@@ -137,13 +169,14 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
           '} canvas { image-rendering: pixelated; }';
         (document.head || document.documentElement).appendChild(st);
       }
-      if (opts && opts.hidden) {
+      if (hiddenThrottleOn) {
         if (!stHidden) {
           stHidden = document.createElement('style');
           stHidden.id = headlessId;
+          // No PC Principal evita display:none em #cena-wrap para não disparar ResizeObserver thrashing ao trocar de aba
           stHidden.textContent = (opts && opts.mini)
             ? '#chat, #chat-painel, #p-chat, .campo-cenario, #cena-wrap, #toast, .particulas, .fx-golpe { display: none !important; } canvas { visibility: hidden !important; pointer-events: none !important; }'
-            : '#chat, #chat-painel, #p-chat, .campo-cenario, #cena-wrap, #toast { display: none !important; }';
+            : '#toast, .particulas, .fx-golpe { display: none !important; } canvas { visibility: hidden !important; pointer-events: none !important; }';
           (document.head || document.documentElement).appendChild(stHidden);
         }
       } else if (stHidden) {
@@ -155,8 +188,8 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       if (cancelUltraRafHook) cancelUltraRafHook();
     }
   }
-  if (ultraLightOn) {
-    const iniciarCssBoot = () => aplicarModoUltraLight(true, ultraRafMinMs, { hidden: __BOOT_HIDDEN__, mini: __BOOT_MINI__ });
+  if (ultraLightOn || hiddenThrottleOn) {
+    const iniciarCssBoot = () => aplicarModoUltraLight(ultraLightOn, ultraRafMinMs, { hidden: __BOOT_HIDDEN__, mini: __BOOT_MINI__ });
     if (document.documentElement) iniciarCssBoot();
     document.addEventListener('DOMContentLoaded', iniciarCssBoot, { once: true });
   }
@@ -1156,7 +1189,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function emitirRoutinesState(force) {
     if (!invState.initialized) return;
     const now = Date.now();
-    const minEmitMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 5000 : 3000;
+    const minEmitMs = hiddenThrottleOn ? 5500 : 3500;
     if (!force && now - lastRoutinesEmitAt < minEmitMs) return;
     const c = invState.campos || {};
     const loja = c.loja && typeof c.loja === 'object' ? c.loja : {};
@@ -1425,7 +1458,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
   function emitirInventorySync(force) {
     if (!invState.initialized) return;
     const now = Date.now();
-    const minGapMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 6000 : 1500;
+    const minGapMs = hiddenThrottleOn ? 12000 : 4000;
     if (!force && now - invState.lastEmitAt < minGapMs) return;
     invState.lastEmitAt = now;
     const casasRaw = invState.campos.casa?.lista ?? invState.campos.eu?.casa?.lista ?? invState.campos.casas?.lista;
@@ -1661,16 +1694,15 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       Object.prototype.hasOwnProperty.call(resto, 'casa') ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId');
     invState._lastPkMudEstrutural = false;
-    const invMinMs = (__BOOT_MINI__ && __BOOT_HIDDEN__) ? 30000 : 6000;
+    const invMinMs = hiddenThrottleOn ? 45000 : 20000;
     if (mudancaForte || Date.now() - invState.lastEmitAt >= invMinMs) {
       emitirInventorySync(mudancaForte);
     }
-    const mudouRotina =
+    // Só fura o throttle de routines-state em mudanças reais de estado/zona/automação (NUNCA a cada abate de XP em pkMud!)
+    const mudouRotinaCritica =
       m.t === 'welcome' ||
       !!cheio ||
-      (Array.isArray(pkMud) && pkMud.length > 0) ||
       Object.prototype.hasOwnProperty.call(resto, 'activeId') ||
-      Object.prototype.hasOwnProperty.call(resto, 'items') ||
       Object.prototype.hasOwnProperty.call(resto, 'automation') ||
       Object.prototype.hasOwnProperty.call(resto, 'loja') ||
       Object.prototype.hasOwnProperty.call(resto, 'passe') ||
@@ -1682,7 +1714,7 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
       Object.prototype.hasOwnProperty.call(resto, 'guildBonusPct') ||
       Object.prototype.hasOwnProperty.call(resto, 'twitch') ||
       Object.prototype.hasOwnProperty.call(resto, 'kick');
-    emitirRoutinesState(mudouRotina);
+    emitirRoutinesState(mudouRotinaCritica);
     agendarCalculoMelhorXpHunt();
     if (
       m.t === 'welcome' ||
@@ -2089,8 +2121,14 @@ if (location.hostname === 'pokeidle.io' || location.hostname.endsWith('.pokeidle
         const ecoActive = detectarEcoOuUltraAtivo();
         const est = m.estado;
         const pSig = [est.nick, est.level, est.gold, est.diamonds, est.orbs, est.xp, est.xpNivel, est.xpProximo, est.pvp ? (est.pvp.pontos + ':' + est.pvp.posicao) : '', ecoActive].join('|');
-        if (pSig !== lastPlayerDeltaSig) {
+        const nowDelta = Date.now();
+        const lvlNow = Number(est.level) || 0;
+        const lvlChanged = lvlNow > 0 && lvlNow !== lastPlayerDeltaLevel;
+        const minDeltaMs = hiddenThrottleOn ? 2000 : 500;
+        if (pSig !== lastPlayerDeltaSig && (lvlChanged || nowDelta - lastPlayerDeltaAt >= minDeltaMs)) {
           lastPlayerDeltaSig = pSig;
+          lastPlayerDeltaAt = nowDelta;
+          if (lvlNow > 0) lastPlayerDeltaLevel = lvlNow;
           postToPreload('player-delta', {
             nick: est.nick,
             level: est.level,

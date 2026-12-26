@@ -386,7 +386,8 @@
   });
   setInterval(carregarDestaques, DESTAQUES_MS);
   setInterval(() => {
-    if (!document.hidden && Date.now() - ultimoDesenho > REDESENHO_MS) desenharLista();
+    const oculta = document.hidden || document.documentElement?.dataset?.pokeidleHubHidden === '1';
+    if (!oculta && Date.now() - ultimoDesenho > REDESENHO_MS) desenharLista();
   }, 3000);
   const reposicionar = () => {
     menu.posicionar();
