@@ -268,6 +268,8 @@ const routineRuntimeByAccount = {
 let dropsStore = { recent: [], totalsByAccount: {} };
 let routinesSchedulerTimer = null;
 let kickAutoRedeemTimer = null;
+let twitchAutoRedeemTimer = null;
+let twitchAutoCheckBusy = false;
 let kickAutoRedeemBusy = false;
 let kickManuallyStopped = false;
 let lastKickPartnerSweepAt = 0;
@@ -3422,6 +3424,20 @@ async function verificarVotoIdleHubConta(accId) {
   return { ok: false, error: 'Conta desconectada.' };
 }
 
+function temBonusTwitchAtivoConta(accountId) {
+  const now = Date.now();
+  const rt = getRoutineRuntime(accountId);
+  const bLocal = rt?.twitch?.bonus;
+  if (bLocal && typeof bLocal === 'object' && Object.values(bLocal).some((v) => Number(v) > now)) {
+    return true;
+  }
+  const rem = remoteMiniState?.routines?.accounts?.find((a) => a.id === accountId)?.twitch?.bonus;
+  if (rem && typeof rem === 'object' && Object.values(rem).some((v) => Number(v) > now)) {
+    return true;
+  }
+  return false;
+}
+
 async function checarSaldosTwitchMain() {
   if (twitchState.checking) return buildBonusSnapshot();
   twitchState.checking = true;
@@ -3447,6 +3463,7 @@ async function checarSaldosTwitchMain() {
             login: '',
             totalPoints: 0,
             eligibleChannels: [],
+            nextGoal: null,
             error: res.error,
             checkedAt: Date.now(),
           };
@@ -3459,6 +3476,7 @@ async function checarSaldosTwitchMain() {
             displayName: res.usuario.displayName,
             totalPoints: res.totalPoints,
             eligibleChannels: res.canaisComSaldo.slice(0, 8),
+            nextGoal: res.nextGoal || null,
             error: null,
             checkedAt: Date.now(),
           };
@@ -3471,6 +3489,7 @@ async function checarSaldosTwitchMain() {
           login: '',
           totalPoints: 0,
           eligibleChannels: [],
+          nextGoal: null,
           error: e?.message || 'Falha GQL Twitch',
           checkedAt: Date.now(),
         };
@@ -3553,6 +3572,7 @@ async function resgatarTwitchMain(targetAccountId = null) {
         displayName: gql.usuario.displayName,
         totalPoints: gql.totalPoints,
         eligibleChannels: gql.canaisComSaldo.slice(0, 8),
+        nextGoal: gql.nextGoal || null,
         error: null,
         checkedAt: Date.now(),
       };
@@ -3567,7 +3587,13 @@ async function resgatarTwitchMain(targetAccountId = null) {
         continue;
       }
 
-      for (const ch of gql.canaisComSaldo.slice(0, 3)) {
+      // Se a conta está SEM bônus Twitch ativo no jogo, usa janela curta (3 min anti-duplicação) em vez de 45 min
+      const semBonusNoJogo = !temBonusTwitchAtivoConta(item.accountId);
+      const dedupWindowMs = semBonusNoJogo ? 3 * 60_000 : 45 * 60_000;
+      let canaisAbertos = 0;
+
+      for (const ch of gql.canaisComSaldo) {
+        if (canaisAbertos >= 3) break;
         const alvos = twitchKick.selecionarAlvosTwitch({
           accountId: item.accountId,
           canal: ch.canal,
@@ -3576,9 +3602,12 @@ async function resgatarTwitchMain(targetAccountId = null) {
           secretLureFeito,
           allowedBonusIds: bonusPrefs.twitchBonuses,
           secretLureOnlyC1: bonusPrefs.secretLureOnlyC1,
+          availableRewards: Array.isArray(ch.activeRewards) ? ch.activeRewards : null,
+          dedupWindowMs,
         });
         if (!alvos.length) continue;
 
+        canaisAbertos++;
         await twitchKick.injetarCookiesTwitchParticao(part, item.token, gql.usuario);
         const r = await twitchKick.resgatarNoPopoutTwitchElectron({
           partition: part,
@@ -3617,15 +3646,54 @@ async function resgatarTwitchMain(targetAccountId = null) {
         }
       }
       if (!resgatouAlgo && !gql.canaisComSaldo.length) {
-        summary.push({ accountId: item.accountId, status: 'concluido', detail: 'Sem saldo >= 300 pts pendente.' });
+        const ng = gql.nextGoal;
+        const detail = ng
+          ? `Acumulando em #${ng.canal}: ${ng.saldo}/${ng.targetCost} pts (faltam ${ng.missing} p/ ${ng.targetName}).`
+          : 'Sem saldo para recompensas PokéIdle ativas no momento.';
+        summary.push({ accountId: item.accountId, status: 'concluido', detail });
       }
     }
+    twitchState.lastCheckAt = Date.now();
     twitchState.lastRedeemAt = Date.now();
     persistirEstadoContasConfig();
     return { ok: true, summary, state: buildBonusSnapshot() };
   } finally {
     twitchState.redeeming = false;
     broadcastBonusState();
+  }
+}
+
+/**
+ * Verificação leve (0 MB RAM via GQL) a cada 5 min: só abre o popout se alguma conta realmente
+ * tiver saldo >= recompensa PokéIdle ativa e marcada nas preferências.
+ */
+async function tickAutoResgateTwitchMain() {
+  if (IS_SMOKE || !routineSettings.autoRedeemTwitch || twitchAutoCheckBusy || twitchState.redeeming || twitchState.checking) return;
+  twitchAutoCheckBusy = true;
+  try {
+    const snap = await checarSaldosTwitchMain();
+    const bonusPrefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
+    if (!bonusPrefs.twitchBonuses.length) return;
+    const accs = Object.values(snap?.twitch?.accounts || {});
+    const precisaResgatar = accs.some((a) => {
+      if (!a || !Array.isArray(a.eligibleChannels) || !a.eligibleChannels.length) return false;
+      const dedupWindowMs = !temBonusTwitchAtivoConta(a.accountId) ? 3 * 60_000 : 45 * 60_000;
+      return a.eligibleChannels.some((ch) => twitchKick.selecionarAlvosTwitch({
+        accountId: a.accountId,
+        canal: ch.canal,
+        saldo: ch.saldo,
+        ledger: redeemLedger,
+        allowedBonusIds: bonusPrefs.twitchBonuses,
+        secretLureOnlyC1: bonusPrefs.secretLureOnlyC1,
+        availableRewards: Array.isArray(ch.activeRewards) ? ch.activeRewards : null,
+        dedupWindowMs,
+      }).length > 0);
+    });
+    if (precisaResgatar) {
+      await resgatarTwitchMain(null);
+    }
+  } catch {} finally {
+    twitchAutoCheckBusy = false;
   }
 }
 
@@ -4307,13 +4375,9 @@ async function executarRotinasAutomaticas() {
         }
       }
     }
-    // 2. Resgate automático de bônus Twitch (funciona no PC principal e também no Mini-PC em modo popout ultra-leve com trava de RAM)
+    // 2. Resgate automático de bônus Twitch via checagem GQL leve (só abre popout quando houver recompensa ativa resgatável)
     if (routineSettings.autoRedeemTwitch) {
-      const now = Date.now();
-      const minGapMs = IS_MINI ? 30 * 60_000 : 25 * 60_000;
-      if (now - (twitchState.lastRedeemAt || 0) >= minGapMs) {
-        await resgatarTwitchMain(null).catch(() => {});
-      }
+      await tickAutoResgateTwitchMain().catch(() => {});
     }
     // 3. Kick C1 é monitorado pelo timer dedicado de 60s (tickAutoResgateKickC1) para resgatar assim que bater 200 pts
     if (!IS_MINI && routineSettings.autoRedeemKickC1) {
@@ -8688,6 +8752,11 @@ app.whenReady().then(async () => {
       setTimeout(() => { criarOuMostrarOverlay(); }, 1800);
     }
   }
+  if (!IS_SMOKE && !twitchAutoRedeemTimer) {
+    // Checagem GQL de 0 MB RAM a cada 5 min (PC e Mini-PC): resgata assim que bater saldo em recompensa PokéIdle ativa
+    twitchAutoRedeemTimer = setInterval(() => { tickAutoResgateTwitchMain().catch(() => {}); }, 5 * 60_000);
+    setTimeout(() => { tickAutoResgateTwitchMain().catch(() => {}); }, 12_000);
+  }
   if (!IS_SMOKE && !IS_MINI && !kickAutoRedeemTimer) {
     // Auto-inicia/rotaciona as 2 lives Kick (C1), verifica pontos a cada 45s e resgata assim que bater 200 pts
     kickAutoRedeemTimer = setInterval(() => { tickAutoResgateKickC1().catch(() => {}); }, 45_000);
@@ -8972,6 +9041,10 @@ app.on('before-quit', (ev) => {
   if (overlayBroadcastTimer) {
     clearInterval(overlayBroadcastTimer);
     overlayBroadcastTimer = null;
+  }
+  if (twitchAutoRedeemTimer) {
+    clearInterval(twitchAutoRedeemTimer);
+    twitchAutoRedeemTimer = null;
   }
   if (kickAutoRedeemTimer) {
     clearInterval(kickAutoRedeemTimer);

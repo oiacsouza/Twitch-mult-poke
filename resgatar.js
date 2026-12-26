@@ -31,7 +31,7 @@ const TWITCH_GQL_URL = 'https://gql.twitch.tv/gql';
 // Defina `false` caso queira assistir o navegador clicando nas recompensas
 const MODO_HEADLESS = false;
 
-// Lista oficial com os 21 canais parceiros do PokéIdle
+// Lista oficial verificada de parceiros do PokéIdle (sem canais inativos como surskity11/luccatv)
 const CANAIS_PARCEIROS = [
   'clovaobengala',
   'rodil',
@@ -42,19 +42,25 @@ const CANAIS_PARCEIROS = [
   'denissnidertv',
   'cogu',
   'matta',
-  'surskity11',
   'dersin2k',
   'mecmeno',
   'daniels',
   'axtlol',
   'biscoitao',
-  'luccatv',
   'techzz',
   'guaxilol1',
   'yetz',
   'revolta',
-  'ookina'
+  'ookina',
+  'minerva',
+  'moulazz',
+  '1drakonz',
+  'velhovamp'
 ];
+
+const RE_OUTRO_JOGO = /\bxm\s*idle\b|\blol\b|lol\s*idle|lolidle|league\s*of\s*legends|tibia|valorant|minecraft|ragnarok|mu\s*online|dofus|runescape|habbo|roblox|fortnite|cs2|csgo|dota|\btft\b/i;
+const RE_POKEIDLE = /poke\s*idle|pok[eé]/i;
+const ehOutroJogo = (texto) => RE_OUTRO_JOGO.test(texto) && !RE_POKEIDLE.test(texto);
 
 // Custo mínimo para entrar em um canal (Bônus +15% XP de 1h = 300 pontos)
 const SALDO_MINIMO = 300;
@@ -84,17 +90,17 @@ const RECOMPENSAS_PRIORITARIAS = [
     id: 'xp_3h',
     nomeCurto: 'XP (3h)',
     custo: 900,
-    // Casa com "Bônus +15% XP PokeIdle (3h)"
-     correspondeTitulo: (texto) =>
-      /xp/i.test(texto) && /\(\s*3\s*h\s*\)/i.test(texto)
+    // Casa com "Bônus +15% XP PokeIdle (3h)" (bloqueando XM Idle / outros jogos)
+    correspondeTitulo: (texto) =>
+      !ehOutroJogo(texto) && /xp/i.test(texto) && /\(\s*3\s*h\s*\)/i.test(texto)
   },
   {
     id: 'xp_1h',
     nomeCurto: 'XP (1h)',
     custo: 300,
-    // Casa com "Bônus +15% XP PokeIdle" (sem "(3h)", "(5h)", "(10h)")
+    // Casa com "Bônus +15% XP PokeIdle" (sem "(3h)", "(5h)", "(10h)" e bloqueando XM Idle)
     correspondeTitulo: (texto) =>
-      /xp/i.test(texto) && !/\(\s*\d+\s*h\s*\)/i.test(texto)
+      !ehOutroJogo(texto) && /xp/i.test(texto) && !/\(\s*\d+\s*h\s*\)/i.test(texto)
   },
   {
     id: 'capture_3h',
@@ -102,6 +108,7 @@ const RECOMPENSAS_PRIORITARIAS = [
     custo: 1500,
     // Casa com "Bônus de +15% Capture Boost (3h)" (mesmo se truncado no card)
     correspondeTitulo: (texto, custoCard) =>
+      !ehOutroJogo(texto) &&
       /capture\s*boost/i.test(texto) &&
       (/\(\s*3\s*h/i.test(texto) || custoCard === 1500)
   },
@@ -111,6 +118,7 @@ const RECOMPENSAS_PRIORITARIAS = [
     custo: 500,
     // Casa com "Bônus de +15% Capture Boost" de 500 pontos
     correspondeTitulo: (texto, custoCard) =>
+      !ehOutroJogo(texto) &&
       /capture\s*boost/i.test(texto) &&
       !/\(\s*\d+\s*h/i.test(texto) &&
       (custoCard === 500 || !custoCard)

@@ -998,10 +998,15 @@ function removerCanal(canal) {
 
 function escolherMelhoresLives(lives) {
   const elegiveis = lives.filter((l) => l.pontosAtivos !== false && l.temRecompensaPokeIdle !== false);
-  const pool = elegiveis.length > 0 ? elegiveis : lives;
+  const boasXp = elegiveis.filter((l) =>
+    l.temPacote1h || (Number(l.minXpCost) > 0 && l.c1FaltaXp != null && Number(l.c1FaltaXp) <= 250),
+  );
+  const pool = boasXp.length >= maxLivesSimultaneas
+    ? boasXp
+    : (elegiveis.length > 0 ? elegiveis : lives);
   const mapaPool = new Map(pool.map((l) => [l.canal.toLowerCase(), l]));
 
-  // Mantém as streams já abertas (sticky) para não zerar timer de 5m e baú de 15m
+  // Mantém as streams já abertas (sticky) APENAS se continuarem no pool bom (evita ficar preso em canal com 1h OFF/PAUSADO)
   const escolhidas = [];
   for (const canalAberto of Object.keys(cards)) {
     const live = mapaPool.get(canalAberto);
@@ -1010,13 +1015,24 @@ function escolherMelhoresLives(lives) {
     }
   }
 
-  // Completa até 2 streams priorizando quem tem pacote 1h (300/500/1000) e título de PokeIdle
+  // Prioriza canais onde C1 está perto de completar um pacote de XP ativo, depois pacote 1h (300 pts), depois menor custo de XP
+  const scoreLive = (l) => {
+    let s = 0;
+    if (l.temPacote1h) s += 100;
+    if (Number(l.minXpCost) > 0 && l.c1FaltaXp != null && Number(l.c1FaltaXp) <= 250) {
+      s += 140 - Math.min(120, Number(l.c1FaltaXp) / 2);
+    }
+    if (Number(l.minXpCost) > 0) s += Math.max(0, 60 - Number(l.minXpCost) / 60);
+    if (/poke/i.test(l.titulo || '')) s += 15;
+    s += Math.min(20, Number(l.c1Saldo || 0) / 30);
+    return s;
+  };
+
   const restantes = pool
     .filter((l) => !escolhidas.some((e) => e.canal.toLowerCase() === l.canal.toLowerCase()))
     .sort((a, b) => {
-      const pA = (a.temPacote1h ? 4 : 0) + (/poke/i.test(a.titulo) ? 2 : 0);
-      const pB = (b.temPacote1h ? 4 : 0) + (/poke/i.test(b.titulo) ? 2 : 0);
-      if (pB !== pA) return pB - pA;
+      const diff = scoreLive(b) - scoreLive(a);
+      if (Math.abs(diff) > 0.5) return diff;
       return Number(b.espectadores || 0) - Number(a.espectadores || 0);
     });
 

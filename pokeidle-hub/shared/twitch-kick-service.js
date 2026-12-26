@@ -31,13 +31,13 @@ const KICK_MAX_LIVES = 2;
 const SLOT_TO_ACC = { '1': 'c1', '2': 'c2', '3': 'c3', '4': 'c4' };
 const ACC_TO_SLOT = { c1: '1', c2: '2', c3: '3', c4: '4' };
 
-// Fallback unificado com os 21 canais oficiais do resgatar.js + parceiros recentes
+// Fallback unificado de canais oficiais parceiros do PokéIdle (removidos canais antigos sem recompensas PokéIdle)
 const CANAIS_PARCEIROS_PADRAO = [
   'clovaobengala', 'rodil', 'patopapao', 'tftoddy', 'kennzy',
-  'faturetosl', 'denissnidertv', 'cogu', 'matta', 'surskity11',
+  'faturetosl', 'denissnidertv', 'cogu', 'matta',
   'dersin2k', 'mecmeno', 'daniels', 'axtlol', 'biscoitao',
-  'luccatv', 'techzz', 'guaxilol1', 'yetz', 'revolta', 'ookina',
-  'katsugamess', 'kenji_br', 'fielgg', 'caioxsb',
+  'techzz', 'guaxilol1', 'yetz', 'revolta', 'ookina',
+  'minerva', 'moulazz', '1drakonz', 'velhovamp',
 ];
 
 // Fallback de parceiros oficiais da Kick no PokeIdle caso C1 ainda não tenha sincronizado kick.oficiais (ex: C1 no Mini-PC)
@@ -47,9 +47,45 @@ const CANAIS_KICK_PARCEIROS_PADRAO = [
   'kennzy', 'baiano', 'minerva', 'brtt', 'takeshi', 'jukes', 'yoda', 'rakin', 'kami',
 ];
 
-// Recompensa de outro jogo nunca pode ser resgatada como bônus PokeIdle (ex: "+10% XP no LoL Idle (1h)")
-const RE_OUTRO_JOGO_KICK = /\blol\b|lol\s*idle|lolidle|league\s*of\s*legends|tibia|valorant|minecraft|ragnarok|mu\s*online|dofus|runescape|habbo|roblox|fortnite|cs2|csgo|dota|\btft\b|genshin|honkai|free\s*fire|gta|fivem|albion|diablo|path\s*of\s*exile/i;
+// Recompensa de outro jogo nunca pode ser resgatada como bônus PokeIdle (ex: "XM Idle: Bônus +15% XP (1h)", "+10% XP no LoL Idle")
+const RE_OUTRO_JOGO_KICK = /\bxm\s*idle\b|\blol\b|lol\s*idle|lolidle|league\s*of\s*legends|tibia|valorant|minecraft|ragnarok|mu\s*online|dofus|runescape|habbo|roblox|fortnite|cs2|csgo|dota|\btft\b|genshin|honkai|free\s*fire|gta|fivem|albion|diablo|path\s*of\s*exile/i;
 const RE_POKEIDLE_KICK = /poke\s*idle|pok[eé]/i;
+const RE_OUTRO_JOGO_TWITCH = RE_OUTRO_JOGO_KICK;
+const RE_POKEIDLE_TWITCH = RE_POKEIDLE_KICK;
+
+function textoBateRecompensaTwitch(id, texto, custo = 0) {
+  const txt = String(texto || '').replace(/\s+/g, ' ').trim();
+  if (!txt) return false;
+  // Bloqueia terminantemente recompensas de outros jogos (ex: "XM Idle: Bônus +15% XP (1h)" no #clovaobengala)
+  if (RE_OUTRO_JOGO_TWITCH.test(txt) && !RE_POKEIDLE_TWITCH.test(txt)) return false;
+  const c = Number(custo) || 0;
+  const temDuracaoMaior = /\(\s*(3|5|10)\s*h\s*\)|\b(3|5|10)\s*h\b/i.test(txt);
+
+  if (id === 'secret_lure_1h') {
+    return /secret\s*lure/i.test(txt) && !temDuracaoMaior && (c === 1000 || !c);
+  }
+  if (id === 'xp_10h' || id === 'xp_5h' || id === 'xp_3h' || id === 'xp_1h') {
+    if (!/\bxp\b/i.test(txt)) return false;
+    // Exige menção a PokeIdle ou formato oficial "Bônus +15% XP" (já excluindo outros jogos acima)
+    if (!RE_POKEIDLE_TWITCH.test(txt) && !/b[oô]nus\s*\+?\s*15%/i.test(txt)) return false;
+    if (id === 'xp_10h') return /\(\s*10\s*h\s*\)|\b10\s*h\b/i.test(txt) || c === 3000;
+    if (id === 'xp_5h') return /\(\s*5\s*h\s*\)|\b5\s*h\b/i.test(txt) || c === 1500;
+    if (id === 'xp_3h') return /\(\s*3\s*h\s*\)|\b3\s*h\b/i.test(txt) || c === 900;
+    return !temDuracaoMaior && (c === 300 || /\(\s*1\s*h\s*\)|\b1\s*h\b/i.test(txt) || !c);
+  }
+  if (id === 'capture_5h' || id === 'capture_3h' || id === 'capture_1h') {
+    if (!/captur/i.test(txt)) return false;
+    if (id === 'capture_5h') return /\(\s*5\s*h\s*\)|\b5\s*h\b/i.test(txt) || c === 2500;
+    if (id === 'capture_3h') return /\(\s*3\s*h\s*\)|\b3\s*h\b/i.test(txt) || c === 1500;
+    return !temDuracaoMaior && (c === 500 || /\(\s*1\s*h\s*\)|\b1\s*h\b/i.test(txt) || !c);
+  }
+  if (id === 'shiny_3h' || id === 'shiny_1h') {
+    if (!/shiny/i.test(txt)) return false;
+    if (id === 'shiny_3h') return /\(\s*3\s*h\s*\)|\b3\s*h\b/i.test(txt) || c === 3000;
+    return !temDuracaoMaior && (c === 1000 || /\(\s*1\s*h\s*\)|\b1\s*h\b/i.test(txt) || !c);
+  }
+  return false;
+}
 
 const RECOMPENSA_SECRET_LURE_1H = {
   id: 'secret_lure_1h',
@@ -57,18 +93,34 @@ const RECOMPENSA_SECRET_LURE_1H = {
   group: 'secret_lure',
   nomeCurto: '+15% Secret Lure (1h)',
   custo: 1000,
-  match: (txt, custo) => /secret\s*lure|lure/i.test(txt) && (/1\s*h/i.test(txt) || custo === 1000),
+  match: (txt, custo) => textoBateRecompensaTwitch('secret_lure_1h', txt, custo),
 };
 
 const RECOMPENSAS_TWITCH_CATALOGO = [
   RECOMPENSA_SECRET_LURE_1H,
+  {
+    id: 'xp_10h',
+    bonusKey: 'xp',
+    group: 'xp',
+    nomeCurto: '+15% XP (10h)',
+    custo: 3000,
+    match: (txt, custo) => textoBateRecompensaTwitch('xp_10h', txt, custo),
+  },
+  {
+    id: 'xp_5h',
+    bonusKey: 'xp',
+    group: 'xp',
+    nomeCurto: '+15% XP (5h)',
+    custo: 1500,
+    match: (txt, custo) => textoBateRecompensaTwitch('xp_5h', txt, custo),
+  },
   {
     id: 'xp_3h',
     bonusKey: 'xp',
     group: 'xp',
     nomeCurto: '+15% XP (3h)',
     custo: 900,
-    match: (txt, custo) => /\bxp\b/i.test(txt) && (/3\s*h/i.test(txt) || custo === 900),
+    match: (txt, custo) => textoBateRecompensaTwitch('xp_3h', txt, custo),
   },
   {
     id: 'xp_1h',
@@ -76,7 +128,15 @@ const RECOMPENSAS_TWITCH_CATALOGO = [
     group: 'xp',
     nomeCurto: '+15% XP (1h)',
     custo: 300,
-    match: (txt, custo) => /\bxp\b/i.test(txt) && (/1\s*h/i.test(txt) || custo === 300),
+    match: (txt, custo) => textoBateRecompensaTwitch('xp_1h', txt, custo),
+  },
+  {
+    id: 'capture_5h',
+    bonusKey: 'captura',
+    group: 'capture',
+    nomeCurto: '+15% Capture Boost (5h)',
+    custo: 2500,
+    match: (txt, custo) => textoBateRecompensaTwitch('capture_5h', txt, custo),
   },
   {
     id: 'capture_3h',
@@ -84,7 +144,7 @@ const RECOMPENSAS_TWITCH_CATALOGO = [
     group: 'capture',
     nomeCurto: '+15% Capture Boost (3h)',
     custo: 1500,
-    match: (txt, custo) => /captur/i.test(txt) && (/3\s*h/i.test(txt) || custo === 1500),
+    match: (txt, custo) => textoBateRecompensaTwitch('capture_3h', txt, custo),
   },
   {
     id: 'capture_1h',
@@ -92,25 +152,44 @@ const RECOMPENSAS_TWITCH_CATALOGO = [
     group: 'capture',
     nomeCurto: '+15% Capture Boost (1h)',
     custo: 500,
-    match: (txt, custo) => /captur/i.test(txt) && (/1\s*h/i.test(txt) || custo === 500),
+    match: (txt, custo) => textoBateRecompensaTwitch('capture_1h', txt, custo),
   },
   {
     id: 'shiny_3h',
     bonusKey: 'shiny',
     group: 'shiny',
     nomeCurto: '+15% Shiny Boost (3h)',
-    custo: 1500,
-    match: (txt, custo) => /shiny/i.test(txt) && (/3\s*h/i.test(txt) || custo >= 1200),
+    custo: 3000,
+    match: (txt, custo) => textoBateRecompensaTwitch('shiny_3h', txt, custo),
   },
   {
     id: 'shiny_1h',
     bonusKey: 'shiny',
     group: 'shiny',
     nomeCurto: '+15% Shiny Boost (1h)',
-    custo: 500,
-    match: (txt, custo) => /shiny/i.test(txt) && (/1\s*h/i.test(txt) || (custo > 0 && custo < 1200)),
+    custo: 1000,
+    match: (txt, custo) => textoBateRecompensaTwitch('shiny_1h', txt, custo),
   },
 ];
+
+function classificarRecompensaTwitch(rw) {
+  if (!rw || !rw.title) return null;
+  if (rw.isEnabled === false || rw.isPaused || rw.isInStock === false || rw.isUserInputRequired) return null;
+  const cost = Number(rw.cost) || 0;
+  for (const item of RECOMPENSAS_TWITCH_CATALOGO) {
+    if (textoBateRecompensaTwitch(item.id, rw.title, cost)) {
+      return {
+        id: String(rw.id || ''),
+        catalogId: item.id,
+        group: item.group,
+        nomeCurto: item.nomeCurto,
+        title: String(rw.title),
+        cost: cost || item.custo,
+      };
+    }
+  }
+  return null;
+}
 
 const RECOMPENSAS_TWITCH_PRIORIDADE = RECOMPENSAS_TWITCH_CATALOGO.filter((r) => r.id !== 'secret_lure_1h');
 
@@ -328,7 +407,21 @@ async function consultarSaldosTwitchGql(token, canais) {
     users(logins: ${JSON.stringify(lista)}) {
       login
       stream { id }
-      channel { self { communityPoints { balance } } }
+      channel {
+        self { communityPoints { balance } }
+        communityPointsSettings {
+          isEnabled
+          customRewards {
+            id
+            title
+            cost
+            isEnabled
+            isPaused
+            isInStock
+            isUserInputRequired
+          }
+        }
+      }
     }
   }`;
   const r = await fetch(TWITCH_GQL_URL, {
@@ -350,20 +443,64 @@ async function consultarSaldosTwitchGql(token, canais) {
     return { valid: false, error: 'Token Twitch inválido ou expirado (atualize no app da Twitch).' };
   }
   const canaisComSaldo = [];
+  const canaisAcumulando = [];
   let totalPoints = 0;
   for (const u of d?.data?.users || []) {
     if (!u || !u.login) continue;
+    const canal = String(u.login).toLowerCase();
     const saldo = Number(u.channel?.self?.communityPoints?.balance || 0);
-    totalPoints += saldo;
-    if (saldo >= SALDO_MINIMO_RESGATE) {
+    const aoVivo = !!u.stream;
+    const cps = u.channel?.communityPointsSettings;
+    const lojaAtiva = cps?.isEnabled !== false;
+    const rawRewards = Array.isArray(cps?.customRewards) ? cps.customRewards : [];
+    const activeRewards = lojaAtiva
+      ? rawRewards.map(classificarRecompensaTwitch).filter(Boolean)
+      : [];
+
+    if (activeRewards.length > 0) {
+      totalPoints += saldo;
+    }
+    if (!lojaAtiva || activeRewards.length === 0) continue;
+
+    const redeemable = activeRewards.filter((rw) => rw.cost <= saldo);
+    const hasRedeemableXp = redeemable.some((rw) => rw.group === 'xp');
+    const minActiveCost = activeRewards.reduce((m, rw) => Math.min(m, rw.cost), Infinity);
+    const minXpRw = activeRewards
+      .filter((rw) => rw.group === 'xp')
+      .sort((a, b) => a.cost - b.cost)[0] || null;
+
+    if (redeemable.length > 0 && saldo >= SALDO_MINIMO_RESGATE) {
       canaisComSaldo.push({
-        canal: String(u.login).toLowerCase(),
+        canal,
         saldo,
-        aoVivo: !!u.stream,
+        aoVivo,
+        hasRedeemableXp,
+        minActiveCost: Number.isFinite(minActiveCost) ? minActiveCost : null,
+        activeRewards,
+      });
+    } else if (saldo > 0 && minXpRw && saldo < minXpRw.cost) {
+      canaisAcumulando.push({
+        canal,
+        saldo,
+        aoVivo,
+        targetCost: minXpRw.cost,
+        targetName: minXpRw.nomeCurto,
+        missing: Math.max(0, minXpRw.cost - saldo),
       });
     }
   }
-  canaisComSaldo.sort((a, b) => (Number(b.aoVivo) - Number(a.aoVivo)) || (b.saldo - a.saldo));
+  canaisComSaldo.sort(
+    (a, b) =>
+      (Number(b.hasRedeemableXp) - Number(a.hasRedeemableXp)) ||
+      (Number(b.aoVivo) - Number(a.aoVivo)) ||
+      (b.saldo - a.saldo),
+  );
+  canaisAcumulando.sort(
+    (a, b) =>
+      (Number(b.aoVivo) - Number(a.aoVivo)) ||
+      (a.missing - b.missing) ||
+      (b.saldo - a.saldo),
+  );
   return {
     valid: true,
     usuario: {
@@ -373,6 +510,7 @@ async function consultarSaldosTwitchGql(token, canais) {
     },
     totalPoints,
     canaisComSaldo,
+    nextGoal: canaisAcumulando[0] || null,
   };
 }
 
@@ -443,15 +581,36 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
     await win.loadURL(`https://www.twitch.tv/popout/${encodeURIComponent(canal)}/chat?popout=`);
     const script = `(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const targets = ${JSON.stringify(alvos.map((a) => ({ id: a.id, nomeCurto: a.nomeCurto, custo: a.custo })))};
+      const targets = ${JSON.stringify(alvos.map((a) => ({ id: a.id, nomeCurto: a.nomeCurto, custo: a.custo, exactTitle: a.exactTitle || '' })))};
+      const RE_OTHER_GAME = /\\bxm\\s*idle\\b|\\blol\\b|lol\\s*idle|lolidle|league\\s*of\\s*legends|tibia|valorant|minecraft|ragnarok|mu\\s*online|dofus|runescape|habbo|roblox|fortnite|cs2|csgo|dota|\\btft\\b|genshin|honkai|free\\s*fire|gta|fivem|albion|diablo|path\\s*of\\s*exile/i;
+      const RE_POKE = /poke\\s*idle|pok[eé]/i;
+      const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/\\s+/g, ' ').trim();
       const matchReward = (id, text, cost) => {
-        if (id === 'secret_lure_1h') return /secret\\s*lure|lure/i.test(text) && (/1\\s*h/i.test(text) || cost === 1000);
-        if (id === 'xp_3h') return /\\bxp\\b/i.test(text) && (/3\\s*h/i.test(text) || cost === 900);
-        if (id === 'xp_1h') return /\\bxp\\b/i.test(text) && (/1\\s*h/i.test(text) || cost === 300);
-        if (id === 'capture_3h') return /captur/i.test(text) && (/3\\s*h/i.test(text) || cost === 1500);
-        if (id === 'capture_1h') return /captur/i.test(text) && (/1\\s*h/i.test(text) || cost === 500);
-        if (id === 'shiny_3h') return /shiny/i.test(text) && (/3\\s*h/i.test(text) || cost >= 1200);
-        if (id === 'shiny_1h') return /shiny/i.test(text) && (/1\\s*h/i.test(text) || (cost > 0 && cost < 1200));
+        const txt = String(text || '').replace(/\\s+/g, ' ').trim();
+        if (!txt) return false;
+        if (RE_OTHER_GAME.test(txt) && !RE_POKE.test(txt)) return false;
+        const c = Number(cost) || 0;
+        const hasBigDur = /\\(\\s*(3|5|10)\\s*h\\s*\\)|\\b(3|5|10)\\s*h\\b/i.test(txt);
+        if (id === 'secret_lure_1h') return /secret\\s*lure/i.test(txt) && !hasBigDur && (c === 1000 || !c);
+        if (id === 'xp_10h' || id === 'xp_5h' || id === 'xp_3h' || id === 'xp_1h') {
+          if (!/\\bxp\\b/i.test(txt)) return false;
+          if (!RE_POKE.test(txt) && !/b[oô]nus\\s*\\+?\\s*15%/i.test(txt)) return false;
+          if (id === 'xp_10h') return /\\(\\s*10\\s*h\\s*\\)|\\b10\\s*h\\b/i.test(txt) || c === 3000;
+          if (id === 'xp_5h') return /\\(\\s*5\\s*h\\s*\\)|\\b5\\s*h\\b/i.test(txt) || c === 1500;
+          if (id === 'xp_3h') return /\\(\\s*3\\s*h\\s*\\)|\\b3\\s*h\\b/i.test(txt) || c === 900;
+          return !hasBigDur && (c === 300 || /\\(\\s*1\\s*h\\s*\\)|\\b1\\s*h\\b/i.test(txt) || !c);
+        }
+        if (id === 'capture_5h' || id === 'capture_3h' || id === 'capture_1h') {
+          if (!/captur/i.test(txt)) return false;
+          if (id === 'capture_5h') return /\\(\\s*5\\s*h\\s*\\)|\\b5\\s*h\\b/i.test(txt) || c === 2500;
+          if (id === 'capture_3h') return /\\(\\s*3\\s*h\\s*\\)|\\b3\\s*h\\b/i.test(txt) || c === 1500;
+          return !hasBigDur && (c === 500 || /\\(\\s*1\\s*h\\s*\\)|\\b1\\s*h\\b/i.test(txt) || !c);
+        }
+        if (id === 'shiny_3h' || id === 'shiny_1h') {
+          if (!/shiny/i.test(txt)) return false;
+          if (id === 'shiny_3h') return /\\(\\s*3\\s*h\\s*\\)|\\b3\\s*h\\b/i.test(txt) || c === 3000;
+          return !hasBigDur && (c === 1000 || /\\(\\s*1\\s*h\\s*\\)|\\b1\\s*h\\b/i.test(txt) || !c);
+        }
         return false;
       };
 
@@ -488,20 +647,28 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
         const ready = await ensureStoreOpen();
         if (!ready) break;
         const cards = [...document.querySelectorAll('[class*="rewardListItem"]')];
+        const exactNorm = target.exactTitle ? norm(target.exactTitle) : '';
         let matchedBtn = null;
+        let fallbackBtn = null;
         for (const card of cards) {
           const btn = card.querySelector('button');
           if (!btn || btn.disabled) continue;
           const imgAlt = card.querySelector('img[alt]')?.getAttribute('alt') || '';
-          const txt = ((card.innerText || '') + ' ' + imgAlt).replace(/\\s+/g, ' ').trim();
+          const titleEl = card.querySelector('p, [class*="title" i]')?.innerText || '';
+          const rawTxt = ((titleEl || '') + ' ' + (card.innerText || '') + ' ' + imgAlt).replace(/\\s+/g, ' ').trim();
           const costNum = Number((btn.innerText || '').replace(/\\D/g, '')) || 0;
-          if (matchReward(target.id, txt, costNum)) {
+          if (RE_OTHER_GAME.test(rawTxt) && !RE_POKE.test(rawTxt)) continue;
+          if (exactNorm && (norm(titleEl) === exactNorm || norm(imgAlt) === exactNorm || norm(rawTxt).includes(exactNorm)) && (!target.custo || !costNum || costNum === target.custo)) {
             matchedBtn = btn;
             break;
           }
+          if (!fallbackBtn && matchReward(target.id, rawTxt, costNum)) {
+            fallbackBtn = btn;
+          }
         }
-        if (!matchedBtn) continue;
-        matchedBtn.click();
+        const pickBtn = matchedBtn || fallbackBtn;
+        if (!pickBtn) continue;
+        pickBtn.click();
         await wait(700);
         const confirmBtn = [...document.querySelectorAll('button')].find((b) =>
           b.offsetParent !== null && (
@@ -516,7 +683,13 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
           continue;
         }
         confirmBtn.click();
-        await wait(1200);
+        await wait(1400);
+        const errBanner = document.querySelector('[data-test-selector="reward-redemption-error"], [role="alert"]');
+        const errTxt = (errBanner?.innerText || '').trim();
+        if (errTxt && /erro|error|falh|cooldown|esgot|insufic|unable|cannot|failed/i.test(errTxt)) {
+          results.push({ id: target.id, nomeCurto: target.nomeCurto, cost: target.custo, status: 'atencao', error: errTxt.slice(0, 120) });
+          continue;
+        }
         results.push({ id: target.id, nomeCurto: target.nomeCurto, cost: target.custo, status: 'concluido', error: null });
       }
       return { ok: true, results };
@@ -534,7 +707,8 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
 }
 
 /**
- * Seleciona recompensas Twitch elegíveis respeitando os bônus escolhidos pelo usuário e deduplicação.
+ * Seleciona recompensas Twitch elegíveis respeitando os bônus escolhidos pelo usuário,
+ * recompensas realmente ativas no canal (quando informadas pela GQL) e deduplicação.
  */
 function selecionarAlvosTwitch({
   accountId,
@@ -545,21 +719,32 @@ function selecionarAlvosTwitch({
   secretLureFeito = false,
   allowedBonusIds = DEFAULT_BONUS_PREFS.twitchBonuses,
   secretLureOnlyC1 = true,
+  availableRewards = null,
+  dedupWindowMs = 45 * 60_000,
 }) {
   const allowed = new Set(Array.isArray(allowedBonusIds) ? allowedBonusIds : DEFAULT_BONUS_PREFS.twitchBonuses);
   if (allowed.size === 0) return [];
+  const hasRealCatalog = Array.isArray(availableRewards);
 
   const chosen = [];
   let saldoRest = Number(saldo) || 0;
 
   const tentar = (rec) => {
     if (!allowed.has(rec.id)) return false;
-    if (saldoRest < rec.custo) return false;
-    if (routines.jaResgatadoRecentemente(ledger, { platform: 'twitch', accountId, channel: canal, bonusId: rec.id }, 45 * 60_000, nowMs)) {
+    let exactTitle = '';
+    let effectiveCost = rec.custo;
+    if (hasRealCatalog) {
+      const rw = availableRewards.find((x) => x && (x.catalogId === rec.id || textoBateRecompensaTwitch(rec.id, x.title, x.cost)));
+      if (!rw) return false;
+      exactTitle = String(rw.title || '');
+      effectiveCost = Number(rw.cost) || rec.custo;
+    }
+    if (saldoRest < effectiveCost) return false;
+    if (routines.jaResgatadoRecentemente(ledger, { platform: 'twitch', accountId, channel: canal, bonusId: rec.id }, dedupWindowMs, nowMs)) {
       return false;
     }
-    chosen.push(rec);
-    saldoRest -= rec.custo;
+    chosen.push({ ...rec, custo: effectiveCost, exactTitle });
+    saldoRest -= effectiveCost;
     return true;
   };
 
@@ -1054,6 +1239,8 @@ module.exports = {
   KICK_BONUS_CATALOGO,
   DEFAULT_BONUS_PREFS,
   normalizarBonusPrefs,
+  textoBateRecompensaTwitch,
+  classificarRecompensaTwitch,
   textoBateBonusKick,
   selecionarAlvosKick,
   selecionarCanaisKick2Lives,

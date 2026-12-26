@@ -404,4 +404,52 @@ test('Saúde da conta detecta Login, CAPTCHA, WS offline, travamento, Fila PvP O
   assert.strictEqual(ipLim.status, 'falha');
 });
 
+test('Twitch bloqueia XM Idle / outros jogos, ignora recompensas OFF/PAUSED e suporta 5h/10h', () => {
+  // Bug real observado em #clovaobengala: "XM Idle: Bônus +15% XP (1h)" (300 pts) nunca pode casar com PokeIdle!
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_1h', 'XM Idle: Bônus +15% XP (1h)', 300), false);
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_3h', 'XM Idle: Bônus +15% XP (3h)', 900), false);
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_1h', 'LoL Idle: Bônus +15% XP (1h)', 300), false);
+
+  // Recompensas oficiais do PokeIdle devem casar no pacote exato sem confundir 1h com 3h/5h/10h
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_1h', 'Bônus +15% XP PokeIdle', 300), true);
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_1h', 'Bônus +15% XP PokeIdle (3h)', 900), false);
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_3h', 'Bônus +15% XP PokeIdle (3h)', 900), true);
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_5h', 'Bônus +15% XP PokeIdle (5h)', 1500), true);
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('xp_10h', 'Bônus +15% XP PokeIdle (10h)', 3000), true);
+  assert.strictEqual(twitchKick.textoBateRecompensaTwitch('shiny_1h', 'Bônus de +15% Shiny Boost', 1000), true);
+
+  // classificarRecompensaTwitch ignora OFF, PAUSED, sem estoque e outros jogos
+  assert.strictEqual(twitchKick.classificarRecompensaTwitch({ id: 'x1', title: 'XM Idle: Bônus +15% XP (1h)', cost: 300, isEnabled: true, isPaused: false, isInStock: true }), null);
+  assert.strictEqual(twitchKick.classificarRecompensaTwitch({ id: 'd1', title: 'Bônus +15% XP PokeIdle', cost: 300, isEnabled: false, isPaused: false, isInStock: true }), null);
+  assert.strictEqual(twitchKick.classificarRecompensaTwitch({ id: 'k1', title: 'Bônus +15% XP PokeIdle', cost: 300, isEnabled: true, isPaused: true, isInStock: true }), null);
+
+  const activeDenis = [
+    { id: 'd1', title: 'Bônus +15% XP PokeIdle', cost: 300, isEnabled: false, isPaused: false, isInStock: true },
+    { id: 'd2', title: 'Bônus +15% XP PokeIdle (3h)', cost: 900, isEnabled: true, isPaused: false, isInStock: true },
+  ].map(twitchKick.classificarRecompensaTwitch).filter(Boolean);
+
+  // Com 720 pts no denissnidertv (300 OFF, só 900 ON), não pode selecionar xp_1h nem abrir popout à toa!
+  const picks720 = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c1',
+    canal: 'denissnidertv',
+    saldo: 720,
+    ledger: {},
+    allowedBonusIds: ['xp_3h', 'xp_1h'],
+    availableRewards: activeDenis,
+  });
+  assert.strictEqual(picks720.length, 0);
+
+  // Com 900 pts no denissnidertv, seleciona xp_3h com exactTitle preenchido
+  const picks900 = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c1',
+    canal: 'denissnidertv',
+    saldo: 900,
+    ledger: {},
+    allowedBonusIds: ['xp_3h', 'xp_1h'],
+    availableRewards: activeDenis,
+  });
+  assert.deepStrictEqual(picks900.map((p) => p.id), ['xp_3h']);
+  assert.strictEqual(picks900[0].exactTitle, 'Bônus +15% XP PokeIdle (3h)');
+});
+
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

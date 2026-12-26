@@ -52,13 +52,16 @@ const webviewPreloadPath = path.join(__dirname, 'twitch-webview-preload.js');
 const PARCEIROS_SYNC_FILE = () => path.join(app.getPath('userData'), 'twitch-parceiros.json');
 const TWITCH_WEB_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
 
-// Lista oficial verificada dos 21 parceiros atuais com recompensas do PokéIdle ativas
+// Lista oficial verificada de parceiros atuais com recompensas do PokéIdle ativas (sem canais inativos como surskity11/luccatv)
 const CANAIS_PADRAO_POKEIDLE = [
-  'surskity11', 'rodil', 'faturetosl', 'mecmeno', 'guaxilol1', 'denissnidertv',
+  'rodil', 'faturetosl', 'mecmeno', 'guaxilol1', 'denissnidertv',
   'clovaobengala', 'patopapao', 'tftoddy', 'kennzy', 'cogu', 'matta',
-  'dersin2k', 'daniels', 'axtlol', 'biscoitao', 'luccatv', 'techzz',
-  'yetz', 'revolta', 'ookina'
+  'dersin2k', 'daniels', 'axtlol', 'biscoitao', 'techzz',
+  'yetz', 'revolta', 'ookina', 'minerva', 'moulazz', '1drakonz', 'velhovamp'
 ];
+
+const RE_OUTRO_JOGO_TWITCH = /\bxm\s*idle\b|\blol\b|lol\s*idle|lolidle|league\s*of\s*legends|tibia|valorant|minecraft|ragnarok|mu\s*online|dofus|runescape|habbo|roblox|fortnite|cs2|csgo|dota|\btft\b|genshin|honkai|free\s*fire|gta|fivem|albion|diablo|path\s*of\s*exile/i;
+const RE_POKEIDLE_TWITCH = /poke\s*idle|pok[eé]/i;
 
 const SLOTS_CONTAS = [
   { id: 1, nomeSlot: 'Conta 1', partition: 'persist:twitch-unica' },
@@ -369,7 +372,7 @@ async function consultarRecompensasESaldosGql(canais, contasLogadas) {
         channel {
           communityPointsSettings {
             isEnabled
-            customRewards { title cost isEnabled }
+            customRewards { title cost isEnabled isPaused isInStock isUserInputRequired }
           }
           self { communityPoints { balance } }
         }
@@ -401,15 +404,26 @@ async function consultarRecompensasESaldosGql(canais, contasLogadas) {
 
         if (!parceirosMap[login]) {
           const cps = u.channel?.communityPointsSettings;
-          const rws = (cps?.customRewards || []).filter((r) => r && r.isEnabled);
-          const pokeRws = rws.filter((r) => /pokeidle|secret\s*lure|capture\s*boost/i.test(r.title || ''));
-          const temPacote1h = pokeRws.some((r) => Number(r.cost) <= 1000 && !/\(\s*\d+\s*h/i.test(r.title || ''));
+          const rws = (cps?.customRewards || []).filter(
+            (r) => r && r.isEnabled && !r.isPaused && r.isInStock !== false && !r.isUserInputRequired,
+          );
+          const pokeRws = rws.filter((r) => {
+            const t = String(r.title || '');
+            if (RE_OUTRO_JOGO_TWITCH.test(t) && !RE_POKEIDLE_TWITCH.test(t)) return false;
+            return /poke\s*idle|secret\s*lure|capture\s*boost|shiny\s*boost/i.test(t);
+          });
+          const xpRws = pokeRws.filter((r) => /\bxp\b/i.test(r.title || ''));
+          const minXpCost = xpRws.reduce((m, r) => Math.min(m, Number(r.cost) || Infinity), Infinity);
+          const temPacote1h = xpRws.some(
+            (r) => Number(r.cost) <= 350 && !/\(\s*(3|5|10)\s*h\s*\)/i.test(r.title || ''),
+          );
           parceirosMap[login] = {
             aoVivo: Boolean(u.stream?.id),
             espectadores: Number(u.stream?.viewersCount || 0),
             pontosAtivos: Boolean(cps?.isEnabled),
             temRecompensaPokeIdle: pokeRws.length > 0,
             temPacote1h,
+            minXpCost: Number.isFinite(minXpCost) ? minXpCost : null,
             qtdRecompensasPokeIdle: pokeRws.length,
           };
         }
@@ -773,11 +787,17 @@ ipcMain.handle('live', async () => {
 
   return lives.map((l) => {
     const meta = auditoria.parceirosMap?.[l.canal] || {};
+    const c1Saldo = Number(auditoria.saldosPorConta?.[1]?.[l.canal] || 0);
+    const minXpCost = Number(meta.minXpCost) || null;
+    const c1FaltaXp = minXpCost ? Math.max(0, minXpCost - c1Saldo) : null;
     return {
       ...l,
       pontosAtivos: meta.pontosAtivos !== false,
       temRecompensaPokeIdle: meta.temRecompensaPokeIdle !== false,
       temPacote1h: Boolean(meta.temPacote1h),
+      minXpCost,
+      c1Saldo,
+      c1FaltaXp,
     };
   });
 });

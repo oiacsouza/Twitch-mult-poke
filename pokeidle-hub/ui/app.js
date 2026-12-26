@@ -4756,9 +4756,13 @@
         twHost.innerHTML = '<div class="muted">Clique em "Consultar Saldos" para carregar as 4 contas da Twitch (tokens-contas.json).</div>';
       } else {
         twHost.innerHTML = entries.map((a) => {
+          const ng = a.nextGoal;
+          const nextTxt = ng
+            ? `Acumulando #${ng.canal}: ${fmtNum(ng.saldo)}/${fmtNum(ng.targetCost)} pts (faltam ${fmtNum(ng.missing)} p/ ${ng.targetName})${ng.aoVivo ? ' 🔴' : ''}`
+            : 'Sem saldo para recompensas PokéIdle ativas no momento.';
           const chTxt = a.eligibleChannels?.length
             ? a.eligibleChannels.slice(0, 3).map((c) => `#${c.canal}: ${fmtNum(c.saldo)} pts${c.aoVivo ? ' (LIVE)' : ''}`).join(' · ')
-            : (a.error || 'Nenhum canal >= 300 pts no momento.');
+            : (a.error || nextTxt);
           return `
             <div class="bonus-row">
               <div>

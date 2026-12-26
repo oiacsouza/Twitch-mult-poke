@@ -614,9 +614,12 @@
     const twiAccs = Object.values(twi.accounts || {});
     const twiRows = twiAccs.length
       ? twiAccs.map((t) => {
+          const ng = t.nextGoal;
           const bestCh = Array.isArray(t.eligibleChannels) && t.eligibleChannels[0]
-            ? `${t.eligibleChannels[0].canal} (${t.eligibleChannels[0].saldo} pts)`
-            : `${fmtNum(t.totalPoints || 0)} pts`;
+            ? `✅ ${t.eligibleChannels[0].canal} (${t.eligibleChannels[0].saldo} pts)`
+            : (ng
+              ? `⏳ ${ng.canal}: ${ng.saldo}/${ng.targetCost} pts (-${ng.missing})`
+              : `${fmtNum(t.totalPoints || 0)} pts`);
           return `<span>• <strong>${esc(String(t.accountId || '').toUpperCase())}</strong> (${esc(t.login || '--')}): ${t.error ? esc(t.error) : esc(bestCh)}</span>`;
         }).join('')
       : '<span>Toque em <strong>Checar Saldos</strong> para consultar via GraphQL (0 MB RAM).</span>';
