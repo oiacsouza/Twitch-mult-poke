@@ -682,6 +682,10 @@ function criarCelulaConta(canalNome, conta) {
     resOk: false,
     resTxt: '160p...',
     saldoTxt: saldoIniTxt,
+    saldoInicial: saldoIni !== undefined ? Number(saldoIni) : null,
+    ultimoSaldoConhecido: saldoIni !== undefined ? Number(saldoIni) : null,
+    ultimoGanhoSaldoAt: Date.now(),
+    ultimoReparoSemPontosAt: 0,
     cssKey: null,
     baus: 0,
     ultimoTempoVideo: -1,
@@ -824,11 +828,38 @@ function criarCelulaConta(canalNome, conta) {
       }
       const sAtual = saldosCache.saldosPorConta?.[conta.id]?.[canalNome];
       if (sAtual !== undefined) {
-        const ganho = registroCel.saldoInicial != null ? Math.max(0, Number(sAtual) - registroCel.saldoInicial) : 0;
-        if (registroCel.saldoInicial == null) registroCel.saldoInicial = Number(sAtual);
+        const sNum = Number(sAtual);
+        if (registroCel.saldoInicial == null) {
+          registroCel.saldoInicial = sNum;
+          registroCel.ultimoSaldoConhecido = sNum;
+          registroCel.ultimoGanhoSaldoAt = Date.now();
+        } else if (sNum !== registroCel.ultimoSaldoConhecido) {
+          if (sNum > registroCel.ultimoSaldoConhecido) {
+            registroCel.ultimoGanhoSaldoAt = Date.now();
+          } else {
+            // Resgate/gasto reduziu o saldo: atualiza referência sem falso alarme
+            registroCel.saldoInicial = sNum;
+            registroCel.ultimoGanhoSaldoAt = Date.now();
+          }
+          registroCel.ultimoSaldoConhecido = sNum;
+        }
+        const ganho = Math.max(0, sNum - (registroCel.saldoInicial ?? sNum));
         const ganhoStr = ganho > 0 ? ` (+${ganho})` : '';
-        registroCel.saldoTxt = `💰${Number(sAtual).toLocaleString('pt-BR')}${ganhoStr}`;
+        registroCel.saldoTxt = `💰${sNum.toLocaleString('pt-BR')}${ganhoStr}`;
         tagSaldo.textContent = registroCel.saldoTxt;
+
+        // Watchdog anti-0-pontos: se o vídeo está rodando há >= 18 min sem creditar NENHUM ponto na Twitch, reaplica token e recarrega!
+        const semGanhoMs = Date.now() - (registroCel.ultimoGanhoSaldoAt || Date.now());
+        const cooldownReparoMs = Date.now() - (registroCel.ultimoReparoSemPontosAt || 0);
+        if (semGanhoMs >= 18 * 60_000 && cooldownReparoMs >= 18 * 60_000 && !registroCel.deslogado) {
+          registroCel.ultimoReparoSemPontosAt = Date.now();
+          registroCel.ultimoGanhoSaldoAt = Date.now();
+          registroCel.chatTxt = '⚠️ 0 pts/18m (reparando)';
+          tagChat.style.borderColor = '#f59e0b';
+          tagChat.style.color = '#fbbf24';
+          tagChat.textContent = '⚠️ 0 pts (reparando)';
+          tentarRepararDeslogado();
+        }
       }
       agendarRenderPainelOculto();
     } catch {

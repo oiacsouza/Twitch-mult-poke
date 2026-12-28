@@ -450,6 +450,21 @@ test('Twitch bloqueia XM Idle / outros jogos, ignora recompensas OFF/PAUSED e su
   });
   assert.deepStrictEqual(picks900.map((p) => p.id), ['xp_3h']);
   assert.strictEqual(picks900[0].exactTitle, 'Bônus +15% XP PokeIdle (3h)');
+
+  // Deduplicação por grupo: se xp_3h já foi resgatado há 5 min, não pode cair para xp_1h no mesmo canal!
+  const t0 = 1_700_000_000_000;
+  const led = routines.registrarResgateLedger({}, { accountId: 'c2', platform: 'twitch', channel: 'rodil', bonusId: 'xp_3h', status: 'concluido' }, t0);
+  const picks5m = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c2',
+    canal: 'rodil',
+    saldo: 5000,
+    ledger: led,
+    allowedBonusIds: ['xp_3h', 'xp_1h', 'capture_3h'],
+    nowMs: t0 + 5 * 60_000,
+    dedupWindowMs: 50 * 60_000,
+  });
+  assert.ok(!picks5m.some((p) => p.group === 'xp'), 'Não deve resgatar xp_1h 5 min após xp_3h no mesmo canal');
+  assert.ok(picks5m.some((p) => p.id === 'capture_3h'), 'Outros grupos (capture) continuam liberados');
 });
 
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

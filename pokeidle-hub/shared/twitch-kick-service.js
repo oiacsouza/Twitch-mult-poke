@@ -539,7 +539,7 @@ const configuredUltraPopoutPartitions = new Set();
  * Com ultraLightPopout=true (Mini-PC), bloqueia imagens/emotes/vídeo/fontes na sessão do popout
  * para manter o pico temporário (~12s) em ~45-65 MB e liberar tudo com win.destroy().
  */
-async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLightPopout = false }) {
+async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLightPopout = false, dryRun = false }) {
   if (ultraLightPopout && partition && !configuredUltraPopoutPartitions.has(partition)) {
     try {
       const ses = session.fromPartition(partition);
@@ -682,6 +682,13 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
           if (back) { back.click(); await wait(400); }
           continue;
         }
+        if (${JSON.stringify(!!dryRun)}) {
+          const matchedTitle = (pickBtn.closest('[class*="rewardListItem"]')?.innerText || '').replace(/\\s+/g, ' ').trim();
+          results.push({ id: target.id, nomeCurto: target.nomeCurto, cost: target.custo, status: 'dry_run_ok', matchedTitle, confirmText: (confirmBtn.innerText || '').trim(), error: null });
+          const back = document.querySelector('button[aria-label="Voltar"], button[aria-label="Back"]');
+          if (back) { back.click(); await wait(400); }
+          continue;
+        }
         confirmBtn.click();
         await wait(1400);
         const errBanner = document.querySelector('[data-test-selector="reward-redemption-error"], [role="alert"]');
@@ -740,7 +747,11 @@ function selecionarAlvosTwitch({
       effectiveCost = Number(rw.cost) || rec.custo;
     }
     if (saldoRest < effectiveCost) return false;
-    if (routines.jaResgatadoRecentemente(ledger, { platform: 'twitch', accountId, channel: canal, bonusId: rec.id }, dedupWindowMs, nowMs)) {
+    // Deduplicação por grupo (ex.: se xp_3h já foi resgatado há 5 min, não cair para xp_1h no mesmo canal!)
+    const sameGroupIds = RECOMPENSAS_TWITCH_CATALOGO
+      .filter((x) => x.group === rec.group)
+      .map((x) => x.id);
+    if (sameGroupIds.some((gid) => routines.jaResgatadoRecentemente(ledger, { platform: 'twitch', accountId, channel: canal, bonusId: gid }, dedupWindowMs, nowMs))) {
       return false;
     }
     chosen.push({ ...rec, custo: effectiveCost, exactTitle });

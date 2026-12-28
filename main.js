@@ -910,9 +910,10 @@ async function importarTokensDeArquivo({ somenteVazios = true } = {}) {
   let importados = 0;
   for (const slot of SLOTS_CONTAS) {
     const cur = atuais.find((c) => c.id === slot.id);
-    if (somenteVazios && cur?.logado) continue;
-    const rawTok = mapa[String(slot.id)];
-    if (!rawTok || String(rawTok).includes('COLE_')) continue;
+    const rawTok = String(mapa[String(slot.id)] || '').trim().replace(/^["']|["']$/g, '').replace(/^oauth:\s*/i, '');
+    if (!rawTok || rawTok.includes('COLE_')) continue;
+    // Se a sessão está logada com o MESMO token do arquivo, mantém; se vazia, inválida ou divergente do arquivo, sincroniza!
+    if (somenteVazios && cur?.logado && cur.token === rawTok) continue;
     const res = await aplicarTokenNoSlot(slot, rawTok);
     if (res.sucesso) importados++;
   }

@@ -3424,18 +3424,30 @@ async function verificarVotoIdleHubConta(accId) {
   return { ok: false, error: 'Conta desconectada.' };
 }
 
-function temBonusTwitchAtivoConta(accountId) {
+function obterEstadoBonusTwitchConta(accountId) {
   const now = Date.now();
+  const acc = accounts.get(accountId);
   const rt = getRoutineRuntime(accountId);
-  const bLocal = rt?.twitch?.bonus;
-  if (bLocal && typeof bLocal === 'object' && Object.values(bLocal).some((v) => Number(v) > now)) {
-    return true;
+  if (acc?.connected && acc.wsReady && rt?.twitch) {
+    const bLocal = rt.twitch.bonus;
+    const active = !!(bLocal && typeof bLocal === 'object' && Object.values(bLocal).some((v) => Number(v) > now));
+    return { known: true, active };
   }
-  const rem = remoteMiniState?.routines?.accounts?.find((a) => a.id === accountId)?.twitch?.bonus;
-  if (rem && typeof rem === 'object' && Object.values(rem).some((v) => Number(v) > now)) {
-    return true;
+  const remAcc = Array.isArray(remoteMiniRoutines?.accounts)
+    ? remoteMiniRoutines.accounts.find((a) => a && a.id === accountId && a.connected && a.wsReady)
+    : null;
+  if (remAcc && (remAcc.twitchGame || remAcc.twitch)) {
+    const bRem = remAcc.twitchGame?.bonus || remAcc.twitch?.bonus;
+    const active = !!(bRem && typeof bRem === 'object' && Object.values(bRem).some((v) => Number(v) > now));
+    return { known: true, active };
   }
-  return false;
+  return { known: false, active: false };
+}
+
+function calcularDedupTwitchMs(accountId) {
+  const st = obterEstadoBonusTwitchConta(accountId);
+  // Só reduz dedup para 5 min quando a conta está CONECTADA e confirmada SEM bônus Twitch no jogo!
+  return (st.known && !st.active) ? 5 * 60_000 : 50 * 60_000;
 }
 
 async function checarSaldosTwitchMain() {
@@ -3587,13 +3599,13 @@ async function resgatarTwitchMain(targetAccountId = null) {
         continue;
       }
 
-      // Se a conta está SEM bônus Twitch ativo no jogo, usa janela curta (3 min anti-duplicação) em vez de 45 min
-      const semBonusNoJogo = !temBonusTwitchAtivoConta(item.accountId);
-      const dedupWindowMs = semBonusNoJogo ? 3 * 60_000 : 45 * 60_000;
+      // Só usa janela curta (5 min) se a conta está conectada e confirmadamente SEM bônus no jogo; caso contrário 50 min
+      const dedupWindowMs = calcularDedupTwitchMs(item.accountId);
       let canaisAbertos = 0;
+      let resgatouXpNestaRodada = false;
 
       for (const ch of gql.canaisComSaldo) {
-        if (canaisAbertos >= 3) break;
+        if (canaisAbertos >= 2 || resgatouXpNestaRodada) break;
         const alvos = twitchKick.selecionarAlvosTwitch({
           accountId: item.accountId,
           canal: ch.canal,
@@ -3630,7 +3642,10 @@ async function resgatarTwitchMain(targetAccountId = null) {
         } else {
           for (const res of r.results || []) {
             if (res.id === 'secret_lure_1h' && res.status === 'concluido') secretLureFeito = true;
-            if (res.status === 'concluido') resgatouAlgo = true;
+            if (res.status === 'concluido') {
+              resgatouAlgo = true;
+              if (String(res.id || '').startsWith('xp_')) resgatouXpNestaRodada = true;
+            }
             redeemLedger = routines.registrarResgateLedger(redeemLedger, {
               accountId: item.accountId,
               platform: 'twitch',
@@ -3657,6 +3672,11 @@ async function resgatarTwitchMain(targetAccountId = null) {
     twitchState.lastRedeemAt = Date.now();
     persistirEstadoContasConfig();
     return { ok: true, summary, state: buildBonusSnapshot() };
+  } catch (e) {
+    const msg = e?.message || String(e || 'Erro inesperado no resgate Twitch.');
+    twitchState.error = msg;
+    console.error('[PokeIdle Hub] Erro em resgatarTwitchMain:', e);
+    return { ok: false, error: msg, summary, state: buildBonusSnapshot() };
   } finally {
     twitchState.redeeming = false;
     broadcastBonusState();
@@ -3677,7 +3697,7 @@ async function tickAutoResgateTwitchMain() {
     const accs = Object.values(snap?.twitch?.accounts || {});
     const precisaResgatar = accs.some((a) => {
       if (!a || !Array.isArray(a.eligibleChannels) || !a.eligibleChannels.length) return false;
-      const dedupWindowMs = !temBonusTwitchAtivoConta(a.accountId) ? 3 * 60_000 : 45 * 60_000;
+      const dedupWindowMs = calcularDedupTwitchMs(a.accountId);
       return a.eligibleChannels.some((ch) => twitchKick.selecionarAlvosTwitch({
         accountId: a.accountId,
         canal: ch.canal,
@@ -3692,7 +3712,11 @@ async function tickAutoResgateTwitchMain() {
     if (precisaResgatar) {
       await resgatarTwitchMain(null);
     }
-  } catch {} finally {
+  } catch (e) {
+    twitchState.error = e?.message || String(e || 'Erro no timer automático da Twitch.');
+    console.error('[PokeIdle Hub] Erro em tickAutoResgateTwitchMain:', e);
+    broadcastBonusState();
+  } finally {
     twitchAutoCheckBusy = false;
   }
 }
@@ -4337,7 +4361,11 @@ async function tickAutoResgateKickC1() {
     const semBonusAtivo = !temBonusKickAtivoNoJogoC1();
     const sweepDue = semBonusAtivo || (Date.now() - lastKickPartnerSweepAt >= 3 * 60_000);
     await resgatarKickC1Main('c1', { silentIfBelowCost: true, sweepOtherPartners: sweepDue });
-  } catch {}
+  } catch (e) {
+    kickC1State.error = e?.message || String(e || 'Erro no timer automático da Kick.');
+    console.error('[PokeIdle Hub] Erro em tickAutoResgateKickC1:', e);
+    broadcastBonusState();
+  }
   finally {
     kickAutoRedeemBusy = false;
   }
