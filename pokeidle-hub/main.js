@@ -17,6 +17,7 @@ const evaluator = require('./shared/evaluator');
 const lanBridge = require('./shared/lan-bridge');
 const routines = require('./shared/routines');
 const twitchKick = require('./shared/twitch-kick-service');
+const passiveFarm = require('./shared/passive-farm-monitor');
 const { PvpStudyService } = require('./shared/pvp-study-service');
 
 const IS_MINI = process.argv.includes('--mini') || process.env.POKEIDLE_MINI === '1';
@@ -46,6 +47,24 @@ if (!IS_SMOKE && !app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
+// Migração automática de logins salvos (pokeidle-principal / pokeidle-conta2..4 -> pokeidle-c1..c4) ANTES de abrir LevelDB!
+let bootMigratedSessions = [];
+if (!IS_SMOKE) {
+  const extraDirs = process.platform === 'linux'
+    ? [
+        path.join(os.homedir(), '.config', 'pokeidle-mini'),
+        path.join(os.homedir(), '.config', 'Electron'),
+      ]
+    : [];
+  bootMigratedSessions = passiveFarm.migrarSessoesLegadasPokeIdle({
+    userDataDir: app.getPath('userData'),
+    extraUserDataDirs: extraDirs,
+  });
+  if (bootMigratedSessions.length) {
+    console.log('[PokéDeck] Sessões legadas recuperadas automaticamente:', bootMigratedSessions.map((m) => `${m.slotId}${m.nick ? `(@${m.nick})` : ''}`).join(', '));
+  }
+}
+
 if (IS_NO_GPU) {
   app.disableHardwareAcceleration();
 }
@@ -56,11 +75,10 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (IS_MINI) {
+  // Cada aba do PokeIdle carrega ~2.9 MB de ES modules: nunca agrupar múltiplas abas num único heap de 192 MB!
   app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,TranslateUI,BackForwardCache,MediaRouter,AudioServiceOutOfProcess,AutofillServerCommunication');
   app.commandLine.appendSwitch('enable-low-end-device-mode');
-  app.commandLine.appendSwitch('renderer-process-limit', '4');
-  app.commandLine.appendSwitch('disable-site-isolation-trials');
-  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=192 --optimize-for-size --expose-gc');
+  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256 --expose-gc');
   app.commandLine.appendSwitch('disk-cache-size', '25165824');
   app.commandLine.appendSwitch('media-cache-size', '1');
   app.commandLine.appendSwitch('mute-audio');
@@ -79,9 +97,6 @@ if (IS_MINI) {
   app.commandLine.appendSwitch('no-default-browser-check');
   app.commandLine.appendSwitch('no-pings');
   app.commandLine.appendSwitch('log-level', '3');
-  if (!IS_NO_GPU) {
-    app.commandLine.appendSwitch('in-process-gpu');
-  }
   if (process.platform === 'linux') {
     app.commandLine.appendSwitch('disable-dev-shm-usage');
   }
@@ -164,12 +179,22 @@ function getPvpStudy() {
 let mainWindow = null;
 let rawSavedConfig = {};
 let activeAccountId = 'c1';
+let miniVisibleAccountId = null;
 let uiSidebarOpen = false;
 let viewLayout = '1'; // '1' | '2' | '1+2' | '1+3' | '2x2'
 let multiAutoZoom = true;
 let uiBounds = { x: 0, y: 52, width: 1280, height: 748 };
 const VALID_LAYOUTS = new Set(['1', '2', '1+2', '1+3', '2x2']);
 const appBootAt = Date.now();
+let farmMonitorInstance = null;
+let farmMonitorTimer = null;
+
+function getFarmMonitor() {
+  if (!farmMonitorInstance) {
+    farmMonitorInstance = new passiveFarm.PassiveFarmMonitor({ userDataDir: app.getPath('userData') });
+  }
+  return farmMonitorInstance;
+}
 
 const accounts = new Map();
 for (const slot of ACCOUNT_SLOTS) {
@@ -384,7 +409,7 @@ function carregarEstadoInicialConfig() {
     redeemLedger = rawSavedConfig.redeemLedger;
   }
   lanConfig.enabled = IS_MINI ? true : !!rawSavedConfig.lanEnabled;
-  lanConfig.port = Math.max(1024, Math.min(65535, Number(rawSavedConfig.lanPort) || 4789));
+  lanConfig.port = Math.max(1024, Math.min(65535, Number(process.env.POKEIDLE_LAN_PORT) || Number(rawSavedConfig.lanPort) || 4789));
   lanConfig.token = String(rawSavedConfig.lanToken || '').trim() || lanBridge.generateToken();
   remoteMiniConfig.endpoint = String(rawSavedConfig.miniEndpoint || '').trim();
   remoteMiniConfig.token = String(rawSavedConfig.miniToken || '').trim();
@@ -491,11 +516,15 @@ function isAccountRunningOnRemoteMini(accId) {
 }
 
 function getAccountsSnapshot() {
+  const fm = getFarmMonitor();
   return ACCOUNT_SLOTS.map((s) => {
     const a = accounts.get(s.id);
     const rem = Array.isArray(remoteMiniState?.accounts)
       ? remoteMiniState.accounts.find((x) => x.id === s.id)
       : null;
+    const onMini = !IS_MINI && remoteMiniOnline && !!rem?.connected;
+    const localFarm = fm.pollAccount(a);
+    const farm = (!a.connected && onMini && rem?.farm) ? rem.farm : localFarm;
     return {
       id: a.id,
       label: a.label,
@@ -506,11 +535,13 @@ function getAccountsSnapshot() {
       loadError: a.loadError,
       url: a.url,
       title: a.title,
-      videoMode: a.videoMode,
+      videoMode: IS_MINI ? (miniVisibleAccountId === a.id ? 'normal' : 'headless') : a.videoMode,
+      miniVisible: IS_MINI && miniVisibleAccountId === a.id,
       muted: a.muted,
       active: a.id === activeAccountId,
-      onMini: !IS_MINI && remoteMiniOnline && !!rem?.connected,
+      onMini,
       miniLoadedAt: !IS_MINI && rem ? (rem.lastLoadedAt || 0) : 0,
+      farm,
     };
   });
 }
@@ -518,6 +549,7 @@ function getAccountsSnapshot() {
 function broadcastAccountsState() {
   enviarParaUI('hub:accounts-state', {
     activeAccountId,
+    miniVisibleAccountId,
     viewLayout,
     multiAutoZoom,
     isMini: IS_MINI,
@@ -633,7 +665,22 @@ function atualizarBoundsViews() {
   const slotOrder = getOrderedLayoutSlots();
   const visibleMap = new Map();
 
-  if (!IS_MINI && !kickShown) {
+  if (IS_MINI) {
+    if (miniVisibleAccountId) {
+      const acc = accounts.get(miniVisibleAccountId);
+      if (acc && acc.connected) {
+        visibleMap.set(miniVisibleAccountId, {
+          x: Math.max(0, Math.round(uiBounds.x || 12)),
+          y: Math.max(0, Math.round(uiBounds.y || 230)),
+          width: Math.max(320, Math.round(uiBounds.width || 980)),
+          height: Math.max(240, Math.round(uiBounds.height || 480)),
+          primary: true,
+        });
+      } else {
+        miniVisibleAccountId = null;
+      }
+    }
+  } else if (!kickShown) {
     for (let i = 0; i < rects.length; i++) {
       const id = slotOrder[i];
       const acc = accounts.get(id);
@@ -643,7 +690,7 @@ function atualizarBoundsViews() {
     }
   }
 
-  // 1) Views do PokeIdle (suporta modo Foco 1 e Multi-View 2 / 1+2 / 1+3 / 2x2)
+  // 1) Views do PokeIdle (suporta modo Foco 1, Multi-View no PC e modo "Ver Tela / Login" no Mini-PC)
   for (const a of accounts.values()) {
     if (!a.view || a.view.webContents.isDestroyed()) continue;
     const rect = visibleMap.get(a.id);
@@ -654,8 +701,8 @@ function atualizarBoundsViews() {
         }
         a.view.setBounds({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
         a.view.setVisible(true);
-        a.view.webContents.setFrameRate(rect.primary ? 60 : 24);
-        a.view.webContents.setZoomFactor(calcularZoomNativoRect(rect, isMulti));
+        a.view.webContents.setFrameRate(IS_MINI ? 15 : (rect.primary ? 60 : 24));
+        a.view.webContents.setZoomFactor(IS_MINI ? 0.85 : calcularZoomNativoRect(rect, isMulti));
       } else {
         a.view.setVisible(false);
         a.view.setBounds({ x: 0, y: 0, width: 1, height: 1 });
@@ -730,6 +777,7 @@ async function conectarConta(accountId, opts = {}) {
     if (opts.reload) {
       acc.loading = true;
       acc.loadError = null;
+      getFarmMonitor().resetForConnect(id);
       acc.view.webContents.reload();
     }
     atualizarBoundsViews();
@@ -757,6 +805,7 @@ async function conectarConta(accountId, opts = {}) {
   acc.loading = true;
   acc.loadError = null;
   acc.url = POKEIDLE_URL;
+  getFarmMonitor().resetForConnect(id, acc.connectedAt);
 
   const wc = view.webContents;
   wc.setAudioMuted(!!acc.muted);
@@ -805,6 +854,11 @@ async function conectarConta(accountId, opts = {}) {
       acc.url = wc.getURL() || POKEIDLE_URL;
       acc.title = wc.getTitle() || 'PokeIdle';
     } catch {}
+    session.fromPartition(acc.partition).cookies.get({ url: 'https://pokeidle.io' }).then((cookies) => {
+      const hasPkAp = Array.isArray(cookies) && cookies.some((c) => c && c.name === 'pk_ap' && c.value);
+      getFarmMonitor().setCookieAuth(id, hasPkAp);
+      broadcastAccountsState();
+    }).catch(() => {});
     atualizarBoundsViews();
     broadcastAccountsState();
   };
@@ -882,6 +936,7 @@ async function desconectarConta(accountId) {
   acc.loadError = null;
   acc.url = '';
   acc.title = '';
+  if (miniVisibleAccountId === id) miniVisibleAccountId = null;
 
   if (activeAccountId === id) {
     const next = [...accounts.values()].find((a) => a.connected);
@@ -902,6 +957,7 @@ async function recarregarConta(accountId) {
   }
   acc.loading = true;
   acc.loadError = null;
+  getFarmMonitor().resetForConnect(id);
   acc.view.webContents.reload();
   broadcastAccountsState();
   return { ok: true, accountId: id };
@@ -914,7 +970,9 @@ async function capturarSnapshotConta(accountId) {
     return { ok: false, error: `${id.toUpperCase()} está desconectada neste host.` };
   }
   const view = acc.view;
-  const wasVisible = !IS_MINI && !getActiveKickView() && acc.id === activeAccountId && acc.videoMode === 'normal';
+  const wasVisible = IS_MINI
+    ? (miniVisibleAccountId === acc.id)
+    : (!getActiveKickView() && acc.id === activeAccountId && acc.videoMode === 'normal');
   try {
     // Snapshot nativo do compositor Chromium (ZERO script injetado no jogo)
     if (!wasVisible) {
@@ -2091,6 +2149,8 @@ function buildMobileState() {
     const isOnMini = IS_MINI ? loc.connected : !!(remoteMiniOnline && rem?.connected);
     const isOnPc = !IS_MINI && loc.connected;
     const activeObj = IS_MINI ? loc : (rem?.connected ? rem : loc);
+    const localFarm = getFarmMonitor().pollAccount(loc);
+    const farm = (!IS_MINI && isOnMini && rem?.farm) ? rem.farm : localFarm;
     return {
       id: s.id,
       label: s.label,
@@ -2104,6 +2164,7 @@ function buildMobileState() {
       loadError: activeObj?.loadError || null,
       title: activeObj?.title || '',
       videoMode: activeObj?.videoMode || 'headless',
+      farm,
     };
   });
 
@@ -2149,6 +2210,20 @@ function buildMobileState() {
   };
 }
 
+async function enviarContaUnicaParaMini(id) {
+  if (!accounts.has(id)) return { ok: false, error: 'Conta inválida.' };
+  if (!remoteMiniConfig.endpoint || !remoteMiniConfig.token) {
+    return { ok: false, error: 'Configure o endereço e token do Mini-PC primeiro.' };
+  }
+  const wasLocal = !!accounts.get(id)?.connected;
+  await desconectarConta(id);
+  if (wasLocal) {
+    // Aguarda 700ms para o WebSocket deste PC fechar no servidor do PokeIdle antes do Mini-PC abrir (evita erro 4001!)
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  return lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/connect', 'POST', { accountId: id, reload: true }, 9500);
+}
+
 async function handleMobileAction(body = {}) {
   const action = String(body?.action || '').trim();
   const accId = String(body?.accountId || '').trim().toLowerCase();
@@ -2161,8 +2236,7 @@ async function handleMobileAction(body = {}) {
       return { ok: true, message: `${accId.toUpperCase()} aberta/recarregada no Mini-PC!`, state: buildMobileState() };
     }
     if (remoteMiniConfig.endpoint && remoteMiniConfig.token) {
-      await desconectarConta(accId);
-      const r = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/connect', 'POST', { accountId: accId, reload: true }, 9000);
+      const r = await enviarContaUnicaParaMini(accId);
       await sincronizarMiniPc();
       return { ok: !!r?.ok, message: r?.ok ? `${accId.toUpperCase()} enviada ao Mini-PC!` : (r?.error || 'Mini-PC indisponível.'), error: r?.error || null, state: buildMobileState() };
     }
@@ -2171,15 +2245,16 @@ async function handleMobileAction(body = {}) {
 
   if (action === 'connect-all') {
     if (IS_MINI) {
-      for (const s of ACCOUNT_SLOTS) {
-        await conectarConta(s.id, { videoMode: 'headless', muted: true });
+      for (let i = 0; i < ACCOUNT_SLOTS.length; i++) {
+        await conectarConta(ACCOUNT_SLOTS[i].id, { videoMode: 'headless', muted: true, reload: true });
+        if (i + 1 < ACCOUNT_SLOTS.length) await new Promise((r) => setTimeout(r, 1500));
       }
-      return { ok: true, message: 'Todas as 4 contas abertas no Mini-PC.', state: buildMobileState() };
+      return { ok: true, message: 'Todas as 4 contas abertas/recarregadas no Mini-PC.', state: buildMobileState() };
     }
     if (remoteMiniConfig.endpoint && remoteMiniConfig.token) {
-      for (const s of ACCOUNT_SLOTS) {
-        await desconectarConta(s.id);
-        await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/connect', 'POST', { accountId: s.id }, 8000);
+      for (let i = 0; i < ACCOUNT_SLOTS.length; i++) {
+        await enviarContaUnicaParaMini(ACCOUNT_SLOTS[i].id);
+        if (i + 1 < ACCOUNT_SLOTS.length) await new Promise((r) => setTimeout(r, 1000));
       }
       await sincronizarMiniPc();
       return { ok: true, message: 'Todas as 4 contas enviadas ao Mini-PC.', state: buildMobileState() };
@@ -2380,8 +2455,10 @@ function registrarIpc() {
     return {
       isMini: IS_MINI,
       safeMode: true,
-      version: '2.0',
+      version: '2.1',
       activeAccountId,
+      miniVisibleAccountId,
+      migratedSessions: bootMigratedSessions,
       viewLayout,
       multiAutoZoom,
       uiSidebarOpen,
@@ -2675,14 +2752,49 @@ function registrarIpc() {
 
   ipcMain.handle('hub:mini-send-account', async (_ev, accId) => {
     const id = String(accId || '').trim().toLowerCase();
-    if (!accounts.has(id)) return { ok: false, error: 'Conta inválida.' };
+    const r = await enviarContaUnicaParaMini(id);
+    await sincronizarMiniPc();
+    return r;
+  });
+
+  ipcMain.handle('hub:mini-send-all', async () => {
     if (!remoteMiniConfig.endpoint || !remoteMiniConfig.token) {
       return { ok: false, error: 'Configure o endereço e token do Mini-PC primeiro.' };
     }
-    await desconectarConta(id);
-    const r = await lanBridge.callLanApi(remoteMiniConfig.endpoint, remoteMiniConfig.token, '/api/connect', 'POST', { accountId: id, reload: true }, 9000);
+    let okCount = 0;
+    let lastErr = null;
+    for (let i = 0; i < ACCOUNT_SLOTS.length; i++) {
+      const r = await enviarContaUnicaParaMini(ACCOUNT_SLOTS[i].id);
+      if (r?.ok) okCount++;
+      else if (r?.error) lastErr = r.error;
+      if (i + 1 < ACCOUNT_SLOTS.length) await new Promise((res) => setTimeout(res, 1000));
+    }
     await sincronizarMiniPc();
-    return r;
+    return { ok: okCount > 0, sent: okCount, error: okCount === ACCOUNT_SLOTS.length ? null : lastErr };
+  });
+
+  ipcMain.handle('hub:mini-toggle-view', async (_ev, accIdRaw) => {
+    if (!IS_MINI || !mainWindow || mainWindow.isDestroyed()) return { ok: false };
+    const id = accIdRaw ? String(accIdRaw).trim().toLowerCase() : null;
+    if (!id || miniVisibleAccountId === id) {
+      miniVisibleAccountId = null;
+      try { mainWindow.setSize(780, 560); } catch {}
+    } else if (accounts.has(id)) {
+      if (!accounts.get(id).connected) {
+        await conectarConta(id, { videoMode: 'headless', muted: true });
+      }
+      miniVisibleAccountId = id;
+      try {
+        const [curW, curH] = mainWindow.getSize();
+        if (curW < 1080 || curH < 780) {
+          mainWindow.setSize(Math.max(curW, 1080), Math.max(curH, 780));
+        }
+      } catch {}
+    }
+    atualizarBoundsViews();
+    broadcastAccountsState();
+    enviarParaUI('hub:request-bounds', true);
+    return { ok: true, miniVisibleAccountId };
   });
 
   ipcMain.handle('hub:mini-pull-account', async (_ev, accId) => {
@@ -2725,10 +2837,10 @@ function registrarIpc() {
 
 // ── Encerramento limpo ──────────────────────────────────────────────────────
 function encerrarRecursos() {
-  for (const t of [metricsTimer, twitchAutoRedeemTimer, kickAutoRedeemTimer, pvpTrackerTimer, remoteMiniPollTimer, cacheTrimTimer, configWriteTimer]) {
+  for (const t of [metricsTimer, farmMonitorTimer, twitchAutoRedeemTimer, kickAutoRedeemTimer, pvpTrackerTimer, remoteMiniPollTimer, cacheTrimTimer, configWriteTimer]) {
     if (t) clearInterval(t);
   }
-  metricsTimer = twitchAutoRedeemTimer = kickAutoRedeemTimer = pvpTrackerTimer = remoteMiniPollTimer = cacheTrimTimer = configWriteTimer = null;
+  metricsTimer = farmMonitorTimer = twitchAutoRedeemTimer = kickAutoRedeemTimer = pvpTrackerTimer = remoteMiniPollTimer = cacheTrimTimer = configWriteTimer = null;
   if (lanServer) {
     try { lanServer.close(); } catch {}
     lanServer = null;
@@ -2789,6 +2901,34 @@ async function criarJanelaPrincipal() {
     metricsTimer = setInterval(() => {
       enviarParaUI('hub:metrics', getMetricsSnapshot());
     }, IS_MINI ? 15_000 : 5_000);
+
+    // Monitoramento passivo de Farm Real via disco (a cada 8s — custo zero quando o arquivo WAL não muda)
+    farmMonitorTimer = setInterval(() => {
+      const fm = getFarmMonitor();
+      let anyConnected = false;
+      for (const a of accounts.values()) {
+        if (!a.connected) continue;
+        anyConnected = true;
+        const st = fm.pollAccount(a);
+        // Auto-heal seguro (1x a cada 10 min): se a aba está em 2º plano c/ login salvo e ficou >90s sem 1 único abate logo após abrir, dá 1 reload limpo
+        const mem = fm.byAccount.get(a.id);
+        const isBeingViewed = IS_MINI ? (miniVisibleAccountId === a.id) : (a.videoMode === 'normal' && a.id === activeAccountId);
+        const ageSinceLoad = Date.now() - (a.lastLoadedAt || a.connectedAt || Date.now());
+        if (
+          st.farmState === 'stalled' &&
+          !st.needsLogin &&
+          !isBeingViewed &&
+          !a.loading &&
+          ageSinceLoad >= 90_000 &&
+          mem &&
+          Date.now() - (mem.autoHealReloadAt || 0) > 10 * 60_000
+        ) {
+          mem.autoHealReloadAt = Date.now();
+          recarregarConta(a.id).catch(() => {});
+        }
+      }
+      if (anyConnected) broadcastAccountsState();
+    }, 8_000);
 
     cacheTrimTimer = setInterval(() => {
       limparCacheHttpParticoes().catch(() => {});

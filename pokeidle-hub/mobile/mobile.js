@@ -80,13 +80,33 @@
       <div class="muted sm">App ${fmtNum(mini.ramMb)} MB · RAM ${fmtNum(mini.sysRamUsedMb)}/${fmtNum(mini.sysRamTotalMb)} MB · CPU ${mini.cpuPct || 0}%${temp}</div>
     `;
 
-    // Accounts C1–C4
+    // Accounts C1–C4 (com confirmação REAL de abates/XP fora do jogo!)
     $('#m-accounts-list').innerHTML = (state.accounts || []).map((a) => {
-      const badgeCls = a.loadError ? 'err' : (a.onMini ? 'ok' : (a.onPc ? 'warn' : ''));
-      const badgeTxt = a.loadError ? 'Erro' : (a.onMini ? (a.loading ? 'Carregando...' : 'Online no Mini-PC') : (a.onPc ? 'No PC Principal' : 'Offline'));
+      const f = a.farm || {};
+      let badgeCls = '';
+      let badgeTxt = 'Offline';
+      if (a.loadError || f.farmState === 'error') {
+        badgeCls = 'err';
+        badgeTxt = 'Erro de Rede';
+      } else if (a.connected) {
+        const hostLbl = a.onMini ? 'Mini-PC' : 'PC';
+        if (f.farmState === 'no_login') {
+          badgeCls = 'err';
+          badgeTxt = `${hostLbl} · SEM LOGIN!`;
+        } else if (f.farmState === 'stalled') {
+          badgeCls = 'err';
+          badgeTxt = `${hostLbl} · SEM ABATES!`;
+        } else if (f.farmConfirmed) {
+          badgeCls = 'ok';
+          badgeTxt = `${hostLbl} · Farm Confirmado`;
+        } else {
+          badgeCls = 'warn';
+          badgeTxt = a.loading ? 'Carregando...' : `${hostLbl} · Aguardando 1º abate`;
+        }
+      }
       const sub = a.loadError
         ? a.loadError
-        : (a.connected ? `Aba carregada ${fmtAgo(a.lastLoadedAt || a.connectedAt)}` : 'Toque abaixo para abrir no Mini-PC');
+        : (a.connected ? (f.statusDetail || `Aba aberta ${fmtAgo(a.lastLoadedAt || a.connectedAt)}`) : (f.statusDetail || 'Toque abaixo para abrir no Mini-PC'));
       return `
         <div class="card">
           <div class="card-row">

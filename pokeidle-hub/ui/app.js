@@ -1538,15 +1538,36 @@
     const accHost = $('#mini-accounts-list');
     if (accHost) {
       accHost.innerHTML = state.accounts.map((a) => {
-        const whereTxt = a.connected ? 'Neste PC' : (a.onMini ? 'Rodando no Mini-PC' : 'Desconectada');
-        const cls = a.onMini ? 'ok' : (a.connected ? 'warn' : '');
+        const f = a.farm || {};
+        let whereTxt = 'Desconectada';
+        let cls = '';
+        let detailTxt = f.statusDetail || '';
+        if (a.connected) {
+          whereTxt = f.farmConfirmed ? 'Neste PC · Farm OK' : 'Neste PC';
+          cls = f.farmConfirmed ? 'ok' : 'warn';
+        } else if (a.onMini) {
+          if (f.farmState === 'no_login') {
+            whereTxt = 'Mini-PC · SEM LOGIN!';
+            cls = 'err';
+          } else if (f.farmState === 'stalled') {
+            whereTxt = 'Mini-PC · SEM ABATES!';
+            cls = 'err';
+          } else if (f.farmConfirmed) {
+            whereTxt = 'Mini-PC · Farm Confirmado';
+            cls = 'ok';
+          } else {
+            whereTxt = 'Mini-PC · Confirmando...';
+            cls = 'warn';
+          }
+        }
         return `
           <div class="list-row">
             <div class="list-row-main">
               <div class="list-row-title">
                 <span>${esc(a.label)}</span>
-                <span class="badge ${cls}">${whereTxt}</span>
+                <span class="badge ${cls}">${esc(whereTxt)}</span>
               </div>
+              ${detailTxt ? `<div class="list-row-sub">${esc(detailTxt)}</div>` : ''}
             </div>
             <div class="btn-row">
               ${online && !a.onMini ? `<button class="btn sm primary" data-msend="${a.id}">Enviar p/ Mini</button>` : ''}
@@ -1905,6 +1926,20 @@
     $('#btn-xp-calc').onclick = runXpEta;
 
     // Mini-PC & LAN
+    const btnSendAllMini = $('#btn-mini-send-all');
+    if (btnSendAllMini) {
+      btnSendAllMini.onclick = async () => {
+        btnSendAllMini.disabled = true;
+        toast('Enviando C1–C4 ao Mini-PC (sem colisão de sessão)...');
+        const r = await api.sendAllAccountsToMini();
+        btnSendAllMini.disabled = false;
+        toast(r?.ok ? `C1–C4 enviadas ao Mini-PC (${r.sent}/4)! Aguardando confirmação de abates...` : (r?.error || 'Falha ao enviar p/ Mini-PC'));
+      };
+    }
+    const btnRefreshMiniNow = $('#btn-mini-refresh-now');
+    if (btnRefreshMiniNow) {
+      btnRefreshMiniNow.onclick = () => api.syncMini();
+    }
     $('#btn-mini-save').onclick = async () => {
       await api.setRemoteMini({ endpoint: $('#inp-mini-ep').value, token: $('#inp-mini-tok').value });
       toast('Mini-PC sincronizado!');

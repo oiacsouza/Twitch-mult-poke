@@ -18,16 +18,17 @@
       --red: #f87171;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
     body {
       background: var(--bg);
       color: var(--text);
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       font-size: 12.5px;
       line-height: 1.35;
-      padding: 12px;
+      padding: 10px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
       user-select: none;
     }
     .top {
@@ -36,7 +37,7 @@
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
-      padding: 8px 10px;
+      padding: 7px 10px;
       background: var(--s1);
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -53,16 +54,26 @@
       padding: 4px 8px;
       border-radius: 6px;
     }
-    .grid { display: grid; grid-template-columns: 1fr 1.12fr; gap: 10px; }
+    .alert-bar {
+      display: none;
+      padding: 7px 10px;
+      border-radius: 7px;
+      background: #2f1016;
+      border: 1px solid #8c2633;
+      color: #ffd7dc;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .grid { display: grid; grid-template-columns: 1.08fr 1fr; gap: 8px; }
     @media (max-width: 680px) { .grid { grid-template-columns: 1fr; } }
     .card {
       background: var(--s1);
       border: 1px solid var(--line);
       border-radius: 8px;
-      padding: 10px;
+      padding: 9px 10px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 7px;
     }
     .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .title { font-weight: 700; font-size: 12.5px; }
@@ -78,8 +89,11 @@
       background: var(--s2);
       border: 1px solid var(--line);
     }
+    .row.viewing { border-color: var(--cyan); background: #0e1d2b; }
+    .row.danger { border-color: #8c2633; background: #220e13; }
+    .row-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .row-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
-    .actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+    .actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; flex-shrink: 0; }
     .btn {
       height: 25px;
       padding: 0 8px;
@@ -107,10 +121,10 @@
     }
     .badge.ok { background: #0d2e24; color: var(--green); border-color: #1f6b50; }
     .badge.warn { background: #2c2108; color: var(--amber); border-color: #6b4e12; }
-    .badge.err { background: #311116; color: var(--red); border-color: #6e232c; }
+    .badge.err { background: #311116; color: var(--red); border-color: #8c2633; }
     .banner {
       font-size: 11px;
-      padding: 6px 8px;
+      padding: 5px 8px;
       border-radius: 6px;
       background: var(--bg);
       border: 1px solid var(--line);
@@ -118,6 +132,24 @@
     }
     .banner.ok { border-color: #1f6b50; color: var(--green); background: #0a211a; }
     .banner.auto { border-color: #1d4f73; color: var(--cyan); background: #0a1c2a; }
+    .game-wrap {
+      display: none;
+      flex: 1;
+      min-height: 410px;
+      flex-direction: column;
+      gap: 6px;
+      background: var(--s1);
+      border: 1px solid var(--cyan);
+      border-radius: 8px;
+      padding: 7px 9px;
+    }
+    .game-stage {
+      flex: 1;
+      min-height: 365px;
+      background: #040609;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+    }
     .mono {
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
       font-size: 11px;
@@ -131,7 +163,7 @@
       gap: 8px;
       font-size: 11px;
       color: var(--muted);
-      padding: 4px 2px 0;
+      padding: 2px 2px 0;
     }
   </style>
 </head>
@@ -140,7 +172,7 @@
     <div class="brand">
       <span class="dot"></span>
       <span>PokéDeck Mini</span>
-      <span class="badge ok">Ultra-Eco · 4 FPS · 100% Puro</span>
+      <span class="badge ok">Ultra-Eco · Confirmação Real de Farm</span>
     </div>
     <div class="top-right">
       <div class="metrics" id="mini-metrics">App -- MB · Livre -- MB · CPU --%</div>
@@ -149,15 +181,17 @@
     </div>
   </header>
 
-  <div class="grid">
+  <div id="farm-alert" class="alert-bar"></div>
+
+  <div class="grid" id="top-grid">
     <section class="card">
       <div class="head">
         <div>
           <div class="title">Contas C1–C4 (Sem Vídeo · 1 FPS)</div>
-          <div class="sub" id="acc-summary">Sessões puras sem preload/extensão</div>
+          <div class="sub" id="acc-summary">Verificando progresso real de abates...</div>
         </div>
         <div class="actions">
-          <button id="btn-all-on" class="btn primary" title="Abre C1–C4 com pausa de 2,5s entre cada conta">Abrir Todas</button>
+          <button id="btn-all-on" class="btn primary" title="Abre contas fechadas e recarrega contas paradas">Abrir / Destravar</button>
           <button id="btn-all-off" class="btn" title="Desconecta todas as contas locais">Fechar</button>
         </div>
       </div>
@@ -185,7 +219,18 @@
     </section>
   </div>
 
-  <section class="card">
+  <section id="mini-game-wrap" class="game-wrap">
+    <div class="head">
+      <div>
+        <div class="title" id="mini-game-title">Tela Ao Vivo · C1</div>
+        <div class="sub">Faça login, resolva aviso ou posicione na hunt — depois clique em Ocultar Vídeo para voltar a 1 FPS!</div>
+      </div>
+      <button id="btn-close-view" class="btn warn">Ocultar Vídeo (Voltar 1 FPS)</button>
+    </div>
+    <div id="mini-game-stage" class="game-stage"></div>
+  </section>
+
+  <section class="card" id="lan-card">
     <div class="head">
       <div>
         <div class="title">Painel Móvel &amp; Ponte LAN / Tailscale</div>
@@ -201,7 +246,7 @@
 
   <footer class="footer-bar">
     <span id="mini-toast">Pronto · Modo Ultra-Eco ativo.</span>
-    <span>Reabrir janela oculta: rode start-mini.sh novamente ou controle pelo celular/PC.</span>
+    <span>"Farm Confirmado" só acende verde quando abates/XP sobem de verdade!</span>
   </footer>
 
   <script src="mini.js"></script>

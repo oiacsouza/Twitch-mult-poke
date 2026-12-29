@@ -37,8 +37,10 @@ contextBridge.exposeInMainWorld('pokeDeck', {
   setRemoteMini: (cfg) => ipcRenderer.invoke('hub:set-remote-mini', cfg),
   syncMini: () => ipcRenderer.invoke('hub:mini-sync'),
   sendAccountToMini: (accId) => ipcRenderer.invoke('hub:mini-send-account', accId),
+  sendAllAccountsToMini: () => ipcRenderer.invoke('hub:mini-send-all'),
   pullAccountFromMini: (accId) => ipcRenderer.invoke('hub:mini-pull-account', accId),
   reloadMiniAccount: (accId) => ipcRenderer.invoke('hub:mini-reload-account', accId),
+  toggleMiniView: (accId) => ipcRenderer.invoke('hub:mini-toggle-view', accId),
 
   copyText: (txt) => ipcRenderer.invoke('hub:copy-text', txt),
   openExternal: (url) => ipcRenderer.invoke('hub:open-external', url),

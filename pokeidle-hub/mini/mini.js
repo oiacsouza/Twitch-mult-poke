@@ -15,9 +15,17 @@
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtNum = (n) => Number.isFinite(Number(n)) ? Math.round(Number(n)).toLocaleString('pt-BR') : '--';
+  const fmtCompact = (n) => {
+    const v = Number(n) || 0;
+    if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+    return String(Math.round(v));
+  };
   const fmtHora = (ts) => ts ? new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '--:--';
 
   let accounts = [];
+  let miniVisibleId = null;
   let bonus = null;
   let lan = null;
   let openingBatch = false;
@@ -27,38 +35,82 @@
     if (el) el.textContent = `${fmtHora(Date.now())} · ${msg}`;
   }
 
+  function syncGameStageBounds() {
+    const wrap = $('#mini-game-wrap');
+    const stage = $('#mini-game-stage');
+    const lanCard = $('#lan-card');
+    if (!wrap || !stage) return;
+    const active = !!miniVisibleId && accounts.some((a) => a.id === miniVisibleId && a.connected);
+    wrap.style.display = active ? 'flex' : 'none';
+    if (lanCard) lanCard.style.display = active ? 'none' : 'flex';
+    if (active) {
+      const titleEl = $('#mini-game-title');
+      const acc = accounts.find((a) => a.id === miniVisibleId);
+      if (titleEl) {
+        const nick = acc?.farm?.nick ? ` (@${acc.farm.nick})` : '';
+        titleEl.textContent = `Tela Ao Vivo · ${(acc?.label || miniVisibleId.toUpperCase())}${nick}`;
+      }
+      requestAnimationFrame(() => {
+        const r = stage.getBoundingClientRect();
+        if (r.width > 40 && r.height > 40) {
+          api.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height });
+        }
+      });
+    }
+  }
+
+  function badgeFromFarm(a) {
+    const f = a.farm || {};
+    if (!a.connected) return { cls: '', txt: 'Offline', detail: f.statusDetail || 'Fechada', danger: false };
+    if (a.loadError || f.farmState === 'error') return { cls: 'err', txt: 'Erro Rede', detail: a.loadError || f.statusDetail, danger: true };
+    if (a.loading || f.farmState === 'loading') return { cls: 'warn', txt: 'Carregando...', detail: 'Abrindo PokeIdle...', danger: false };
+    if (f.farmState === 'no_login') return { cls: 'err', txt: 'SEM LOGIN!', detail: 'Clique em "Ver Tela" p/ logar', danger: true };
+    if (f.farmState === 'farming') {
+      const xpTxt = f.xpPerHour > 0 ? ` · ${fmtCompact(f.xpPerHour)} XP/h` : '';
+      return { cls: 'ok', txt: 'Farm Confirmado', detail: `${f.statusDetail || 'Abates subindo'}${xpTxt}`, danger: false };
+    }
+    if (f.farmState === 'stalled') {
+      return { cls: 'err', txt: 'SEM PROGRESSO!', detail: f.statusDetail || '0 abates (abra Ver Tela ou ↻)', danger: true };
+    }
+    return { cls: 'warn', txt: 'Aguardando 1º abate', detail: f.statusDetail || 'Confirmando farm...', danger: false };
+  }
+
   function renderAccounts() {
     const host = $('#acc-list');
     if (!host) return;
     const onlineCount = accounts.filter((a) => a.connected).length;
+    const confirmedCount = accounts.filter((a) => a.connected && a.farm?.farmConfirmed).length;
     const sumEl = $('#acc-summary');
     if (sumEl) {
-      sumEl.textContent = `${onlineCount}/4 ativas em 1 FPS · Áudio mudo · 0 vídeo`;
+      sumEl.textContent = `${confirmedCount}/${onlineCount} com farm confirmado · ${miniVisibleId ? '1 tela visível' : '0 vídeo (1 FPS)'}`;
+    }
+
+    const problemAccs = accounts.filter((a) => a.connected && (a.farm?.farmState === 'no_login' || a.farm?.farmState === 'stalled' || a.loadError));
+    const alertEl = $('#farm-alert');
+    if (alertEl) {
+      if (problemAccs.length > 0) {
+        const names = problemAccs.map((a) => `${a.label} (${a.farm?.farmState === 'no_login' ? 'SEM LOGIN' : 'SEM ABATES'})`).join(', ');
+        alertEl.style.display = 'block';
+        alertEl.textContent = `Atenção: ${names} — clique em "Ver Tela" na conta abaixo para conferir/logar!`;
+      } else {
+        alertEl.style.display = 'none';
+      }
     }
 
     host.innerHTML = accounts.map((a) => {
-      let badgeCls = '';
-      let badgeTxt = 'Offline';
-      if (a.connected) {
-        if (a.loadError) {
-          badgeCls = 'err';
-          badgeTxt = 'Erro rede';
-        } else if (a.loading) {
-          badgeCls = 'warn';
-          badgeTxt = 'Carregando';
-        } else {
-          badgeCls = 'ok';
-          badgeTxt = 'Farm Ativo';
-        }
-      }
+      const b = badgeFromFarm(a);
+      const isViewing = miniVisibleId === a.id && a.connected;
       return `
-        <div class="row acc-row">
-          <div class="row-main">
-            <strong>${esc(a.label)}</strong>
-            <span class="badge ${badgeCls}">${esc(badgeTxt)}</span>
-            ${a.loadError ? `<span class="sub">${esc(a.loadError)}</span>` : ''}
+        <div class="row acc-row ${isViewing ? 'viewing' : ''} ${b.danger ? 'danger' : ''}">
+          <div class="row-col">
+            <div class="row-main">
+              <strong>${esc(a.label)}</strong>
+              <span class="badge ${b.cls}">${esc(b.txt)}</span>
+            </div>
+            <div class="sub">${esc(b.detail)}</div>
           </div>
           <div class="actions">
+            <button class="btn ${isViewing ? 'warn' : ''}" data-view="${esc(a.id)}" title="Ver a tela real do jogo p/ logar ou conferir mapa">${isViewing ? 'Ocultar' : 'Ver Tela'}</button>
             ${a.connected
               ? `<button class="btn" data-rel="${esc(a.id)}" title="Recarregar ${esc(a.label)}">↻</button><button class="btn" data-off="${esc(a.id)}">Fechar</button>`
               : `<button class="btn primary" data-on="${esc(a.id)}">Abrir</button>`}
@@ -67,9 +119,18 @@
       `;
     }).join('');
 
+    host.querySelectorAll('[data-view]').forEach((b) => {
+      b.onclick = async () => {
+        const id = b.dataset.view;
+        const r = await api.toggleMiniView(id);
+        miniVisibleId = r?.miniVisibleAccountId || null;
+        renderAccounts();
+        syncGameStageBounds();
+      };
+    });
     host.querySelectorAll('[data-on]').forEach((b) => {
       b.onclick = async () => {
-        setStatusMsg(`Abrindo ${b.dataset.on.toUpperCase()} em modo sem vídeo...`);
+        setStatusMsg(`Abrindo ${b.dataset.on.toUpperCase()}...`);
         await api.connectAccount(b.dataset.on, { videoMode: 'headless', muted: true });
       };
     });
@@ -85,6 +146,8 @@
         await api.reloadAccount(b.dataset.rel);
       };
     });
+
+    syncGameStageBounds();
   }
 
   function renderBonus() {
@@ -218,16 +281,20 @@
     openingBatch = true;
     $('#btn-all-on').disabled = true;
     try {
-      const offline = ['c1', 'c2', 'c3', 'c4'].filter((id) => !accounts.find((a) => a.id === id)?.connected);
-      for (let i = 0; i < offline.length; i++) {
-        const id = offline[i];
-        setStatusMsg(`Abrindo ${id.toUpperCase()} (${i + 1}/${offline.length})...`);
-        await api.connectAccount(id, { videoMode: 'headless', muted: true });
-        if (i + 1 < offline.length) {
-          await new Promise((r) => setTimeout(r, 2500));
+      const targets = ['c1', 'c2', 'c3', 'c4'].filter((id) => {
+        const a = accounts.find((x) => x.id === id);
+        return !a?.connected || a.farm?.farmState === 'stalled' || a.loadError;
+      });
+      for (let i = 0; i < targets.length; i++) {
+        const id = targets[i];
+        const a = accounts.find((x) => x.id === id);
+        setStatusMsg(`${a?.connected ? 'Recarregando' : 'Abrindo'} ${id.toUpperCase()} (${i + 1}/${targets.length})...`);
+        await api.connectAccount(id, { videoMode: 'headless', muted: true, reload: !!a?.connected });
+        if (i + 1 < targets.length) {
+          await new Promise((r) => setTimeout(r, 2000));
         }
       }
-      setStatusMsg('Todas as contas abertas em 1 FPS sem vídeo.');
+      setStatusMsg(targets.length ? 'Contas abertas/destravadas! Aguardando 1º abate p/ confirmar.' : 'Todas as 4 contas já estão com farm ativo!');
     } finally {
       openingBatch = false;
       $('#btn-all-on').disabled = false;
@@ -240,7 +307,17 @@
         await api.disconnectAccount(id);
       }
     }
+    miniVisibleId = null;
+    syncGameStageBounds();
     setStatusMsg('Todas as contas locais foram fechadas.');
+  };
+
+  $('#btn-close-view').onclick = async () => {
+    await api.toggleMiniView(null);
+    miniVisibleId = null;
+    renderAccounts();
+    syncGameStageBounds();
+    setStatusMsg('Vídeo ocultado · todas as contas voltaram a 1 FPS (0 GPU).');
   };
 
   $('#btn-tw-auto').onclick = async () => {
@@ -290,19 +367,32 @@
     api.hideMiniWindow();
   };
 
-  api.onAccountsState((s) => { accounts = s?.accounts || accounts; renderAccounts(); });
+  window.addEventListener('resize', () => {
+    if (miniVisibleId) syncGameStageBounds();
+  });
+
+  api.onRequestBounds(() => syncGameStageBounds());
+  api.onAccountsState((s) => {
+    accounts = s?.accounts || accounts;
+    if (typeof s?.miniVisibleAccountId !== 'undefined') miniVisibleId = s.miniVisibleAccountId;
+    renderAccounts();
+  });
   api.onBonusState((b) => { bonus = b; renderBonus(); });
   api.onLanState((l) => { lan = l; renderLan(); });
   api.onMetrics((m) => renderMetrics(m));
 
   api.getInit().then((d) => {
     accounts = d.accounts || [];
+    miniVisibleId = d.miniVisibleAccountId || null;
     bonus = d.bonus || null;
     lan = d.lan || null;
     renderAccounts();
     renderBonus();
     renderLan();
     renderMetrics(d.metrics);
+    if (Array.isArray(d.migratedSessions) && d.migratedSessions.length > 0) {
+      setStatusMsg(`Sessões migradas automaticamente: ${d.migratedSessions.map((m) => m.slotId.toUpperCase()).join(', ')}!`);
+    }
   }).catch((e) => {
     setStatusMsg(`Erro ao carregar painel: ${e?.message || e}`);
   });
