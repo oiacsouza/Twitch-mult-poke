@@ -26,6 +26,8 @@
       matchHistory: [],
       speciesTelemetry: {},
       learnings: [],
+      lastMembers: [],
+      rodizio: null,
       aiBudget: {
         dayKey: dayKeyBrt(),
         callsToday: 0,
@@ -66,6 +68,8 @@
       matchHistory: Array.isArray(raw.matchHistory) ? raw.matchHistory.slice(0, MAX_MATCH_HISTORY) : [],
       speciesTelemetry: raw.speciesTelemetry && typeof raw.speciesTelemetry === 'object' ? { ...raw.speciesTelemetry } : {},
       learnings: Array.isArray(raw.learnings) ? raw.learnings.slice(0, MAX_LEARNINGS) : [],
+      lastMembers: Array.isArray(raw.lastMembers) ? raw.lastMembers.slice(0, 5) : [],
+      rodizio: raw.rodizio && typeof raw.rodizio === 'object' ? JSON.parse(JSON.stringify(raw.rodizio)) : null,
       aiBudget: {
         dayKey: today,
         callsToday: sameDay ? (Number(rawBudget.callsToday) || 0) : 0,
@@ -351,6 +355,22 @@
           ? ` | avgDmg=${Math.round(spTel.dmgSum / spTel.entries)} surv=${Math.round((spTel.survSum / spTel.entries) * 100)}% zero=${spTel.zeroDmg}`
           : '';
         lines.push(`- ${m.nome} (id=${m.idStr}, sp=${m.speciesId}, alc=${m.alc}): ${casaInfo}${telStr}`);
+      }
+      lines.push('');
+    }
+
+    if (Array.isArray(memory.rodizio?.slots) && memory.rodizio.slots.length) {
+      lines.push(`## Rodízio Oficial do Jogo (Modo ${memory.rodizio.mode || 'winrate'} · troca após ${memory.rodizio.lossesToSwitch || 2}D seguidas)`);
+      for (const sl of memory.rodizio.slots) {
+        const g = (Number(sl.wins) || 0) + (Number(sl.losses) || 0);
+        const wr = g > 0 ? `${Math.round(((Number(sl.wins) || 0) / g) * 100)}% (${sl.wins}V/${sl.losses}D)` : '0V/0D (nova)';
+        const mapStr = sl.casasBySpecies
+          ? Object.entries(sl.casasBySpecies).map(([sp, c]) => {
+              const mb = members.find((x) => String(x.speciesId) === String(sp));
+              return `${mb ? mb.nome : `#${sp}`}@${c}`;
+            }).join(', ')
+          : '';
+        lines.push(`- Formação ${sl.slot}${sl.slot === memory.rodizio.activeSlot ? ' [EM CAMPO]' : ''} (${sl.label || ''}): ${wr} -> ${mapStr}`);
       }
       lines.push('');
     }

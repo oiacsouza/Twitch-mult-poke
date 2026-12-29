@@ -21,7 +21,7 @@ if [ ! -f "$MINI_DATA/pokeidle-mini-config.json" ]; then
     elif [ -f "$LEGACY_DATA/pokeidle-hub-config.json" ]; then
       cp -a "$LEGACY_DATA/pokeidle-hub-config.json" "$MINI_DATA/pokeidle-mini-config.json" 2>/dev/null || true
     fi
-    for p in "$LEGACY_DATA"/Partitions/persist_c* "$LEGACY_DATA"/Partitions/c[1-4]*; do
+    for p in "$LEGACY_DATA"/Partitions/pokeidle-c* "$LEGACY_DATA"/Partitions/persist_c* "$LEGACY_DATA"/Partitions/c[1-4]*; do
       [ -e "$p" ] && cp -a "$p" "$MINI_DATA/Partitions/" 2>/dev/null || true
     done
     echo "[PokeIdle Mini] Sessao/config migrados de $LEGACY_DATA para $MINI_DATA"

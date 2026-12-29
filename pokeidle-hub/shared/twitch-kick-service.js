@@ -532,17 +532,54 @@ async function injetarCookiesTwitchParticao(partition, token, usuario) {
   return ses;
 }
 
+function limparUserAgentTwitch(ua) {
+  return String(ua || '')
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s*pokeidle-hub\/[^\s]+/gi, '')
+    .replace(/\s*twitch-mod\/[^\s]+/gi, '')
+    .trim();
+}
+
+/**
+ * Mescla dois ledgers de resgates (PC Principal <-> Mini-PC) sem perder entradas concluídas
+ * e limitando o tamanho para manter o arquivo de configuração leve.
+ */
+function mesclarLedgersResgate(ledgerA = {}, ledgerB = {}, maxEntries = 80) {
+  const merged = {};
+  const ingest = (src) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [k, v] of Object.entries(src)) {
+      if (!v || typeof v !== 'object') continue;
+      const cur = merged[k];
+      const vTs = Number(v.ts) || 0;
+      const cTs = Number(cur?.ts) || 0;
+      if (!cur || vTs > cTs || (vTs === cTs && v.status === 'concluido' && cur.status !== 'concluido')) {
+        merged[k] = { ...v };
+      }
+    }
+  };
+  ingest(ledgerA);
+  ingest(ledgerB);
+  const sorted = Object.entries(merged)
+    .sort((a, b) => (Number(b[1]?.ts) || 0) - (Number(a[1]?.ts) || 0))
+    .slice(0, Math.max(10, Number(maxEntries) || 80));
+  return Object.fromEntries(sorted);
+}
+
 const configuredUltraPopoutPartitions = new Set();
 
 /**
  * Executa resgate de bônus selecionados via popout chat oculto do Electron (sem Playwright).
- * Com ultraLightPopout=true (Mini-PC), bloqueia imagens/emotes/vídeo/fontes na sessão do popout
- * para manter o pico temporário (~12s) em ~45-65 MB e liberar tudo com win.destroy().
+ * Com ultraLightPopout=true (Mini-PC), bloqueia streams/emotes/vídeo/fontes na sessão do popout
+ * para manter o pico temporário (~12s) em ~45-60 MB e liberar tudo com win.destroy() + clearCache().
  */
 async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLightPopout = false, dryRun = false }) {
-  if (ultraLightPopout && partition && !configuredUltraPopoutPartitions.has(partition)) {
+  const ses = partition ? session.fromPartition(partition) : null;
+  if (ses) {
+    try { ses.setUserAgent(limparUserAgentTwitch(ses.getUserAgent())); } catch {}
+  }
+  if (ultraLightPopout && ses && partition && !configuredUltraPopoutPartitions.has(partition)) {
     try {
-      const ses = session.fromPartition(partition);
       configuredUltraPopoutPartitions.add(partition);
       ses.webRequest.onBeforeRequest(
         { urls: ['*://*/*'] },
@@ -550,8 +587,9 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
           const rt = String(details.resourceType || '');
           const u = String(details.url || '');
           if (
-            rt === 'image' || rt === 'media' || rt === 'font' || rt === 'ping' ||
-            /jtvnw\.net|ttvnw\.net|googletagmanager|google-analytics|doubleclick|sentry\.io/i.test(u)
+            rt === 'media' || rt === 'font' || rt === 'ping' ||
+            /usher\.ttvnw\.net|video-weaver|video-edge|static-cdn\.jtvnw\.net\/(emoticons|badges|previews)|jtvnw\.net\/v1\/segment|googletagmanager|google-analytics|doubleclick|sentry\.io/i.test(u) ||
+            (rt === 'image' && /emoticons|badges|user-default-pictures|jtv_user_pictures/i.test(u))
           ) {
             return callback({ cancel: true });
           }
@@ -562,9 +600,10 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
   }
 
   const win = new BrowserWindow({
-    width: ultraLightPopout ? 380 : 440,
-    height: ultraLightPopout ? 560 : 700,
+    width: ultraLightPopout ? 360 : 440,
+    height: ultraLightPopout ? 540 : 700,
     show: false,
+    paintWhenInitiallyHidden: true,
     autoHideMenuBar: true,
     webPreferences: {
       partition,
@@ -572,12 +611,16 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
       contextIsolation: true,
       sandbox: true,
       backgroundThrottling: false,
+      spellcheck: false,
     },
   });
+  try { win.webContents.setUserAgent(limparUserAgentTwitch(win.webContents.getUserAgent())); } catch {}
   win.webContents.setAudioMuted(true);
   win.webContents.setFrameRate(ultraLightPopout ? 2 : 6);
 
-  try {
+  const timeoutMs = ultraLightPopout ? 38_000 : 26_000;
+  let timer = null;
+  const runPopout = async () => {
     await win.loadURL(`https://www.twitch.tv/popout/${encodeURIComponent(canal)}/chat?popout=`);
     const script = `(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -616,22 +659,23 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
 
       const ptsSel = '[data-test-selector="community-points-summary"] button, button[aria-label*="Saldos de Pontos" i], button[aria-label*="Points and Bits" i], button[aria-label*="Pontos do Canal" i], button[aria-label*="Channel Points" i]';
       let openBtn = null;
-      for (let i = 0; i < 24; i++) {
+      const maxPoll = ${ultraLightPopout ? 36 : 22};
+      for (let i = 0; i < maxPoll; i++) {
         openBtn = document.querySelector(ptsSel);
         if (openBtn && openBtn.offsetParent !== null) break;
-        await wait(500);
+        await wait(${ultraLightPopout ? 500 : 450});
       }
       if (!openBtn) return { ok: false, error: 'Loja de Pontos indisponível neste canal (offline ou desativada).' };
 
       const ensureStoreOpen = async () => {
         const back = document.querySelector('button[aria-label="Voltar"], button[aria-label="Back"]');
-        if (back && back.offsetParent !== null) { back.click(); await wait(500); }
+        if (back && back.offsetParent !== null) { back.click(); await wait(450); }
         if (!document.querySelector('[class*="rewardListItem"]')) {
           openBtn.click();
-          await wait(900);
+          await wait(${ultraLightPopout ? 1000 : 800});
           const startBtn = [...document.querySelectorAll('button')].find((b) => /comece agora|get started/i.test(b.innerText || ''));
-          if (startBtn) { startBtn.click(); await wait(700); }
-          for (let j = 0; j < 14; j++) {
+          if (startBtn) { startBtn.click(); await wait(650); }
+          for (let j = 0; j < ${ultraLightPopout ? 20 : 12}; j++) {
             if (document.querySelector('[class*="rewardListItem"]')) break;
             await wait(450);
           }
@@ -669,7 +713,7 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
         const pickBtn = matchedBtn || fallbackBtn;
         if (!pickBtn) continue;
         pickBtn.click();
-        await wait(700);
+        await wait(650);
         const confirmBtn = [...document.querySelectorAll('button')].find((b) =>
           b.offsetParent !== null && (
             b.querySelector('[data-test-selector="RewardText"]') ||
@@ -679,18 +723,18 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
         if (!confirmBtn || confirmBtn.disabled) {
           results.push({ id: target.id, nomeCurto: target.nomeCurto, cost: target.custo, status: 'atencao', error: 'Recompensa em cooldown ou saldo insuficiente.' });
           const back = document.querySelector('button[aria-label="Voltar"], button[aria-label="Back"]');
-          if (back) { back.click(); await wait(400); }
+          if (back) { back.click(); await wait(350); }
           continue;
         }
         if (${JSON.stringify(!!dryRun)}) {
           const matchedTitle = (pickBtn.closest('[class*="rewardListItem"]')?.innerText || '').replace(/\\s+/g, ' ').trim();
           results.push({ id: target.id, nomeCurto: target.nomeCurto, cost: target.custo, status: 'dry_run_ok', matchedTitle, confirmText: (confirmBtn.innerText || '').trim(), error: null });
           const back = document.querySelector('button[aria-label="Voltar"], button[aria-label="Back"]');
-          if (back) { back.click(); await wait(400); }
+          if (back) { back.click(); await wait(350); }
           continue;
         }
         confirmBtn.click();
-        await wait(1400);
+        await wait(1200);
         const errBanner = document.querySelector('[data-test-selector="reward-redemption-error"], [role="alert"]');
         const errTxt = (errBanner?.innerText || '').trim();
         if (errTxt && /erro|error|falh|cooldown|esgot|insufic|unable|cannot|failed/i.test(errTxt)) {
@@ -704,12 +748,25 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
 
     const res = await win.webContents.executeJavaScript(script, true);
     return res || { ok: false, error: 'Sem resposta do chat Twitch.' };
+  };
+
+  try {
+    return await Promise.race([
+      runPopout(),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, error: `Tempo esgotado (${Math.round(timeoutMs / 1000)}s) ao abrir #${canal}.` }), timeoutMs);
+      }),
+    ]);
   } catch (e) {
     return { ok: false, error: e?.message || 'Erro ao carregar popout Twitch.' };
   } finally {
+    if (timer) clearTimeout(timer);
     try {
       if (!win.isDestroyed()) win.destroy();
     } catch {}
+    if (ultraLightPopout && ses) {
+      try { ses.clearCache().catch(() => {}); } catch {}
+    }
   }
 }
 
@@ -844,9 +901,14 @@ async function tentarResgateKickC1({
     }
   } catch {}
 
+  const execWithTimeout = (code, ms = 12_000, label = 'Kick') => Promise.race([
+    wc.executeJavaScript(code, true),
+    new Promise((_, rej) => setTimeout(() => rej(new Error(`Tempo esgotado (${Math.round(ms / 1000)}s) aguardando resposta da ${label}.`)), ms)),
+  ]);
+
   try {
     // 1. Consulta estado da página, saldo de pontos e catálogo de recompensas na origem kick.com
-    const probe = await wc.executeJavaScript(`(async () => {
+    const probe = await execWithTimeout(`(async () => {
       const url = location.href;
       const bodyTxt = (document.body?.innerText || '').slice(0, 1500);
       if (/just a moment|verify you are human|cloudflare|turnstile|captcha/i.test(bodyTxt) && !location.pathname.includes(${JSON.stringify(canal)})) {
@@ -930,7 +992,7 @@ async function tentarResgateKickC1({
           global_limit_remaining: x.global_limit_remaining ?? x.remaining ?? null,
         })),
       };
-    })()`, true);
+    })()`, 12_000, `Kick (#${canal})`);
 
     if (probe?.blocked === 'captcha') {
       return {
@@ -1036,7 +1098,7 @@ async function tentarResgateKickC1({
     let currentBalance = balance;
     for (const alvo of alvos) {
       const txId = gerarUlid();
-      const redeemRes = await wc.executeJavaScript(`(async () => {
+      const redeemRes = await execWithTimeout(`(async () => {
         const readCookie = (name) => {
           const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
           return m ? decodeURIComponent(m[1]) : '';
@@ -1065,7 +1127,7 @@ async function tentarResgateKickC1({
           if (flat) detail = flat;
         }
         return { ok: r.ok, status: r.status, message: detail };
-      })()`, true);
+      })()`, 12_000, `Resgate Kick (#${canal})`);
 
       if (redeemRes?.ok) {
         currentBalance = Math.max(0, currentBalance - alvo.cost);
@@ -1124,7 +1186,8 @@ async function sondarCanaisKickAoVivo({ webContents, slugs = [], maxLive = 10 } 
   const clean = [...new Set((Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))].slice(0, 45);
   if (!clean.length) return { ok: true, live: [], offline: [] };
   try {
-    const res = await webContents.executeJavaScript(`(async () => {
+    const res = await Promise.race([
+      webContents.executeJavaScript(`(async () => {
       const slugs = ${JSON.stringify(clean)};
       const live = [];
       const offline = [];
@@ -1156,7 +1219,9 @@ async function sondarCanaisKickAoVivo({ webContents, slugs = [], maxLive = 10 } 
       }
       live.sort((a, b) => (b.viewers || 0) - (a.viewers || 0));
       return { ok: true, live, offline };
-    })()`, true);
+    })()`, true),
+      new Promise((resolve) => setTimeout(() => resolve({ ok: false, live: [], offline: [], timeout: true }), 16_000)),
+    ]);
     return res && typeof res === 'object' ? res : { ok: false, live: [], offline: [] };
   } catch {
     return { ok: false, live: [], offline: [] };
@@ -1186,7 +1251,8 @@ async function varrerSaldosParceirosKick({ webContents, sessionRef = null, slugs
   } catch {}
 
   try {
-    const res = await webContents.executeJavaScript(`(async () => {
+    const res = await Promise.race([
+      webContents.executeJavaScript(`(async () => {
       const readCookie = (name) => {
         const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
         return m ? decodeURIComponent(m[1]) : '';
@@ -1228,7 +1294,9 @@ async function varrerSaldosParceirosKick({ webContents, sessionRef = null, slugs
       }
       ready.sort((a, b) => b.points - a.points);
       return { ok: !authErr, authErr, ready, balances };
-    })()`, true);
+    })()`, true),
+      new Promise((resolve) => setTimeout(() => resolve({ ok: false, ready: [], balances: {}, timeout: true }), 18_000)),
+    ]);
     return res && typeof res === 'object' ? res : { ok: false, ready: [], balances: {} };
   } catch {
     return { ok: false, ready: [], balances: {} };
@@ -1250,6 +1318,8 @@ module.exports = {
   KICK_BONUS_CATALOGO,
   DEFAULT_BONUS_PREFS,
   normalizarBonusPrefs,
+  mesclarLedgersResgate,
+  limparUserAgentTwitch,
   textoBateRecompensaTwitch,
   classificarRecompensaTwitch,
   textoBateBonusKick,

@@ -26,7 +26,7 @@ if [ ! -f "$MINI_DATA/pokeidle-mini-config.json" ]; then
     elif [ -f "$LEGACY_DATA/pokeidle-hub-config.json" ]; then
       cp -a "$LEGACY_DATA/pokeidle-hub-config.json" "$MINI_DATA/pokeidle-mini-config.json" 2>/dev/null || true
     fi
-    for p in "$LEGACY_DATA"/Partitions/persist_c* "$LEGACY_DATA"/Partitions/c[1-4]*; do
+    for p in "$LEGACY_DATA"/Partitions/pokeidle-c* "$LEGACY_DATA"/Partitions/persist_c* "$LEGACY_DATA"/Partitions/c[1-4]*; do
       [ -e "$p" ] && cp -a "$p" "$MINI_DATA/Partitions/" 2>/dev/null || true
     done
     echo "[PokeIdle Mini] Sessao/config migrados de $LEGACY_DATA para $MINI_DATA"
@@ -37,12 +37,12 @@ export POKEIDLE_MINI=1
 export POKEIDLE_NO_GPU=1
 export POKEIDLE_HUB_USER_DATA="$MINI_DATA"
 
-echo "[PokeIdle Mini] Iniciando em modo servidor virtual Xvfb (--mini --no-gpu)..."
-echo "Conecte pelo PokeIdle Hub no PC Principal usando a aba Mini-PC (porta padrao 4789)."
+echo "[PokeIdle Mini] Iniciando em modo servidor virtual Ultra-Eco Xvfb (--mini --no-gpu --headless-ui)..."
+echo "Conecte pelo PokéDeck no PC Principal (aba Mini-PC, porta 4789) ou pelo celular (/mobile)."
 if command -v nice >/dev/null 2>&1 && command -v ionice >/dev/null 2>&1; then
-  exec nice -n 5 ionice -c 2 -n 6 xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu "$@"
+  exec nice -n 5 ionice -c 2 -n 6 xvfb-run -a -s "-screen 0 800x520x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu --headless-ui "$@"
 elif command -v nice >/dev/null 2>&1; then
-  exec nice -n 5 xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu "$@"
+  exec nice -n 5 xvfb-run -a -s "-screen 0 800x520x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu --headless-ui "$@"
 else
-  exec xvfb-run -a -s "-screen 0 1024x640x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu "$@"
+  exec xvfb-run -a -s "-screen 0 800x520x16" "$ELECTRON_BIN" "$ROOT_DIR/pokeidle-hub/main.js" --mini --no-gpu --headless-ui "$@"
 fi

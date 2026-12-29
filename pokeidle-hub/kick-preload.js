@@ -14,6 +14,11 @@ if (location.hostname === 'kick.com' || location.hostname.endsWith('.kick.com'))
       Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
       Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
       document.hasFocus = () => true;
+      const stopVis = (ev) => {
+        try { ev.stopImmediatePropagation(); } catch {}
+      };
+      document.addEventListener('visibilitychange', stopVis, true);
+      window.addEventListener('visibilitychange', stopVis, true);
     } catch {}
 
     // 2. Prefere menor qualidade (160p) sem quebrar o player

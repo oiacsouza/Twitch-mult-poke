@@ -1,88 +1,209 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-  <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self';" />
-  <title>PokeIdle Mini — Debian Ultra-Leve</title>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';">
+  <title>PokéDeck Mini · Ultra-Eco</title>
   <style>
+    :root {
+      --bg: #080a0f;
+      --s1: #0f131c;
+      --s2: #151b27;
+      --line: #222b3d;
+      --text: #edf2f8;
+      --muted: #8a95a8;
+      --cyan: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { height: 100%; background: #110b10; color: #ece3e8; font: 12px/1.35 system-ui, -apple-system, sans-serif; overflow: hidden; }
-    .app { display: flex; flex-direction: column; height: 100vh; }
-    .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; padding: 6px 10px; background: #191018; border-bottom: 1px solid #352331; }
-    .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    button { background: #261824; color: #ece3e8; border: 1px solid #442c3f; border-radius: 5px; padding: 4px 8px; cursor: pointer; font-size: 11px; }
-    button:hover { border-color: #9e6890; }
-    button.on { background: #5a2b4d; border-color: #df82c2; color: #fff; }
-    button.danger { border-color: #6b2935; color: #ffb3bf; }
-    .tag { font-size: 11px; padding: 2px 7px; border-radius: 4px; background: #211520; border: 1px solid #3b2637; color: #cfbcc8; }
-    .pill { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; border: 1px solid #3b2637; background: #211520; color: #cfbcc8; }
-    .pill.ok { background: rgba(16, 185, 129, 0.16); border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; }
-    .pill.pend { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); color: #fcd34d; }
-    .pill.warn { background: rgba(249, 115, 22, 0.18); border-color: rgba(249, 115, 22, 0.45); color: #fdba74; }
-    .pill.err { background: rgba(244, 63, 94, 0.2); border-color: rgba(244, 63, 94, 0.5); color: #fda4af; }
-    .alert-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 6px; background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.42); font-size: 11px; color: #ffd4dc; }
-    .alert-strip.warn { background: rgba(249, 115, 22, 0.14); border-color: rgba(249, 115, 22, 0.42); color: #ffdfba; }
-    .body { flex: 1; display: flex; flex-direction: column; padding: 8px 10px; gap: 7px; overflow: hidden; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-    .card { background: #181017; border: 1px solid #33212f; border-radius: 6px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; }
-    .card.active { border-color: #d479b6; }
-    .card.err { border-color: #be364e; background: #1e1016; }
-    .card.off { opacity: 0.72; }
-    .muted { color: #a792a0; font-size: 11px; }
-    .lan-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #16141d; border: 1px solid #323754; border-radius: 6px; padding: 6px 9px; font-size: 11px; }
-    .game-wrap { flex: 1; min-height: 180px; border: 1px solid #352331; border-radius: 6px; background: #0c080b; display: none; position: relative; }
-    .game-wrap.show { display: block; }
-    .idle-note { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; border: 1px dashed #352331; border-radius: 6px; color: #9c8895; padding: 14px; }
-    label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #cbb9c5; cursor: pointer; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      font-size: 12.5px;
+      line-height: 1.35;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      user-select: none;
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      background: var(--s1);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13.5px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
+    .top-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .metrics {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      color: var(--cyan);
+      background: var(--bg);
+      border: 1px solid var(--line);
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+    .grid { display: grid; grid-template-columns: 1fr 1.12fr; gap: 10px; }
+    @media (max-width: 680px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--s1);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .title { font-weight: 700; font-size: 12.5px; }
+    .sub { font-size: 11px; color: var(--muted); }
+    .list { display: flex; flex-direction: column; gap: 5px; }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--s2);
+      border: 1px solid var(--line);
+    }
+    .row-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+    .actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+    .btn {
+      height: 25px;
+      padding: 0 8px;
+      border-radius: 5px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--cyan); }
+    .btn:disabled { opacity: 0.45; cursor: default; }
+    .btn.primary { background: var(--cyan); color: #04131c; border-color: var(--cyan); font-weight: 700; }
+    .btn.on { background: #0d2e24; color: var(--green); border-color: #1f6b50; }
+    .btn.warn { background: #2c2108; color: var(--amber); border-color: #6b4e12; }
+    .badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--bg);
+      color: var(--muted);
+      border: 1px solid var(--line);
+    }
+    .badge.ok { background: #0d2e24; color: var(--green); border-color: #1f6b50; }
+    .badge.warn { background: #2c2108; color: var(--amber); border-color: #6b4e12; }
+    .badge.err { background: #311116; color: var(--red); border-color: #6e232c; }
+    .banner {
+      font-size: 11px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      color: var(--muted);
+    }
+    .banner.ok { border-color: #1f6b50; color: var(--green); background: #0a211a; }
+    .banner.auto { border-color: #1d4f73; color: var(--cyan); background: #0a1c2a; }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+      color: var(--cyan);
+      word-break: break-all;
+    }
+    .footer-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      padding: 4px 2px 0;
+    }
   </style>
 </head>
 <body>
-<div class="app">
-  <div class="bar">
-    <div class="row">
-      <span class="tag">🐧 <b>Mini-PC Leve</b></span>
-      <span id="m-health-summary" class="pill pend">Verificando...</span>
-      <span class="tag" title="Lives e bônus da Kick ficam exclusivamente no PC Principal (Conta 1)">Sem Kick · LAN OK</span>
-      <span id="m-metrics" class="tag">RAM: -- · CPU: --%</span>
+  <header class="top">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>PokéDeck Mini</span>
+      <span class="badge ok">Ultra-Eco · 4 FPS · 100% Puro</span>
     </div>
-    <div class="row">
-      <label class="chk" title="Carrega /hunt nas contas (~1MB extra cada); deixe desligado no Mini-PC para economizar RAM/CPU">
-        <input type="checkbox" id="chk-hunt" /> /hunt
-      </label>
-      <label class="chk" title="Carrega Rotom Sniper nas contas; desligado por padrão no Mini-PC para economizar RAM/CPU">
-        <input type="checkbox" id="chk-rotom" /> Rotom
-      </label>
-      <button id="btn-clean-cache" title="Limpa cache HTTP de todas as contas sem deslogar para reduzir RAM">🧹 RAM</button>
-      <button id="btn-reload-stalled" title="Recarrega apenas contas travadas ou sem WebSocket (nunca fecha telas de Login/CAPTCHA)">🩺 Destravar</button>
-      <button id="btn-ultra" class="on">🍃 CPU Leve (~4 FPS)</button>
-      <button id="btn-hide-all">🙈 Ocultar Todas</button>
+    <div class="top-right">
+      <div class="metrics" id="mini-metrics">App -- MB · Livre -- MB · CPU --%</div>
+      <button id="btn-cache" class="btn" title="Limpa cache HTTP e força coleta de lixo V8">Aliviar RAM</button>
+      <button id="btn-hide-win" class="btn warn" title="Oculta esta janela (0 uso de X11/GPU); contas e painel móvel continuam ativos">Ocultar Janela (0 GPU)</button>
     </div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <div class="head">
+        <div>
+          <div class="title">Contas C1–C4 (Sem Vídeo · 1 FPS)</div>
+          <div class="sub" id="acc-summary">Sessões puras sem preload/extensão</div>
+        </div>
+        <div class="actions">
+          <button id="btn-all-on" class="btn primary" title="Abre C1–C4 com pausa de 2,5s entre cada conta">Abrir Todas</button>
+          <button id="btn-all-off" class="btn" title="Desconecta todas as contas locais">Fechar</button>
+        </div>
+      </div>
+      <div id="acc-list" class="list"></div>
+    </section>
+
+    <section class="card">
+      <div class="head">
+        <div>
+          <div class="title">Twitch (C1–C4) &amp; Coordenação PC</div>
+          <div class="sub" id="tw-sub">GQL 0 MB a cada 5 min</div>
+        </div>
+        <div class="actions">
+          <button id="btn-tw-force" class="btn" title="Alterna entre coordenação automática PC↔Mini e resgate forçado local no Mini-PC">Auto PC↔Mini</button>
+          <button id="btn-tw-auto" class="btn">AUTO ON</button>
+        </div>
+      </div>
+      <div id="coord-banner" class="banner auto">Verificando coordenação com PC Principal...</div>
+      <div class="actions">
+        <button id="btn-tw-check" class="btn">Ver Saldos</button>
+        <button id="btn-tw-redeem" class="btn primary">Resgatar Agora</button>
+      </div>
+      <div id="tw-list" class="list"></div>
+      <div id="kick-mini-info" class="sub">Kick C1: monitorada no PC Principal (0 carga no Mini-PC).</div>
+    </section>
   </div>
 
-  <div class="body">
-    <div class="lan-box">
+  <section class="card">
+    <div class="head">
       <div>
-        <b>🛰️ Controle LAN:</b>
-        <span id="lan-info" class="muted">carregando...</span>
+        <div class="title">Painel Móvel &amp; Ponte LAN / Tailscale</div>
+        <div class="sub" id="lan-sub">Servidor HTTP local protegido por token</div>
       </div>
-      <div class="row">
-        <button id="btn-copy-lan">📋 Copiar IP + Token</button>
+      <div class="actions">
+        <button id="btn-copy-url" class="btn">Copiar URL Mobile</button>
+        <button id="btn-copy-tok" class="btn">Copiar Token</button>
       </div>
     </div>
+    <div class="mono" id="lan-urls">--</div>
+  </section>
 
-    <div id="health-banner" class="alert-strip" style="display:none;"></div>
+  <footer class="footer-bar">
+    <span id="mini-toast">Pronto · Modo Ultra-Eco ativo.</span>
+    <span>Reabrir janela oculta: rode start-mini.sh novamente ou controle pelo celular/PC.</span>
+  </footer>
 
-    <div id="cards" class="grid"></div>
-
-    <div id="idle-note" class="idle-note">
-      <div>
-        <b>Todas as contas estão sem renderização de vídeo (máxima economia de CPU/RAM).</b><br />
-        <span class="muted">Use <b>👁️ Ver</b> em uma conta só para fazer login ou andar até o mapa; depois clique <b>🙈 Ocultar</b> ou controle direto do PC Principal na aba <b>🛰️ Mini-PC</b>.</span>
-      </div>
-    </div>
-    <div id="game-pane" class="game-wrap"></div>
-  </div>
-</div>
-<script src="mini.js"></script>
+  <script src="mini.js"></script>
 </body>
 </html>

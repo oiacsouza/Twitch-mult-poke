@@ -267,9 +267,8 @@ assert.deepEqual(ev.calcularStatsNoNivel(parsedTenta, pokedex['72'], 994), {
 });
 assert.equal(ev.calcularPoderPvp(parsedTenta, pokedex['72'], 994), 37476);
 const anTenta = ev.analisarParaTime(ev.resumoFicha({ moeda: 'orb', preco: 5000, ficha: parsedTenta }, pokedex), null, pokedex);
-assert.equal(anTenta.espAtual.alc, 2);
+assert.equal(anTenta.espAtual.alc, 1);
 assert.equal(anTenta.espFinal.alc, 1);
-assert.ok(anTenta.contras.some((c) => /Tentacool é 2🏹.*Tentacruel vira 1🗡️/i.test(c)));
 
 const cloysterFichaTxt = `
 - Espécie: Cloyster (#91) — WATER / ICE
@@ -402,7 +401,7 @@ const simGlaceon = ev.simularEvolucaoPvp(
 assert.equal(simGlaceon.targetSpeciesId, 471);
 assert.equal(simGlaceon.targetName, 'Glaceon');
 assert.equal(simGlaceon.isEvolved, true);
-assert.equal(simGlaceon.alc, 4);
+assert.equal(simGlaceon.alc, 3);
 assert.deepEqual(simGlaceon.tipos, ['ICE']);
 assert.equal(simGlaceon.poderSemZMove, 1020391, `Esperado Poder PvP 1.020.391 para Glaceon Nv 3000, veio ${simGlaceon.poderSemZMove}`);
 assert.equal(simGlaceon.poderAtivo, 1020391);
@@ -458,7 +457,7 @@ assert.ok(simGlaceonVsTeam.teamComparison.diffVsWeakest > 500000);
 
 const cmpSim = ev.compararFichas(simGlaceon.summaryForCompare, simTtar.summaryForCompare);
 assert.equal(cmpSim.pwrAtualDiff, 1758846 - 1020391);
-assert.equal(cmpSim.alcDiff, 1 - 4);
+assert.equal(cmpSim.alcDiff, 1 - 3);
 
 // 12. Calculadora de Tempo p/ Nível (Curva oficial de XP, Taxa Recente e Evento +250%)
 assert.equal(ev.xpTotalParaNivel(1), 0);

@@ -467,4 +467,60 @@ test('Twitch bloqueia XM Idle / outros jogos, ignora recompensas OFF/PAUSED e su
   assert.ok(picks5m.some((p) => p.id === 'capture_3h'), 'Outros grupos (capture) continuam liberados');
 });
 
+test('Sincronização PC <-> Mini-PC mescla ledgers sem duplicar resgates e limpa User-Agent Twitch', () => {
+  const t0 = 1_700_000_000_000;
+  let pcLedger = routines.registrarResgateLedger({}, {
+    accountId: 'c1',
+    platform: 'twitch',
+    channel: 'rodil',
+    bonusId: 'xp_3h',
+    bonusName: '+15% XP (3h)',
+    cost: 900,
+    status: 'concluido',
+  }, t0);
+  let miniLedger = routines.registrarResgateLedger({}, {
+    accountId: 'c2',
+    platform: 'twitch',
+    channel: 'axt',
+    bonusId: 'xp_1h',
+    bonusName: '+15% XP (1h)',
+    cost: 300,
+    status: 'concluido',
+  }, t0 + 30_000);
+  // Se um lado tinha tentativa falha mais antiga e o outro concluiu, prevalece concluído mais recente
+  miniLedger = routines.registrarResgateLedger(miniLedger, {
+    accountId: 'c1',
+    platform: 'twitch',
+    channel: 'rodil',
+    bonusId: 'xp_3h',
+    status: 'atencao',
+  }, t0 - 10_000);
+
+  const merged = twitchKick.mesclarLedgersResgate(pcLedger, miniLedger, 80);
+  // No failover p/ Mini-PC 10 min depois, nem C1 (#rodil) nem C2 (#axt) podem resgatar XP duplicado
+  const picksC1 = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c1',
+    canal: 'rodil',
+    saldo: 3000,
+    ledger: merged,
+    allowedBonusIds: ['xp_3h', 'xp_1h'],
+    nowMs: t0 + 10 * 60_000,
+  });
+  const picksC2 = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c2',
+    canal: 'axt',
+    saldo: 1000,
+    ledger: merged,
+    allowedBonusIds: ['xp_1h'],
+    nowMs: t0 + 10 * 60_000,
+  });
+  assert.strictEqual(picksC1.length, 0, 'Failover Mini-PC deve respeitar resgate recente feito pelo PC Principal');
+  assert.strictEqual(picksC2.length, 0, 'PC Principal deve respeitar resgate recente feito pelo Mini-PC');
+
+  const rawUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) twitch-mod/1.0.0 Chrome/132.0.0.0 Electron/34.3.0 Safari/537.36';
+  const cleanUa = twitchKick.limparUserAgentTwitch(rawUa);
+  assert.ok(!/Electron\//i.test(cleanUa) && !/twitch-mod\//i.test(cleanUa), 'User-Agent Twitch não deve expor Electron/');
+  assert.ok(/Chrome\/132/i.test(cleanUa), 'User-Agent Twitch deve manter assinatura Chrome padrão');
+});
+
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

@@ -122,9 +122,32 @@
 
   function familiaSpeciesId(speciesId) {
     const id = Number(speciesId) || 0;
-    // No Pokéidle, Megas costumam usar 3000 + speciesId base (ex: 3248 = Mega Tyranitar, 3006 = Mega Charizard)
+    // Megas X/Z (9000+), Galar/Hisui (5000+), Alola (4000+) e Megas padrão (3000+)
+    if (id >= 9000 && id < 10000) return id - 9000;
+    if (id >= 5000 && id < 6000) return id - 5000;
+    if (id >= 4000 && id < 5000) return id - 4000;
     if (id >= 3000 && id < 4000) return id - 3000;
     return id;
+  }
+
+  function espelharCasaHorizontal(casa) {
+    const c = casaValida(casa);
+    if (c == null) return null;
+    const cell = CASAS_TABULEIRO[c];
+    const mirrorCx = 29 - cell.cx;
+    const found = CASAS_TABULEIRO.find((x) => x.cy === cell.cy && x.cx === mirrorCx);
+    return found ? found.casa : c;
+  }
+
+  function espelharFormacaoHorizontal(teamMembers = [], casasMap = {}) {
+    const norm = normalizarCasasParaTime(teamMembers, casasMap);
+    const mirrored = {};
+    for (const m of (Array.isArray(teamMembers) ? teamMembers.slice(0, 5) : [])) {
+      const key = String(m.id);
+      const mc = espelharCasaHorizontal(norm[key]);
+      if (mc != null) mirrored[key] = mc;
+    }
+    return normalizarCasasParaTime(teamMembers, mirrored);
   }
 
   function assinaturaTime(teamMembers = []) {
@@ -338,15 +361,72 @@
 
   function topCasasDeBucket(bucket, limit = 6) {
     if (!bucket) return [];
+    let total = 0;
+    for (const v of bucket.values()) total += v;
+    if (total <= 0) return [];
     return [...bucket.entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, limit)
-      .map(([casa, score]) => ({ casa: Number(casa), score: Number(score.toFixed(2)) }));
+      .map(([casa, score]) => ({
+        casa: Number(casa),
+        score: Number(score.toFixed(2)),
+        pct: Math.max(1, Math.round((score / total) * 100)),
+      }));
+  }
+
+  function calcularHeatmapTop200(member, metaIndex) {
+    const heat = new Array(TOTAL_CASAS).fill(0);
+    if (!metaIndex || !metaIndex.totalFormacoes) {
+      return { heat, source: 'none', sourceLabel: 'Top 200 não carregado' };
+    }
+    if (!member) {
+      for (let alc = 1; alc <= 4; alc++) {
+        const b = metaIndex.byRange?.[alc]?.get('all');
+        if (!b) continue;
+        for (const [casa, w] of b.entries()) {
+          if (casa >= 0 && casa < TOTAL_CASAS) heat[casa] += w;
+        }
+      }
+      const maxW = Math.max(...heat, 0.001);
+      return {
+        heat: heat.map((v) => Math.round((v / maxW) * 100)),
+        source: 'global',
+        sourceLabel: `Densidade geral (${metaIndex.totalFormacoes} times Top 200)`,
+      };
+    }
+
+    const exactB = metaIndex.bySpecies?.get(member.speciesId);
+    const famB = metaIndex.byFamily?.get(member.familyId || familiaSpeciesId(member.speciesId));
+    const rangeB = metaIndex.byRange?.[alcanceNormalizado(member.alc)]?.get('all');
+
+    let source = 'range';
+    let sourceLabel = `Perfil Alcance ${member.alc} no Top 200`;
+    if (exactB && exactB.size > 0) {
+      source = 'species';
+      sourceLabel = `${member.nome} exato no Top 200`;
+    } else if (famB && famB.size > 0) {
+      source = 'family';
+      sourceLabel = `Família / Mega de ${member.nome} no Top 200`;
+    }
+
+    for (let c = 0; c < TOTAL_CASAS; c++) {
+      if (member.alc >= 3 && c <= 13) continue;
+      const wExact = exactB?.get(c) || 0;
+      const wFam = famB?.get(c) || 0;
+      const wRange = rangeB?.get(c) || 0;
+      heat[c] = wExact * 3.2 + wFam * 1.8 + wRange * (wExact || wFam ? 0.25 : 1.0);
+    }
+    const maxW = Math.max(...heat, 0.001);
+    return {
+      heat: heat.map((v) => Math.round((v / maxW) * 100)),
+      source,
+      sourceLabel,
+    };
   }
 
   function preferenciaCasasParaMembro(member, metaIndex) {
     const exact = topCasasDeBucket(metaIndex?.bySpecies?.get(member.speciesId), 10);
-    const fam = topCasasDeBucket(metaIndex?.byFamily?.get(member.familyId), 10);
+    const fam = topCasasDeBucket(metaIndex?.byFamily?.get(member.familyId || familiaSpeciesId(member.speciesId)), 10);
     const byRange = topCasasDeBucket(metaIndex?.byRange?.[member.alc]?.get('all'), 12);
 
     const scoreMap = new Map();
@@ -364,7 +444,21 @@
     for (const c of fallbackOrder) {
       if (!ordered.includes(c)) ordered.push(c);
     }
-    return { ranked, ordered, exactTop: exact.filter((x) => !(member.alc >= 3 && x.casa <= 13)).slice(0, 4) };
+    const exactFiltered = exact.filter((x) => !(member.alc >= 3 && x.casa <= 13)).slice(0, 4);
+    const famFiltered = fam.filter((x) => !(member.alc >= 3 && x.casa <= 13)).slice(0, 4);
+    const rangeFiltered = byRange.filter((x) => !(member.alc >= 3 && x.casa <= 13)).slice(0, 4);
+    const bestHints = exactFiltered.length ? exactFiltered : (famFiltered.length ? famFiltered : rangeFiltered);
+    const hintSource = exactFiltered.length ? 'species' : (famFiltered.length ? 'family' : 'range');
+
+    return {
+      ranked,
+      ordered,
+      exactTop: exactFiltered,
+      familyTop: famFiltered,
+      rangeTop: rangeFiltered,
+      bestHints,
+      hintSource,
+    };
   }
 
   function atribuirSemConflito(members, rankedListsByMember) {
@@ -440,37 +534,61 @@
       });
     }
 
-    // 3. Anti-AoE Split (evita agrupar time em colunas adjacentes contra Z-Moves em área)
+    // 3. Pinça Flanco Esquerdo (padrão validado 60% WR · 34V-23D) + Espelho Direito Anti-Snipe
     const antiAoe = gerarVarianteAntiAoe(members, metaIndex);
     addCandidate(
-      'anti-aoe-split',
-      'Anti-AoE Flancos Separados',
+      'pinca-flanco-esq',
+      'Pinça Flanco Esquerdo (Padrão 60% WR)',
       'heuristic-anti-aoe',
       antiAoe,
-      'Separa frontline nas pontas/flancos (0/5 ou 1/4) e espalha backline para reduzir dano em área.',
+      'Padrão validado em 60% WR: divide os melees nos flancos F0/F1 (0, 5 e 6) e protege alc=2 em F2 (15 e 20).',
     );
-
-    // 4. Spread Diamante Anti-AoE + Proteção (separa todo o time para evitar wipes e protege alc >= 3)
-    const spreadDiamond = gerarVarianteSpreadDiamante(members, telemetryBySpecies);
     addCandidate(
-      'spread-diamante',
-      'Spread Anti-AoE + Proteção',
-      'heuristic-spread',
-      spreadDiamond,
-      'Espalha os 5 sem vizinhos colados (reduz 0 dano por AoE) e mantém alc>=3 na retaguarda.',
+      'pinca-flanco-dir',
+      'Pinça Flanco Direito (Espelho 60% WR)',
+      'heuristic-mirror-60',
+      espelharFormacaoHorizontal(members, antiAoe),
+      'Espelho simétrico da formação de 60% WR — ideal p/ substituir slot fraco no Rodízio e evitar counter fixo.',
     );
 
-    // 5. Proteção de Carry / Reação a 0-dano ou baixa sobrevivência
-    const protectCarry = gerarVarianteProtecao(members, telemetryBySpecies, currentCasas);
+    // 4. Pinça Diagonal Assimétrica (0 vizinhos colados + 3 melees ativos em F0/F1)
+    const pincaDiag = gerarVariantePincaAssimetrica(members, telemetryBySpecies, false);
     addCandidate(
-      'protect-low-surv',
-      'Proteção Carry + Decoy Fundo',
-      'heuristic-protect',
-      protectCarry,
-      'Recua Pokémon com baixa sobrevivência/golpes e usa isca defensiva para absorver foco.',
+      'pinca-assimetrica-a',
+      'Pinça Diagonal Assimétrica',
+      'heuristic-pincer-asym',
+      pincaDiag,
+      'Mantém linha de frente ativa em F0/F1 sem nenhum par colado (nem diagonal 1,5 entre os tanks) e carries em F2.',
+    );
+    addCandidate(
+      'pinca-assimetrica-b',
+      'Pinça Diagonal Invertida',
+      'heuristic-pincer-asym-b',
+      espelharFormacaoHorizontal(members, pincaDiag),
+      'Variação invertida da Pinça Diagonal para alternar ângulos de entrada no Rodízio Winrate.',
     );
 
-    // 6. Padrão clássico equilibrado por alcance
+    // 5. Tridente Âncora Central F1 + Flancos Abertos F0
+    const tridente = gerarVarianteTridenteAncora(members, telemetryBySpecies);
+    addCandidate(
+      'tridente-ancora-f1',
+      'Tridente Âncora F1 + Pontas F0',
+      'heuristic-trident',
+      tridente,
+      'Tank âncora puxa foco no miolo F1 (diag 1,5) enquanto os 2 carries melee entram livres pelas pontas 0 e 5.',
+    );
+
+    // 6. Pinça Cruzada (inverte os carries entre esquerda/direita)
+    const pincaSwap = gerarVariantePincaAssimetrica(members, telemetryBySpecies, true);
+    addCandidate(
+      'pinca-cruzada',
+      'Pinça Cruzada Anti-Counter',
+      'heuristic-pincer-swap',
+      pincaSwap,
+      'Troca o lado dos carries principais mantendo a frente dupla ativa e alc>=2 seguros em F2.',
+    );
+
+    // 7. Padrão clássico equilibrado por alcance
     const classic = {};
     const classicOrder = new Map();
     for (const m of members) classicOrder.set(m.idStr, PRIORIDADE_POR_ALCANCE[m.alc] || PRIORIDADE_POR_ALCANCE[1]);
@@ -480,7 +598,7 @@
       'Padrão por Alcance',
       'heuristic-default',
       classic,
-      'Distribuição clássica por fileira ideal de alcance (1=F0, 2=F1, 3=F2/F3, 4=F3).',
+      'Distribuição clássica por fileira ideal de alcance (1=F0, 2=F1/F2, 3=F2/F3, 4=F3).',
     );
 
     return candidates;
@@ -576,51 +694,28 @@
     return { adjPairs, rangedInFront };
   }
 
-  function gerarVarianteSpreadDiamante(members, telemetryBySpecies = {}) {
+  function gerarVariantePincaAssimetrica(members, telemetryBySpecies = {}, swapSides = false) {
     const out = {};
     const used = new Set();
     const rangeds = members.filter((m) => m.alc >= 3);
     const mids = members.filter((m) => m.alc === 2);
     const melees = members.filter((m) => m.alc === 1);
 
-    // Snipers (alc>=3) sempre no fundo/lateral longe de AoE
-    const rangedSlots = [27, 20, 28, 25, 22, 15, 23, 24];
-    for (const m of rangeds) {
-      const chosen = rangedSlots.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
-        ?? rangedSlots.find((c) => !used.has(c));
-      if (chosen != null) {
-        out[m.idStr] = chosen;
-        used.add(chosen);
-      }
-    }
-
-    for (const m of mids) {
-      const pool = [15, 20, 7, 12, 22, 25];
-      const chosen = pool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
-        ?? pool.find((c) => !used.has(c));
-      if (chosen != null) {
-        out[m.idStr] = chosen;
-        used.add(chosen);
-      }
-    }
-
-    // Ordena melees por maior sobrevivência (mais resistentes abrem em flancos opostos da frente; quem dá mais 0-dano fica nos flancos protegidos)
+    // Ordena melees por dano médio p/ dar flancos desobstruídos aos maiores carries
     const sortedMelees = [...melees].sort((a, b) => {
       const ta = telemetryBySpecies[String(a.speciesId)] || telemetryBySpecies[a.nome];
       const tb = telemetryBySpecies[String(b.speciesId)] || telemetryBySpecies[b.nome];
-      const sa = ta && ta.entries > 0 ? (ta.survSum / ta.entries) - (ta.zeroDmg / ta.entries) * 0.8 : 0.5;
-      const sb = tb && tb.entries > 0 ? (tb.survSum / tb.entries) - (tb.zeroDmg / tb.entries) * 0.8 : 0.5;
-      return sb - sa;
+      const da = ta && ta.entries > 0 ? ta.dmgSum / ta.entries : 40000;
+      const db = tb && tb.entries > 0 ? tb.dmgSum / tb.entries : 40000;
+      return swapSides ? (da - db) : (db - da);
     });
 
-    const meleePools = [
-      [1, 0, 7, 15, 4, 5],    // Melee #1 mais resistente: flanco esquerdo F0
-      [17, 16, 19, 4, 5, 12], // Melee #2 resistente: meio/flanco oposto sem colar
-      [22, 25, 14, 21, 7, 12],// Melee #3: fundo flanco protegido
-      [25, 22, 5, 0, 13, 6],  // Melee #4 mais frágil/0-dano: ponta/fundo oposto
-    ];
+    const meleeSlots = swapSides
+      ? [[4, 5, 12], [1, 0, 7], [6, 13, 10], [13, 6, 9]]
+      : [[1, 0, 7], [4, 5, 12], [13, 6, 10], [6, 13, 9]];
+
     sortedMelees.forEach((m, idx) => {
-      const pool = meleePools[idx] || [6, 13, 21, 14, 29, 26];
+      const pool = meleeSlots[idx] || [0, 5, 6, 13];
       const chosen = pool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
         ?? pool.find((c) => !used.has(c));
       if (chosen != null) {
@@ -629,38 +724,74 @@
       }
     });
 
+    const midPool = swapSides ? [20, 15, 19, 16, 21, 14] : [14, 20, 15, 21, 16, 19];
+    for (const m of mids) {
+      const chosen = midPool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? midPool.find((c) => !used.has(c));
+      if (chosen != null) {
+        out[m.idStr] = chosen;
+        used.add(chosen);
+      }
+    }
+
+    const rangedPool = [22, 25, 27, 28, 23, 24];
+    for (const m of rangeds) {
+      const chosen = rangedPool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? rangedPool.find((c) => !used.has(c));
+      if (chosen != null) {
+        out[m.idStr] = chosen;
+        used.add(chosen);
+      }
+    }
     return normalizarCasasParaTime(members, out);
   }
 
-  function gerarVarianteProtecao(members, telemetryBySpecies = {}, currentCasas = {}) {
+  function gerarVarianteTridenteAncora(members, telemetryBySpecies = {}) {
     const out = {};
     const used = new Set();
+    const rangeds = members.filter((m) => m.alc >= 3);
+    const mids = members.filter((m) => m.alc === 2);
+    const melees = members.filter((m) => m.alc === 1);
 
-    // Ranqueia membros por fragilidade: menor sobrevivência / 0 dano vai para trás protegido; maior sobrevivência vai na linha de frente
-    const scored = members.map((m) => {
-      const tel = telemetryBySpecies[String(m.speciesId)] || telemetryBySpecies[m.nome] || null;
-      const surv = tel && tel.entries > 0 ? (tel.survSum / tel.entries) : 0.5;
-      const zeroRate = tel && tel.entries > 0 ? (tel.zeroDmg / tel.entries) : 0;
-      const fragility = (1 - surv) + zeroRate * 1.2 + (m.alc >= 3 ? 0.4 : 0);
-      return { m, fragility };
-    }).sort((a, b) => b.fragility - a.fragility);
+    // O melee de menor dano médio atua como âncora central em F1 (casa 9 ou 10) enquanto os carries entram pelas pontas 0 e 5
+    const byDmgAsc = [...melees].sort((a, b) => {
+      const ta = telemetryBySpecies[String(a.speciesId)] || telemetryBySpecies[a.nome];
+      const tb = telemetryBySpecies[String(b.speciesId)] || telemetryBySpecies[b.nome];
+      const da = ta && ta.entries > 0 ? ta.dmgSum / ta.entries : 30000;
+      const db = tb && tb.entries > 0 ? tb.dmgSum / tb.entries : 30000;
+      return da - db;
+    });
 
-    // Se houver 2+ melees e algum sofreu muito, mantém 1 como isca na frente lateral e 1 mais recuado no flanco/fundo (estilo Top 1)
-    const backSafe = [27, 28, 22, 25, 26, 29, 15, 20];
-    const midSafe = [15, 20, 16, 19, 7, 12];
-    const frontFlank = [1, 4, 0, 5, 7, 12];
-
-    for (const { m, fragility } of scored) {
-      let pool;
-      if (m.alc >= 3 || fragility >= 0.95) {
-        pool = m.alc === 1 ? [...midSafe, ...backSafe, ...frontFlank] : [...backSafe, ...midSafe];
-      } else if (m.alc === 2) {
-        pool = [...midSafe, ...backSafe, ...F1];
-      } else {
-        pool = [...frontFlank, ...F1, ...backSafe];
+    const tridentPools = [
+      [9, 10, 2, 3],     // Âncora central em F1 (sem colar com 0, 5, 15, 20!)
+      [0, 1, 6],         // Carry melee #1: ponta esquerda F0
+      [5, 4, 13],        // Carry melee #2: ponta direita F0
+      [6, 13, 14, 21],   // Extra melee se houver 4
+    ];
+    byDmgAsc.forEach((m, idx) => {
+      const pool = tridentPools[idx] || [6, 13, 1, 4];
+      const chosen = pool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? pool.find((c) => !used.has(c));
+      if (chosen != null) {
+        out[m.idStr] = chosen;
+        used.add(chosen);
       }
-      const cur = casaValida(currentCasas?.[m.idStr]);
-      const chosen = pool.find((c) => !used.has(c) && (pool.length <= 2 || c !== cur)) ?? pool.find((c) => !used.has(c));
+    });
+
+    const midPool = [15, 20, 14, 21, 16, 19];
+    for (const m of mids) {
+      const chosen = midPool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? midPool.find((c) => !used.has(c));
+      if (chosen != null) {
+        out[m.idStr] = chosen;
+        used.add(chosen);
+      }
+    }
+
+    const rangedPool = [22, 25, 27, 28];
+    for (const m of rangeds) {
+      const chosen = rangedPool.find((c) => !used.has(c) && !temVizinhoAdjacente(c, used))
+        ?? rangedPool.find((c) => !used.has(c));
       if (chosen != null) {
         out[m.idStr] = chosen;
         used.add(chosen);
@@ -812,6 +943,193 @@
     };
   }
 
+  /**
+   * Distância oficial v1.588 (Temporada de Janeiro):
+   * passo ortogonal = 1, passo diagonal = 1,5 (max(dx,dy) + 0.5 * min(dx,dy)).
+   */
+  function distanciaV1588(casaA, casaB) {
+    const a = CASAS_TABULEIRO[casaValida(casaA)];
+    const b = CASAS_TABULEIRO[casaValida(casaB)];
+    if (!a || !b) return 99;
+    const dx = Math.abs(a.cx - b.cx);
+    const dy = Math.abs(a.cy - b.cy);
+    return Math.max(dx, dy) + 0.5 * Math.min(dx, dy);
+  }
+
+  /**
+   * Diagnóstico geométrico completo para estudo manual nas regras v1.588:
+   * - Diagonal = 1,5 (3 na frente concentra foco no do meio; empate vai de frente)
+   * - Proteção de alc>=2 e de passivas Leech Seed / Poison (que miram o inimigo mais longe!)
+   * - Separação contra dano em área (adjacência <= 1.5)
+   */
+  function analisarFormacaoV1588(members = [], casas = {}, metaIndex = null, telemetryBySpecies = {}) {
+    const qual = avaliarQualidadeLayout(members, casas);
+    const notes = [];
+    const alerts = [];
+    let score = 70;
+
+    // 1. Pares colados ortogonais (dist=1) e diagonais próximos (dist=1.5)
+    let diagClosePairs = 0;
+    const closeLinks = [];
+    const coords = members.map((m) => ({ m, c: casaValida(casas?.[m.idStr]) })).filter((x) => x.c != null);
+    for (let i = 0; i < coords.length; i++) {
+      for (let j = i + 1; j < coords.length; j++) {
+        const d = distanciaV1588(coords[i].c, coords[j].c);
+        if (d <= 1.5) {
+          diagClosePairs++;
+          closeLinks.push({
+            aCasa: coords[i].c,
+            bCasa: coords[j].c,
+            aNome: coords[i].m.nome,
+            bNome: coords[j].m.nome,
+            dist: d,
+          });
+        }
+      }
+    }
+    let antiAoePts = 25;
+    if (qual.adjPairs === 0) {
+      score += 12;
+      if (diagClosePairs === 0) {
+        score += 3;
+        notes.push('Separação máxima Anti-AoE (nenhum par em dist ≤ 1,5).');
+      } else {
+        notes.push('Boa separação contra AoE (0 vizinhos colados ortogonalmente).');
+      }
+    } else {
+      const adjPen = Math.min(28, qual.adjPairs * 8 + (qual.adjPairs >= 2 ? 4 : 0));
+      score -= adjPen;
+      antiAoePts = Math.max(4, 25 - qual.adjPairs * 7);
+      alerts.push(`${qual.adjPairs} par(es) colados (dist 1,0) — alto risco de cleave/AoE 3×3.`);
+    }
+
+    // 2. Proteção de alcance >= 2, carry de Leech Seed / Poison e melees presos no fundo
+    let alcancePts = 25;
+    let sinergiaPts = 25;
+    const backMelees = [];
+    const midMelees = [];
+
+    for (const { m, c } of coords) {
+      const cell = CASAS_TABULEIRO[c];
+      const tel = telemetryBySpecies?.[String(m.speciesId)] || telemetryBySpecies?.[m.nome];
+      const pas = String(m.pasNome || m.passiva || '').toLowerCase();
+      const zeroRate = tel && tel.entries >= 3 ? tel.zeroDmg / tel.entries : 0;
+
+      if (m.alc >= 3 && cell.fileira <= 1) {
+        score -= 18;
+        alcancePts = Math.max(0, alcancePts - 14);
+        alerts.push(`${m.nome} (${m.alc}🏹) exposto em F${cell.fileira} — recue p/ F2–F4.`);
+      } else if (m.alc === 2 && cell.fileira === 0) {
+        score -= 10;
+        alcancePts = Math.max(0, alcancePts - 9);
+        alerts.push(`${m.nome} (2🏹) na linha F0 — em F1/F2 bate livre atrás do tank.`);
+      } else if (m.alc === 2 && cell.fileira >= 4) {
+        score -= 11;
+        alcancePts = Math.max(0, alcancePts - 9);
+        alerts.push(`${m.nome} (2🏹) muito recuado em F4 (casa ${c}) — perde turno andando; suba p/ F2.`);
+      } else if (m.alc >= 2 && cell.fileira >= 1 && cell.fileira <= 3) {
+        score += 5;
+      }
+
+      if (m.alc === 1 && cell.fileira >= 3) {
+        backMelees.push({ m, c, zeroRate });
+      } else if (m.alc === 1 && cell.fileira === 2) {
+        midMelees.push({ m, c });
+      }
+
+      if (/leech|poison/i.test(pas)) {
+        if (cell.fileira >= 2 && cell.fileira <= 3) {
+          score += 7;
+          notes.push(`${m.nome} (${m.pasNome || 'DoT'}) seguro em F${cell.fileira}: v1.588 mira o inimigo mais longe.`);
+        } else if (cell.fileira < 2) {
+          score -= 8;
+          sinergiaPts = Math.max(0, sinergiaPts - 8);
+          alerts.push(`${m.nome} tem ${m.pasNome || 'DoT'} (mira o mais longe) — proteja em F2 para durar.`);
+        }
+      }
+
+      if (zeroRate >= 0.18) {
+        if (cell.fileira === 0 && (cell.coluna === 2 || cell.coluna === 3)) {
+          score -= 8;
+          sinergiaPts = Math.max(0, sinergiaPts - 7);
+          alerts.push(`${m.nome} tem ${Math.round(zeroRate * 100)}% de 0-dano — evite miolo F0 (use flanco 0/5 ou F1 6/13).`);
+        }
+      }
+    }
+
+    if (backMelees.length >= 1) {
+      const pen = 12 + (backMelees.length - 1) * 10;
+      score -= pen;
+      alcancePts = Math.max(0, alcancePts - pen);
+      alerts.push(`${backMelees.map((x) => x.m.nome).join(', ')} (1🗡️) preso(s) em F3/F4 atrasa(m) o 1º ataque e toma(m) AoE caminhando — suba p/ flanco F0/F1.`);
+    }
+
+    // 3. Regra empírica v1.588 (60% WR vs 34% WR): nunca isolar 1 único melee na frente quando o time tem 2+ melees!
+    const totalMelees = coords.filter((x) => x.m.alc === 1).length;
+    const frontMelees = coords.filter((x) => CASAS_TABULEIRO[x.c].fileira <= 1 && x.m.alc === 1);
+    const frontCount = frontMelees.length;
+
+    if (totalMelees >= 2 && frontCount === 1) {
+      const soloPen = totalMelees >= 3 ? 26 : 18;
+      score -= soloPen;
+      sinergiaPts = Math.max(2, sinergiaPts - (totalMelees >= 3 ? 18 : 13));
+      alerts.push(`Perigo 1v5 (padrão de 34% WR): apenas ${frontMelees[0].m.nome} em F0/F1 com ${totalMelees} melees no time — suba +1 melee no flanco oposto p/ dividir foco!`);
+    } else if (frontCount >= 2) {
+      const hasLeft = frontMelees.some((x) => CASAS_TABULEIRO[x.c].cx <= 14);
+      const hasRight = frontMelees.some((x) => CASAS_TABULEIRO[x.c].cx >= 15);
+      if (hasLeft && hasRight && qual.adjPairs === 0) {
+        score += 11;
+        notes.push(`Pinça de flancos opostos (${frontCount} melees em F0/F1): divide foco inimigo sem tomar AoE (padrão 60% WR).`);
+      } else {
+        score += 6;
+        notes.push(`${frontCount} melees ativos em F0/F1 dividindo foco inicial (diagonal = 1,5).`);
+      }
+    } else if (frontCount === 1) {
+      score += 6;
+      notes.push(`1 âncora melee em F0/F1 absorvendo foco inicial.`);
+    } else if (coords.some((x) => x.m.alc >= 2)) {
+      score -= 12;
+      sinergiaPts = Math.max(0, sinergiaPts - 10);
+      alerts.push('Nenhum melee em F0/F1 — linha de trás vai receber o foco direto logo no início.');
+    }
+
+    // 4. Alinhamento Top 200 (espécie exata, família Mega ou perfil de alcance)
+    let metaPts = 18;
+    if (metaIndex && metaIndex.totalFormacoes > 0) {
+      let exactHits = 0;
+      let roleHits = 0;
+      for (const { m, c } of coords) {
+        const pref = preferenciaCasasParaMembro(m, metaIndex);
+        if (pref.exactTop.some((t) => t.casa === c) || pref.familyTop?.some((t) => t.casa === c)) {
+          exactHits++;
+        } else if (pref.bestHints?.some((t) => t.casa === c)) {
+          roleHits++;
+        }
+      }
+      if (exactHits > 0 || roleHits > 0) {
+        score += exactHits * 3 + roleHits * 1.5;
+        metaPts = Math.min(25, 14 + exactHits * 3 + roleHits * 2);
+        notes.push(`${exactHits + roleHits}/${coords.length} em casas quentes do Top 200${exactHits ? ` (${exactHits} exatas/família)` : ''}.`);
+      }
+    }
+
+    return {
+      score: Math.max(0, Math.min(100, Math.round(score))),
+      adjPairs: qual.adjPairs,
+      diagClosePairs,
+      rangedInFront: qual.rangedInFront,
+      closeLinks,
+      pillars: {
+        antiAoe: Math.round((antiAoePts / 25) * 100),
+        alcance: Math.round((alcancePts / 25) * 100),
+        sinergia: Math.round((sinergiaPts / 25) * 100),
+        meta: Math.round((metaPts / 25) * 100),
+      },
+      notes,
+      alerts,
+    };
+  }
+
   return {
     TOP200_URL,
     TIER_URL,
@@ -823,15 +1141,20 @@
     normalizarConfigAgente,
     casaValida,
     alcanceNormalizado,
+    distanciaV1588,
     familiaSpeciesId,
+    espelharCasaHorizontal,
+    espelharFormacaoHorizontal,
     assinaturaTime,
     assinaturaCasas,
     normalizarCasasParaTime,
     validarListaCasasStrict,
     resolverMembrosTime,
     analisarMetaTop200,
+    calcularHeatmapTop200,
     preferenciaCasasParaMembro,
     avaliarQualidadeLayout,
+    analisarFormacaoV1588,
     gerarFormacoesCandidatas,
     decidirProximoPosicionamento,
   };
