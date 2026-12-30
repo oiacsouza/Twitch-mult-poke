@@ -428,6 +428,24 @@ class PassiveFarmMonitor {
     const outlandDrops = hunt
       ? (hunt.bossTokens + hunt.fragChave + hunt.fragShiny + hunt.fragBicicleta + hunt.ossoSacrificio + hunt.fragMega + hunt.fragMegaShiny + hunt.tmPeca + hunt.tmPecaAoe + hunt.fragOvoShiny)
       : 0;
+    const lootSummary = hunt ? {
+      bossTokens: hunt.bossTokens || 0,
+      fragChave: hunt.fragChave || 0,
+      fragShiny: hunt.fragShiny || 0,
+      fragBicicleta: hunt.fragBicicleta || 0,
+      ossoSacrificio: hunt.ossoSacrificio || 0,
+      fragMega: (hunt.fragMega || 0) + (hunt.fragMegaShiny || 0),
+      tmPecaAoe: hunt.tmPecaAoe || 0,
+      tmPeca: hunt.tmPeca || 0,
+      fragOvoShiny: hunt.fragOvoShiny || 0,
+    } : null;
+    const extra = {
+      sessionGoldDelta: st.sessionGoldDelta || 0,
+      sessionXpDelta: st.sessionXpDelta || 0,
+      capturas: hunt?.capturas || 0,
+      everFarmedThisRun: !!st.firstProgressAt,
+      loot: lootSummary,
+    };
 
     if (!account.connected) {
       return {
@@ -442,9 +460,10 @@ class PassiveFarmMonitor {
         totalKills: hunt?.abates || 0,
         shinies: hunt?.shinies || 0,
         outlandDrops,
+        ...extra,
         statusLabel: 'Offline',
         statusDetail: st.hasSavedLogin
-          ? (st.nick ? `Sessão salva (@${st.nick})` : 'Sessão salva')
+          ? (st.nick ? `Pausada (@${st.nick})` : 'Pausada (sessão salva)')
           : 'Sem login salvo nesta conta',
       };
     }
@@ -462,6 +481,7 @@ class PassiveFarmMonitor {
         totalKills: hunt?.abates || 0,
         shinies: hunt?.shinies || 0,
         outlandDrops,
+        ...extra,
         statusLabel: 'Erro de Rede',
         statusDetail: account.loadError,
       };
@@ -480,6 +500,7 @@ class PassiveFarmMonitor {
         totalKills: hunt?.abates || 0,
         shinies: hunt?.shinies || 0,
         outlandDrops,
+        ...extra,
         statusLabel: 'Carregando...',
         statusDetail: 'Abrindo PokeIdle...',
       };
@@ -501,6 +522,7 @@ class PassiveFarmMonitor {
         totalKills: 0,
         shinies: 0,
         outlandDrops: 0,
+        ...extra,
         statusLabel: 'SEM LOGIN',
         statusDetail: 'Clique em "Ver Tela" para entrar na conta',
       };
@@ -521,6 +543,7 @@ class PassiveFarmMonitor {
         totalKills: hunt?.abates || 0,
         shinies: hunt?.shinies || 0,
         outlandDrops,
+        ...extra,
         statusLabel: 'Farm Confirmado',
         statusDetail: `${st.nick ? `@${st.nick} · ` : ''}+${(st.sessionKillsDelta || 0).toLocaleString('pt-BR')} abates (há ${secAgo}s)`,
       };
@@ -539,6 +562,7 @@ class PassiveFarmMonitor {
         totalKills: hunt?.abates || 0,
         shinies: hunt?.shinies || 0,
         outlandDrops,
+        ...extra,
         statusLabel: 'Aguardando Farm...',
         statusDetail: `${st.nick ? `@${st.nick} · ` : ''}esperando 1º abate p/ confirmar`,
       };
@@ -556,8 +580,11 @@ class PassiveFarmMonitor {
       totalKills: hunt?.abates || 0,
       shinies: hunt?.shinies || 0,
       outlandDrops,
-      statusLabel: 'SEM PROGRESSO!',
-      statusDetail: '0 abates em >45s (verifique login/Centro/Sessão 4001 em "Ver Tela")',
+      ...extra,
+      statusLabel: st.firstProgressAt ? 'Pausada / Aberta Fora' : 'SEM PROGRESSO!',
+      statusDetail: st.firstProgressAt
+        ? 'Parou de abater (aberta no celular ou Centro — toque "Voltar p/ Mini-PC" ao terminar)'
+        : '0 abates em >45s (verifique login/Centro/Sessão 4001 em "Ver Tela")',
     };
   }
 }

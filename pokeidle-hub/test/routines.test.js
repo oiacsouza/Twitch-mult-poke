@@ -523,4 +523,61 @@ test('Sincronização PC <-> Mini-PC mescla ledgers sem duplicar resgates e limp
   assert.ok(/Chrome\/132/i.test(cleanUa), 'User-Agent Twitch deve manter assinatura Chrome padrão');
 });
 
+test('Modo Viagem: Twitch respeita duração real (3h = 172m entre canais), pula loja offline por 25m e Kick Viagem libera apenas C1', () => {
+  // Kick Modo Viagem: padrão bloqueado no Mini-PC; quando ativado, libera SOMENTE C1
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: true, accountId: 'c1', allowMiniKickTravel: false }), false);
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: true, accountId: 'c1', allowMiniKickTravel: true }), true);
+  assert.strictEqual(routines.podeUsarKickNaConta({ isMini: true, accountId: 'c2', allowMiniKickTravel: true }), false);
+
+  const t0 = 1_700_000_000_000;
+  // C2 resgatou xp_3h em #rodil -> 60 min depois NÃO pode queimar pontos resgatando XP em #axt!
+  let led = routines.registrarResgateLedger({}, {
+    accountId: 'c2',
+    platform: 'twitch',
+    channel: 'rodil',
+    bonusId: 'xp_3h',
+    status: 'concluido',
+  }, t0);
+  const picks60m = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c2',
+    canal: 'axt',
+    saldo: 3000,
+    ledger: led,
+    allowedBonusIds: ['xp_3h', 'xp_1h'],
+    dedupWindowMs: 50 * 60_000,
+    nowMs: t0 + 60 * 60_000,
+  });
+  assert.strictEqual(picks60m.length, 0, 'Não deve queimar pontos em outro canal enquanto xp_3h ainda tem 2h restantes');
+
+  // 175 min depois (faltando 5 min para acabar as 3h), libera renovação automática!
+  const picks175m = twitchKick.selecionarAlvosTwitch({
+    accountId: 'c2',
+    canal: 'axt',
+    saldo: 3000,
+    ledger: led,
+    allowedBonusIds: ['xp_3h', 'xp_1h'],
+    dedupWindowMs: 50 * 60_000,
+    nowMs: t0 + 175 * 60_000,
+  });
+  assert.deepStrictEqual(picks175m.map((p) => p.id), ['xp_3h']);
+
+  // Se a loja de #rodil falhou (streamer offline c/ loja fechada), pula #rodil por 25m mas libera #yetz na hora
+  const failLed = routines.registrarResgateLedger({}, {
+    accountId: 'c1',
+    platform: 'twitch',
+    channel: 'rodil',
+    bonusId: 'xp_1h',
+    status: 'atencao',
+    error: 'Loja offline',
+  }, t0);
+  assert.strictEqual(
+    twitchKick.selecionarAlvosTwitch({ accountId: 'c1', canal: 'rodil', saldo: 1000, ledger: failLed, allowedBonusIds: ['xp_1h'], dedupWindowMs: 50 * 60_000, nowMs: t0 + 5 * 60_000 }).length,
+    0,
+  );
+  assert.strictEqual(
+    twitchKick.selecionarAlvosTwitch({ accountId: 'c1', canal: 'yetz', saldo: 1000, ledger: failLed, allowedBonusIds: ['xp_1h'], dedupWindowMs: 50 * 60_000, nowMs: t0 + 5 * 60_000 }).length,
+    1,
+  );
+});
+
 console.log(`PASS (${passed} testes de rotinas/drops/radar/Twitch-Kick)`);

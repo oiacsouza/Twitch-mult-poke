@@ -73,6 +73,7 @@ if (IS_NO_GPU) {
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-background-media-suspend');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (IS_MINI) {
   // Cada aba do PokeIdle carrega ~2.9 MB de ES modules: nunca agrupar múltiplas abas num único heap de 192 MB!
@@ -216,6 +217,7 @@ for (const slot of ACCOUNT_SLOTS) {
 let routineSettings = {
   autoRedeemTwitch: true,
   autoRedeemKickC1: !IS_MINI,
+  miniKickMaxLives: 0, // 0 = OFF padrão no Mini-PC; 1 = Modo Viagem Ultra-Eco 160p (recomendado); 2 = 2 lives
   forceMiniLocalTwitch: false,
   bonusPrefs: twitchKick.normalizarBonusPrefs(null),
   kickManualChannels: ['', ''],
@@ -233,6 +235,23 @@ let pcMasterSync = {
 
 function isPcMasterHandlingTwitch() {
   return IS_MINI && !routineSettings.forceMiniLocalTwitch && pcMasterSync.autoTwitch && (Date.now() - pcMasterSync.lastAt < 95_000);
+}
+
+function getMiniKickMaxLives() {
+  const n = Number(routineSettings.miniKickMaxLives) || 0;
+  return n >= 2 ? 2 : (n === 1 ? 1 : 0);
+}
+
+function isPcMasterHandlingKick() {
+  return IS_MINI && pcMasterSync.kickActiveCount > 0 && (Date.now() - pcMasterSync.lastAt < 95_000);
+}
+
+function isKickAllowedHere() {
+  return !IS_MINI || getMiniKickMaxLives() > 0;
+}
+
+function getEffectiveMaxKickLives() {
+  return IS_MINI ? getMiniKickMaxLives() : twitchKick.KICK_MAX_LIVES;
 }
 
 let twitchState = {
@@ -344,6 +363,7 @@ function gravarConfigAgora() {
         ...(rawSavedConfig.routineSettings || {}),
         autoRedeemTwitch: !!routineSettings.autoRedeemTwitch,
         autoRedeemKickC1: !!routineSettings.autoRedeemKickC1,
+        miniKickMaxLives: getMiniKickMaxLives(),
         forceMiniLocalTwitch: !!routineSettings.forceMiniLocalTwitch,
         bonusPrefs: twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs),
         kickManualChannels: Array.isArray(routineSettings.kickManualChannels) ? routineSettings.kickManualChannels.slice(0, 2) : ['', ''],
@@ -396,9 +416,11 @@ function carregarEstadoInicialConfig() {
     }
   }
   const rs = rawSavedConfig.routineSettings || {};
+  const savedMiniKick = Number(rs.miniKickMaxLives) || 0;
   routineSettings = {
     autoRedeemTwitch: rs.autoRedeemTwitch !== false,
-    autoRedeemKickC1: !IS_MINI && rs.autoRedeemKickC1 !== false,
+    autoRedeemKickC1: IS_MINI ? (savedMiniKick > 0 ? rs.autoRedeemKickC1 !== false : false) : rs.autoRedeemKickC1 !== false,
+    miniKickMaxLives: savedMiniKick >= 2 ? 2 : (savedMiniKick === 1 ? 1 : 0),
     forceMiniLocalTwitch: !!rs.forceMiniLocalTwitch,
     bonusPrefs: twitchKick.normalizarBonusPrefs(rs.bonusPrefs),
     kickManualChannels: Array.isArray(rs.kickManualChannels)
@@ -580,7 +602,7 @@ function broadcastLanState() {
 
 // ── Gestão 100% PURA das abas PokeIdle.io (ZERO preload, ZERO extensão, ZERO injeção) ──
 function getActiveKickView() {
-  if (IS_MINI || kickVisibleSlot == null) return null;
+  if (!isKickAllowedHere() || kickVisibleSlot == null) return null;
   const slot = kickSlots[kickVisibleSlot];
   return slot && slot.active && slot.view && !slot.view.webContents.isDestroyed() ? slot : null;
 }
@@ -666,7 +688,7 @@ function atualizarBoundsViews() {
   const visibleMap = new Map();
 
   if (IS_MINI) {
-    if (miniVisibleAccountId) {
+    if (!kickShown && miniVisibleAccountId) {
       const acc = accounts.get(miniVisibleAccountId);
       if (acc && acc.connected) {
         visibleMap.set(miniVisibleAccountId, {
@@ -711,8 +733,8 @@ function atualizarBoundsViews() {
     } catch {}
   }
 
-  // 2) Views da Kick (PC Principal · Conta 1)
-  if (!IS_MINI) {
+  // 2) Views da Kick (Conta 1 — PC Principal ou Modo Viagem Ultra-Eco 160p no Mini-PC)
+  if (isKickAllowedHere()) {
     for (const s of kickSlots) {
       if (!s.active || !s.view || s.view.webContents.isDestroyed()) continue;
       const showSlot = kickVisibleSlot === s.index;
@@ -723,20 +745,20 @@ function atualizarBoundsViews() {
         if (showSlot) {
           s.view.setBounds({
             x: Math.max(0, Math.round(uiBounds.x || 0)),
-            y: Math.max(0, Math.round(uiBounds.y || 52)),
+            y: Math.max(0, Math.round(uiBounds.y || (IS_MINI ? 230 : 52))),
             width: Math.max(200, Math.round(uiBounds.width || 900)),
-            height: Math.max(200, Math.round(uiBounds.height || 600)),
+            height: Math.max(200, Math.round(uiBounds.height || (IS_MINI ? 480 : 600))),
           });
           s.view.setVisible(true);
           s.view.webContents.setBackgroundThrottling(false);
-          s.view.webContents.setFrameRate(24);
-          s.view.webContents.setAudioMuted(false);
+          s.view.webContents.setFrameRate(IS_MINI ? 12 : 24);
+          s.view.webContents.setAudioMuted(IS_MINI);
         } else {
-          // Mantém player Kick com tamanho real mínimo (480x320) oculto p/ continuar creditando pontos
+          // Mantém player Kick oculto em 160p (1 FPS no Mini-PC, 2 FPS no PC) p/ continuar creditando pontos
           s.view.setVisible(false);
-          s.view.setBounds({ x: 0, y: 0, width: 480, height: 320 });
+          s.view.setBounds({ x: 0, y: 0, width: IS_MINI ? 360 : 480, height: IS_MINI ? 200 : 320 });
           s.view.webContents.setBackgroundThrottling(false);
-          s.view.webContents.setFrameRate(2);
+          s.view.webContents.setFrameRate(IS_MINI ? 1 : 2);
           s.view.webContents.setAudioMuted(true);
         }
         atualizarCssEcoKickSlot(s, showSlot).catch(() => {});
@@ -1344,7 +1366,7 @@ function getKickProbeWebContents() {
 }
 
 async function sondarParceirosKickSeNecessario(force = false) {
-  if (IS_MINI) return [];
+  if (!isKickAllowedHere()) return [];
   const wc = getKickProbeWebContents();
   if (!wc) return [];
   if (!force && kickDiscoveredLive.length >= 2 && Date.now() - kickDiscoveredLiveAt < 3 * 60_000) {
@@ -1399,7 +1421,7 @@ function aguardarCargaSlotKick(slot, maxMs = 6000) {
 }
 
 function verificarWatchdogVideoKick(slot, r) {
-  if (IS_MINI || !slot?.active || !slot.view || slot.view.webContents.isDestroyed() || !r) return;
+  if (!isKickAllowedHere() || !slot?.active || !slot.view || slot.view.webContents.isDestroyed() || !r) return;
   if (r.isLive !== true) {
     slot.videoStallCount = 0;
     return;
@@ -1423,13 +1445,14 @@ function verificarWatchdogVideoKick(slot, r) {
 }
 
 async function consultarSlotKickUnico(slot) {
-  if (IS_MINI || !slot || !slot.active || !slot.channelSlug || !slot.view || slot.view.webContents.isDestroyed()) return null;
+  if (!isKickAllowedHere() || !slot || !slot.active || !slot.channelSlug || !slot.view || slot.view.webContents.isDestroyed()) return null;
   const bonusPrefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
   const prevPts = slot.points;
   const r = await twitchKick.tentarResgateKickC1({
     webContents: slot.view.webContents,
     sessionRef: slot.view.webContents.session,
-    isMini: false,
+    isMini: IS_MINI,
+    allowMiniKickTravel: isKickAllowedHere(),
     accountId: 'c1',
     channelSlug: slot.channelSlug,
     ledger: redeemLedger,
@@ -1476,8 +1499,11 @@ function escolherProximoCanalKick(excludeSlugs = new Set()) {
 }
 
 async function iniciarSlotKickEmbutido(slotIndex, slug, nome = '', showInsideDeck = false) {
-  if (IS_MINI) return { ok: false, error: 'Kick desativado no Mini-PC.' };
+  if (!isKickAllowedHere()) return { ok: false, error: 'Ative o Modo Viagem da Kick primeiro.' };
   const idx = Number(slotIndex) === 1 ? 1 : 0;
+  if (idx >= getEffectiveMaxKickLives()) {
+    return { ok: false, error: 'Modo Eco 1 Live ativo (apenas 1 live da Kick permitida no Mini-PC).' };
+  }
   const slot = kickSlots[idx];
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: 'Janela principal indisponível.' };
 
@@ -1620,31 +1646,49 @@ async function fecharLiveKickC1(slotIndex = null, manual = false) {
 }
 
 function mostrarOuOcultarKickNoDeck(slotIndex = 0) {
-  if (IS_MINI) return { ok: false, error: 'Kick desativado no Mini-PC.' };
+  if (!isKickAllowedHere()) return { ok: false, error: 'Ative o Modo Viagem da Kick (1 Live Eco) primeiro.' };
   const idx = Number(slotIndex) === 1 ? 1 : 0;
   const s = kickSlots[idx];
   if (!s.active || !s.view || s.view.webContents.isDestroyed()) {
-    return { ok: false, error: 'Live Kick inativa neste slot.' };
+    return { ok: false, error: 'Live Kick inativa neste slot. Clique em Iniciar primeiro.' };
   }
-  kickVisibleSlot = kickVisibleSlot === idx ? null : idx;
+  const nextVisible = kickVisibleSlot === idx ? null : idx;
+  kickVisibleSlot = nextVisible;
+  if (IS_MINI && mainWindow && !mainWindow.isDestroyed()) {
+    if (nextVisible != null) {
+      miniVisibleAccountId = null;
+      try {
+        const [curW, curH] = mainWindow.getSize();
+        if (curW < 1080 || curH < 780) mainWindow.setSize(Math.max(curW, 1080), Math.max(curH, 780));
+      } catch {}
+    } else {
+      try { mainWindow.setSize(780, 560); } catch {}
+    }
+    enviarParaUI('hub:request-bounds', true);
+  }
   atualizarBoundsViews();
   broadcastBonusState();
+  if (IS_MINI) broadcastAccountsState();
   return { ok: true, visibleSlot: kickVisibleSlot };
 }
 
 async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = false, forceProbe = false, showInsideDeck = false } = {}) {
-  if (IS_MINI || kickManuallyStopped) return false;
+  const maxLives = getEffectiveMaxKickLives();
+  if (!isKickAllowedHere() || maxLives <= 0 || kickManuallyStopped) return false;
+  if (maxLives < 2 && kickSlots[1]?.active) {
+    await fecharLiveKickC1(1, false);
+  }
+  const targetSlots = kickSlots.slice(0, maxLives);
   let changed = false;
-  const activeCount = kickSlots.filter((s) => s.active && s.view && !s.view.webContents.isDestroyed()).length;
+  const activeCount = targetSlots.filter((s) => s.active && s.view && !s.view.webContents.isDestroyed()).length;
   if (activeCount === 0 && !allowStartWhenEmpty) return false;
 
   const cleanSlug = (s) => String(s || '').trim().toLowerCase().replace(/^https?:\/\/(www\.)?kick\.com\//i, '').replace(/[/?#].*$/, '');
   const manuais = (Array.isArray(routineSettings.kickManualChannels) ? routineSettings.kickManualChannels : []).map(cleanSlug).filter(Boolean);
-  const hasTwoManuals = manuais.length >= 2;
+  const hasAllManuals = manuais.length >= maxLives;
 
   // Fluxo 100% SEQUENCIAL (sem setTimeout paralelo colidindo com resgatarKickC1Main!):
-  // 1) Se não temos lista fresca de canais AO VIVO, abre slot 0 numa semente, espera carregar e sonda TODOS os parceiros
-  if (!hasTwoManuals && (forceProbe || kickDiscoveredLive.length < 2 || Date.now() - kickDiscoveredLiveAt > 3 * 60_000)) {
+  if (!hasAllManuals && (forceProbe || kickDiscoveredLive.length < maxLives || Date.now() - kickDiscoveredLiveAt > 3 * 60_000)) {
     if (activeCount === 0) {
       const seed = escolherProximoCanalKick(new Set());
       if (seed) {
@@ -1653,23 +1697,23 @@ async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = false, forcePro
         changed = true;
       }
     }
-    await sondarParceirosKickSeNecessario(forceProbe || kickDiscoveredLive.length < 2);
+    await sondarParceirosKickSeNecessario(forceProbe || kickDiscoveredLive.length < maxLives);
   }
 
   const liveSet = new Set(kickDiscoveredLive.map((x) => x.slug));
   const used = new Set();
-  for (const s of kickSlots) {
+  for (const s of targetSlots) {
     const alive = s.active && s.view && !s.view.webContents.isDestroyed();
     const cur = cleanSlug(s.channelSlug);
     const manualSlot = manuais[s.index] || '';
-    const isOfflineKnown = s.isLive === false || (cur && kickOfflineUntilBySlug[cur] > Date.now()) || (liveSet.size >= 2 && cur && !manualSlot && !liveSet.has(cur));
+    const isOfflineKnown = s.isLive === false || (cur && kickOfflineUntilBySlug[cur] > Date.now()) || (liveSet.size >= maxLives && cur && !manualSlot && !liveSet.has(cur));
     const isNoReward = cur && kickNoRewardUntilBySlug[cur] > Date.now();
     if (alive && cur && !isOfflineKnown && !isNoReward && !used.has(cur)) {
       used.add(cur);
     }
   }
 
-  for (const s of kickSlots) {
+  for (const s of targetSlots) {
     const alive = s.active && s.view && !s.view.webContents.isDestroyed();
     const cur = cleanSlug(s.channelSlug);
     const manualSlot = manuais[s.index] || '';
@@ -1695,8 +1739,9 @@ async function garantirLivesKickC1Ativas({ allowStartWhenEmpty = false, forcePro
 }
 
 async function rotacionarSlotKick(slotIndex = 0) {
-  if (IS_MINI) return { ok: false, error: 'Kick desativado no Mini-PC.' };
+  if (!isKickAllowedHere()) return { ok: false, error: 'Kick desativado neste modo.' };
   const idx = Number(slotIndex) === 1 ? 1 : 0;
+  if (idx >= getEffectiveMaxKickLives()) return { ok: false, error: 'Slot 2 desativado no Modo 1 Live Eco.' };
   const s = kickSlots[idx];
   if (s.channelSlug) kickOfflineUntilBySlug[s.channelSlug] = Date.now() + 3 * 60_000;
   await sondarParceirosKickSeNecessario(true);
@@ -1710,7 +1755,11 @@ async function rotacionarSlotKick(slotIndex = 0) {
 }
 
 async function iniciarLivesKickC1Main({ showInsideDeck = false } = {}) {
-  if (IS_MINI) return { ok: false, error: 'Kick desativado no Mini-PC.' };
+  if (IS_MINI && getMiniKickMaxLives() === 0) {
+    routineSettings.miniKickMaxLives = 1;
+    routineSettings.autoRedeemKickC1 = true;
+    agendarGravacaoConfig();
+  }
   kickManuallyStopped = false;
   kickC1State.error = null;
   await garantirLivesKickC1Ativas({ allowStartWhenEmpty: true, forceProbe: true, showInsideDeck });
@@ -1720,8 +1769,8 @@ async function iniciarLivesKickC1Main({ showInsideDeck = false } = {}) {
 }
 
 async function consultarPontosKickC1Main() {
-  if (IS_MINI) return { ok: false, error: 'Kick desativado no Mini-PC.' };
-  for (const s of kickSlots) {
+  if (!isKickAllowedHere()) return { ok: false, error: 'Kick desativado neste modo.' };
+  for (const s of kickSlots.slice(0, getEffectiveMaxKickLives())) {
     if (!s.active || !s.channelSlug || !s.view || s.view.webContents.isDestroyed()) continue;
     await consultarSlotKickUnico(s);
   }
@@ -1729,19 +1778,20 @@ async function consultarPontosKickC1Main() {
 }
 
 async function resgatarKickC1Main({ silentIfBelowCost = false, sweepOtherPartners = false } = {}) {
-  if (IS_MINI) return { ok: false, error: 'Kick desativado no Mini-PC.' };
+  if (!isKickAllowedHere()) return { ok: false, error: 'Kick desativado neste modo.' };
   const bonusPrefs = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
   const allResults = [];
   let anyRedeemed = false;
   let lastErr = null;
 
-  for (const s of kickSlots) {
+  for (const s of kickSlots.slice(0, getEffectiveMaxKickLives())) {
     if (!s.active || !s.channelSlug || !s.view || s.view.webContents.isDestroyed()) continue;
     const prevPts = s.points;
     const r = await twitchKick.tentarResgateKickC1({
       webContents: s.view.webContents,
       sessionRef: s.view.webContents.session,
-      isMini: false,
+      isMini: IS_MINI,
+      allowMiniKickTravel: isKickAllowedHere(),
       accountId: 'c1',
       channelSlug: s.channelSlug,
       ledger: redeemLedger,
@@ -1791,7 +1841,8 @@ async function resgatarKickC1Main({ silentIfBelowCost = false, sweepOtherPartner
         const rOther = await twitchKick.tentarResgateKickC1({
           webContents: probeWc,
           sessionRef: probeWc.session,
-          isMini: false,
+          isMini: IS_MINI,
+          allowMiniKickTravel: isKickAllowedHere(),
           accountId: 'c1',
           channelSlug: hit.slug,
           ledger: redeemLedger,
@@ -1825,7 +1876,33 @@ async function resgatarKickC1Main({ silentIfBelowCost = false, sweepOtherPartner
 }
 
 async function tickAutoResgateKickC1() {
-  if (IS_MINI || IS_SMOKE || kickAutoRedeemBusy || !routineSettings.autoRedeemKickC1 || kickManuallyStopped) return;
+  if (IS_SMOKE || kickAutoRedeemBusy) return;
+  if (IS_MINI) {
+    if (getMiniKickMaxLives() === 0) {
+      if (kickSlots.some((s) => s.active)) await fecharLiveKickC1(null, false);
+      return;
+    }
+    // Se o PC Principal está ligado cuidando da Kick, Mini-PC fecha sua live local (0 CPU duplicado!)
+    if (isPcMasterHandlingKick()) {
+      if (kickSlots.some((s) => s.active)) await fecharLiveKickC1(null, false);
+      kickC1State.status = 'concluido';
+      kickC1State.error = 'PC Principal ativo c/ Kick (Mini-PC em espera 0 CPU).';
+      broadcastBonusState();
+      return;
+    }
+    // Disjuntor de proteção de hardware no Mini-PC (protege as 4 hunts do PokeIdle se faltar RAM ou aquecer)
+    const sysRam = lerRamSistemaMb();
+    const availMb = Number(sysRam.availMb ?? Math.max(0, (sysRam.totalMb || 0) - (sysRam.usedMb || 0)));
+    const tempC = lerTempCpuLinux();
+    if ((sysRam.totalMb > 0 && availMb < 380) || (tempC != null && tempC >= 84)) {
+      if (kickSlots.some((s) => s.active)) await fecharLiveKickC1(null, false);
+      kickC1State.status = 'atencao';
+      kickC1State.error = `Kick pausada p/ proteger Mini-PC (Livre ${availMb} MB${tempC != null ? ` · ${tempC}°C` : ''}).`;
+      broadcastBonusState();
+      return;
+    }
+  }
+  if (!routineSettings.autoRedeemKickC1 || kickManuallyStopped) return;
   kickAutoRedeemBusy = true;
   try {
     const changed = await garantirLivesKickC1Ativas({ allowStartWhenEmpty: true });
@@ -1846,11 +1923,13 @@ async function tickAutoResgateKickC1() {
 }
 
 function buildBonusSnapshot() {
-  const { all: kickAll, live: kickLive } = !IS_MINI ? getAllKickPartners() : { all: [], live: [] };
+  const kickAllowed = isKickAllowedHere();
+  const maxKickLives = getEffectiveMaxKickLives();
+  const { all: kickAll, live: kickLive } = kickAllowed ? getAllKickPartners() : { all: [], live: [] };
   const ledgerList = Object.values(redeemLedger || {})
     .sort((a, b) => (b.ts || 0) - (a.ts || 0))
     .slice(0, 30);
-  const activeKickSlots = kickSlots.filter((s) => !IS_MINI && s.active && s.view && !s.view.webContents.isDestroyed());
+  const activeKickSlots = kickSlots.filter((s) => kickAllowed && s.active && s.view && !s.view.webContents.isDestroyed());
 
   const bonusPrefsNow = twitchKick.normalizarBonusPrefs(routineSettings.bonusPrefs);
   const nowMs = Date.now();
@@ -1870,15 +1949,17 @@ function buildBonusSnapshot() {
         nowMs,
       }).length > 0,
     );
-    // Calcula quanto tempo falta para o próximo auto-resgate se já resgatou nos últimos 50 min
-    let lastDoneTs = 0;
+    // Calcula quanto tempo falta usando a duração real do último bônus XP concluído (1h / 3h / 5h / 10h)
+    let maxEndTs = 0;
     for (const entry of Object.values(redeemLedger || {})) {
       if (entry && entry.platform === 'twitch' && entry.accountId === accId && entry.status === 'concluido') {
-        if ((entry.ts || 0) > lastDoneTs) lastDoneTs = entry.ts;
+        const durMs = twitchKick.duracaoCooldownBonusTwitchMs(entry.bonusId, 54 * 60_000);
+        const endTs = (Number(entry.ts) || 0) + durMs;
+        if (endTs > maxEndTs) maxEndTs = endTs;
       }
     }
-    const cooldownMinLeft = (!readyNow && lastDoneTs > 0 && nowMs - lastDoneTs < 50 * 60_000)
-      ? Math.max(1, Math.ceil((50 * 60_000 - (nowMs - lastDoneTs)) / 60_000))
+    const cooldownMinLeft = (!readyNow && maxEndTs > nowMs)
+      ? Math.max(1, Math.ceil((maxEndTs - nowMs) / 60_000))
       : 0;
     enrichedTwitchAccounts[accId] = {
       ...rawAcc,
@@ -1891,10 +1972,12 @@ function buildBonusSnapshot() {
     updatedAt: nowMs,
     isMini: IS_MINI,
     autoRedeemTwitch: !!routineSettings.autoRedeemTwitch,
-    autoRedeemKickC1: !IS_MINI && !!routineSettings.autoRedeemKickC1,
+    autoRedeemKickC1: kickAllowed && !!routineSettings.autoRedeemKickC1,
+    miniKickMaxLives: getMiniKickMaxLives(),
     forceMiniLocalTwitch: !!routineSettings.forceMiniLocalTwitch,
     coordinator: {
       pcHandlingTwitch: isPcMasterHandlingTwitch(),
+      pcHandlingKick: isPcMasterHandlingKick(),
       pcOnline: IS_MINI ? (nowMs - pcMasterSync.lastAt < 95_000) : true,
       pcAutoTwitch: IS_MINI ? !!pcMasterSync.autoTwitch : !!routineSettings.autoRedeemTwitch,
       pcLastSyncAt: pcMasterSync.lastAt,
@@ -1915,15 +1998,16 @@ function buildBonusSnapshot() {
       accounts: enrichedTwitchAccounts,
     },
     kick: {
-      allowed: !IS_MINI,
+      allowed: kickAllowed,
+      miniKickMaxLives: getMiniKickMaxLives(),
       accountId: 'c1',
-      maxLives: twitchKick.KICK_MAX_LIVES,
+      maxLives: maxKickLives,
       activeCount: activeKickSlots.length,
       liveOpen: activeKickSlots.length > 0,
       visibleSlot: kickVisibleSlot,
       slots: kickSlots.map((s) => ({
         index: s.index,
-        active: !IS_MINI && s.active && !!s.view && !s.view.webContents.isDestroyed(),
+        active: kickAllowed && s.active && !!s.view && !s.view.webContents.isDestroyed(),
         visible: kickVisibleSlot === s.index,
         channelSlug: s.channelSlug,
         channelName: s.channelName,
@@ -1934,11 +2018,11 @@ function buildBonusSnapshot() {
         viewers: s.viewers || 0,
         videoPlaying: s.videoPlaying,
         lastPointsGainAt: s.lastPointsGainAt || 0,
-        status: IS_MINI ? 'atencao' : s.status,
-        error: IS_MINI ? 'Kick desativado no Mini-PC.' : s.error,
+        status: !kickAllowed ? 'atencao' : s.status,
+        error: !kickAllowed ? 'Modo Viagem Kick desligado.' : s.error,
       })),
-      status: IS_MINI ? 'atencao' : kickC1State.status,
-      error: IS_MINI ? 'Kick desativado no Mini-PC (apenas PC principal · Conta 1).' : kickC1State.error,
+      status: !kickAllowed ? 'atencao' : kickC1State.status,
+      error: !kickAllowed ? 'Modo Viagem Kick desligado no Mini-PC (ative 1 Live Eco p/ viajar).' : kickC1State.error,
       lastCheckAt: kickC1State.lastCheckAt,
       lastRedeemAt: kickC1State.lastRedeemAt,
       liveChannels: kickLive,
@@ -2194,16 +2278,32 @@ function buildMobileState() {
       lastSyncAt: remoteMiniLastSyncAt,
     },
     accounts: listAccounts,
+    bonusPrefs: bonus.bonusPrefs,
+    twitchCatalog: bonus.twitchCatalog,
+    kickCatalog: bonus.kickCatalog,
     twitch: {
       autoEnabled: !!routineSettings.autoRedeemTwitch,
       checking: !!twitchState.checking,
       redeeming: !!twitchState.redeeming,
+      progressText: twitchState.progressText || '',
       lastCheckAt: twitchState.lastCheckAt,
       lastRedeemAt: twitchState.lastRedeemAt,
       error: twitchState.error,
       coordinator: bonus.coordinator,
-      accounts: twitchState.accounts,
-      ledger: bonus.ledger.filter((x) => x.platform === 'twitch').slice(0, 12),
+      accounts: bonus.twitch.accounts,
+      ledger: bonus.ledger.slice(0, 15),
+    },
+    kick: {
+      allowed: bonus.kick.allowed,
+      miniKickMaxLives: bonus.kick.miniKickMaxLives,
+      autoEnabled: bonus.autoRedeemKickC1,
+      activeCount: bonus.kick.activeCount,
+      maxLives: bonus.kick.maxLives,
+      status: bonus.kick.status,
+      error: bonus.kick.error,
+      lastCheckAt: bonus.kick.lastCheckAt,
+      lastRedeemAt: bonus.kick.lastRedeemAt,
+      slots: bonus.kick.slots,
     },
     pvpTracker: { ...pvpTrackerState },
     speciesCount: Array.isArray(pokedexList) ? pokedexList.length : 1417,
@@ -2317,6 +2417,49 @@ async function handleMobileAction(body = {}) {
   if (action === 'twitch-redeem') {
     const r = await resgatarTwitchMain(validAcc ? accId : null, { forceIgnoreDedup: !!body.force });
     return { ok: !!r?.ok, message: r?.ok ? 'Resgate Twitch finalizado!' : (r?.error || 'Falha no resgate Twitch.'), error: r?.error || null, state: buildMobileState() };
+  }
+
+  if (action === 'update-bonus-prefs') {
+    if (body.bonusPrefs && typeof body.bonusPrefs === 'object') {
+      routineSettings.bonusPrefs = twitchKick.normalizarBonusPrefs({ ...routineSettings.bonusPrefs, ...body.bonusPrefs });
+      agendarGravacaoConfig();
+      broadcastBonusState();
+      if (!IS_MINI) sincronizarBonusComMiniPc().catch(() => {});
+    }
+    return { ok: true, message: 'Preferências de bônus salvas!', state: buildMobileState() };
+  }
+
+  if (action === 'kick-set-mini-mode') {
+    const nextMax = Number(body.maxLives) >= 2 ? 2 : (Number(body.maxLives) === 1 ? 1 : 0);
+    if (IS_MINI) {
+      routineSettings.miniKickMaxLives = nextMax;
+      routineSettings.autoRedeemKickC1 = nextMax > 0;
+      if (nextMax === 0) {
+        await fecharLiveKickC1(null, true);
+      } else {
+        kickManuallyStopped = false;
+        if (nextMax === 1 && kickSlots[1]?.active) await fecharLiveKickC1(1, false);
+        tickAutoResgateKickC1().catch(() => {});
+      }
+      agendarGravacaoConfig();
+      broadcastBonusState();
+      return {
+        ok: true,
+        message: nextMax === 0 ? 'Kick C1 desligada no Mini-PC.' : `Modo Viagem Kick C1 ativado (${nextMax} live Eco 160p)!`,
+        state: buildMobileState(),
+      };
+    }
+    return { ok: true, message: 'No PC Principal a Kick já roda em 2 lives.', state: buildMobileState() };
+  }
+
+  if (action === 'kick-check') {
+    const r = await consultarPontosKickC1Main();
+    return { ok: !!r?.ok, message: r?.ok ? 'Pontos Kick C1 atualizados!' : (r?.error || 'Kick inativa.'), state: buildMobileState() };
+  }
+
+  if (action === 'kick-redeem') {
+    const r = await resgatarKickC1Main({ silentIfBelowCost: false, sweepOtherPartners: true });
+    return { ok: !!r?.ok, message: r?.ok ? 'Verificação/resgate Kick C1 concluído!' : (r?.error || 'Sem saldo p/ resgate Kick.'), state: buildMobileState() };
   }
 
   if (action === 'pvp-refresh') {
@@ -2612,12 +2755,33 @@ function registrarIpc() {
       return { ok: true, state: buildBonusSnapshot() };
     }
     if (action === 'toggle-auto-kick') {
-      if (IS_MINI) return { ok: false, error: 'Kick desativado no Mini-PC.' };
-      routineSettings.autoRedeemKickC1 = !routineSettings.autoRedeemKickC1;
+      if (IS_MINI && getMiniKickMaxLives() === 0) {
+        routineSettings.miniKickMaxLives = 1;
+        routineSettings.autoRedeemKickC1 = true;
+      } else {
+        routineSettings.autoRedeemKickC1 = !routineSettings.autoRedeemKickC1;
+      }
       if (routineSettings.autoRedeemKickC1) kickManuallyStopped = false;
       agendarGravacaoConfig();
       broadcastBonusState();
       if (routineSettings.autoRedeemKickC1) tickAutoResgateKickC1().catch(() => {});
+      return { ok: true, state: buildBonusSnapshot() };
+    }
+    if (action === 'set-mini-kick-mode') {
+      const nextMax = Number(body.maxLives) >= 2 ? 2 : (Number(body.maxLives) === 1 ? 1 : 0);
+      routineSettings.miniKickMaxLives = nextMax;
+      routineSettings.autoRedeemKickC1 = IS_MINI ? nextMax > 0 : routineSettings.autoRedeemKickC1;
+      if (IS_MINI) {
+        if (nextMax === 0) {
+          await fecharLiveKickC1(null, true);
+        } else {
+          kickManuallyStopped = false;
+          if (nextMax === 1 && kickSlots[1]?.active) await fecharLiveKickC1(1, false);
+          tickAutoResgateKickC1().catch(() => {});
+        }
+      }
+      agendarGravacaoConfig();
+      broadcastBonusState();
       return { ok: true, state: buildBonusSnapshot() };
     }
     if (action === 'start-kick-c1') return iniciarLivesKickC1Main({ showInsideDeck: !!body.showInsideDeck });
@@ -2778,8 +2942,11 @@ function registrarIpc() {
     const id = accIdRaw ? String(accIdRaw).trim().toLowerCase() : null;
     if (!id || miniVisibleAccountId === id) {
       miniVisibleAccountId = null;
-      try { mainWindow.setSize(780, 560); } catch {}
+      if (kickVisibleSlot == null) {
+        try { mainWindow.setSize(780, 560); } catch {}
+      }
     } else if (accounts.has(id)) {
+      kickVisibleSlot = null;
       if (!accounts.get(id).connected) {
         await conectarConta(id, { videoMode: 'headless', muted: true });
       }
@@ -2910,7 +3077,7 @@ async function criarJanelaPrincipal() {
         if (!a.connected) continue;
         anyConnected = true;
         const st = fm.pollAccount(a);
-        // Auto-heal seguro (1x a cada 10 min): se a aba está em 2º plano c/ login salvo e ficou >90s sem 1 único abate logo após abrir, dá 1 reload limpo
+        // Auto-heal seguro APENAS na abertura inicial (firstProgressAt === 0): se você abrir a conta no celular depois que ela já estava farmando, o Mini-PC NUNCA dá reload sozinho p/ não roubar sua sessão!
         const mem = fm.byAccount.get(a.id);
         const isBeingViewed = IS_MINI ? (miniVisibleAccountId === a.id) : (a.videoMode === 'normal' && a.id === activeAccountId);
         const ageSinceLoad = Date.now() - (a.lastLoadedAt || a.connectedAt || Date.now());
@@ -2919,9 +3086,11 @@ async function criarJanelaPrincipal() {
           !st.needsLogin &&
           !isBeingViewed &&
           !a.loading &&
-          ageSinceLoad >= 90_000 &&
           mem &&
-          Date.now() - (mem.autoHealReloadAt || 0) > 10 * 60_000
+          !mem.firstProgressAt &&
+          !mem.autoHealReloadAt &&
+          ageSinceLoad >= 50_000 &&
+          ageSinceLoad <= 150_000
         ) {
           mem.autoHealReloadAt = Date.now();
           recarregarConta(a.id).catch(() => {});
@@ -2946,13 +3115,11 @@ async function criarJanelaPrincipal() {
       }
     }, 2_500);
 
-    // Kick Auto-Redeem (PC Principal · Conta 1 · 45s + início rápido em 3s)
-    if (!IS_MINI) {
-      kickAutoRedeemTimer = setInterval(() => {
-        tickAutoResgateKickC1().catch(() => {});
-      }, 45_000);
-      setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, 3_000);
-    }
+    // Kick Auto-Redeem (45s no PC Principal; 60s no Mini-PC quando Modo Viagem Kick estiver ativado — custo zero quando OFF)
+    kickAutoRedeemTimer = setInterval(() => {
+      tickAutoResgateKickC1().catch(() => {});
+    }, IS_MINI ? 60_000 : 45_000);
+    setTimeout(() => { tickAutoResgateKickC1().catch(() => {}); }, IS_MINI ? 5_000 : 3_000);
 
     // Tracker PvP público (HTTP GET externo · consulta inicial rápida em 1.5s)
     pvpTrackerTimer = setInterval(() => {

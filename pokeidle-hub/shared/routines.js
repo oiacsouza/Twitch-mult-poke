@@ -172,11 +172,13 @@
   }
 
   /**
-   * Garante a regra de negócio: Kick é PROIBIDO no Mini-PC e permitido APENAS na conta C1 no PC principal.
+   * Garante a regra de negócio: Kick é permitido APENAS na conta C1; no Mini-PC fica bloqueado por padrão
+   * e só é liberado em C1 quando o Modo Viagem (`allowMiniKickTravel`) é ativado explicitamente pelo usuário.
    */
-  function podeUsarKickNaConta({ isMini = false, accountId = '' } = {}) {
-    if (isMini) return false;
-    return String(accountId || '').trim().toLowerCase() === 'c1';
+  function podeUsarKickNaConta({ isMini = false, accountId = '', allowMiniKickTravel = false } = {}) {
+    if (String(accountId || '').trim().toLowerCase() !== 'c1') return false;
+    if (isMini && !allowMiniKickTravel) return false;
+    return true;
   }
 
   /**

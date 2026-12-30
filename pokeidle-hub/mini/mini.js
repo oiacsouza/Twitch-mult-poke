@@ -40,15 +40,22 @@
     const stage = $('#mini-game-stage');
     const lanCard = $('#lan-card');
     if (!wrap || !stage) return;
-    const active = !!miniVisibleId && accounts.some((a) => a.id === miniVisibleId && a.connected);
+    const kickVisible = bonus?.kick?.visibleSlot != null;
+    const accVisible = !!miniVisibleId && accounts.some((a) => a.id === miniVisibleId && a.connected);
+    const active = kickVisible || accVisible;
     wrap.style.display = active ? 'flex' : 'none';
     if (lanCard) lanCard.style.display = active ? 'none' : 'flex';
     if (active) {
       const titleEl = $('#mini-game-title');
-      const acc = accounts.find((a) => a.id === miniVisibleId);
       if (titleEl) {
-        const nick = acc?.farm?.nick ? ` (@${acc.farm.nick})` : '';
-        titleEl.textContent = `Tela Ao Vivo · ${(acc?.label || miniVisibleId.toUpperCase())}${nick}`;
+        if (kickVisible) {
+          const sl = bonus?.kick?.slots?.[bonus.kick.visibleSlot];
+          titleEl.textContent = `Live Kick C1 (Login 1x) · #${sl?.channelSlug || 'kick.com'}`;
+        } else {
+          const acc = accounts.find((a) => a.id === miniVisibleId);
+          const nick = acc?.farm?.nick ? ` (@${acc.farm.nick})` : '';
+          titleEl.textContent = `Tela Ao Vivo · ${(acc?.label || miniVisibleId.toUpperCase())}${nick}`;
+        }
       }
       requestAnimationFrame(() => {
         const r = stage.getBoundingClientRect();
@@ -182,18 +189,39 @@
     }
 
     const kickInfo = $('#kick-mini-info');
+    const kkMode = Number(bonus.miniKickMaxLives) || 0;
+    const btnM0 = $('#btn-kk-m0');
+    const btnM1 = $('#btn-kk-m1');
+    const btnKkView = $('#btn-kk-view');
+    const btnKkRed = $('#btn-kk-red');
+    if (btnM0) btnM0.classList.toggle('on', kkMode === 0);
+    if (btnM1) btnM1.classList.toggle('on', kkMode >= 1);
+    if (btnKkView) {
+      btnKkView.style.display = kkMode >= 1 ? 'inline-block' : 'none';
+      btnKkView.textContent = bonus.kick?.visibleSlot != null ? 'Ocultar' : 'Ver Live';
+    }
+    if (btnKkRed) btnKkRed.style.display = kkMode >= 1 ? 'inline-block' : 'none';
+
     if (kickInfo) {
-      if (coord.pcOnline && Array.isArray(coord.pcKickSlots) && coord.pcKickSlots.length > 0) {
+      if (kkMode >= 1) {
+        if (coord.pcHandlingKick) {
+          kickInfo.textContent = 'PC Principal ligado c/ Kick (Mini-PC em espera 0 CPU)';
+        } else {
+          const sl = bonus.kick?.slots?.[0];
+          kickInfo.textContent = sl?.active
+            ? `#${sl.channelSlug || 'kick'} · ${sl.points != null ? `${fmtNum(sl.points)}/${fmtNum(sl.minCost || 200)} pts` : 'conectando...'}`
+            : (bonus.kick?.error || 'Iniciando 1 Live Eco (160p)...');
+        }
+      } else if (coord.pcOnline && Array.isArray(coord.pcKickSlots) && coord.pcKickSlots.length > 0) {
         const resumo = coord.pcKickSlots
           .map((s) => `#${s.slug} ${s.points != null ? `${fmtNum(s.points)}/${fmtNum(s.minCost || 200)}` : 'conectando'}`)
           .join(' · ');
-        kickInfo.textContent = `Kick C1 (no PC Principal): ${coord.pcKickActiveCount}/2 lives ativas (${resumo})`;
-      } else if (coord.pcOnline) {
-        kickInfo.textContent = 'Kick C1 (no PC Principal): PC conectado · 0/2 lives abertas agora.';
+        kickInfo.textContent = `No PC: ${coord.pcKickActiveCount}/2 (${resumo})`;
       } else {
-        kickInfo.textContent = 'Kick C1: exclusiva do PC Principal para poupar RAM deste Mini-PC.';
+        kickInfo.textContent = 'OFF padrão (clique "1 Live Eco" p/ viagem)';
       }
     }
+    syncGameStageBounds();
 
     const tw = bonus.twitch || {};
     const subEl = $('#tw-sub');
@@ -313,11 +341,44 @@
   };
 
   $('#btn-close-view').onclick = async () => {
-    await api.toggleMiniView(null);
-    miniVisibleId = null;
+    if (bonus?.kick?.visibleSlot != null) {
+      const r = await api.bonusAction({ action: 'toggle-kick-view', slotIndex: bonus.kick.visibleSlot });
+      if (r?.state) bonus = r.state;
+    }
+    if (miniVisibleId) {
+      await api.toggleMiniView(null);
+      miniVisibleId = null;
+    }
     renderAccounts();
+    renderBonus();
     syncGameStageBounds();
-    setStatusMsg('Vídeo ocultado · todas as contas voltaram a 1 FPS (0 GPU).');
+    setStatusMsg('Vídeo ocultado · modo Ultra-Eco 1 FPS restaurado.');
+  };
+
+  $('#btn-kk-m0').onclick = async () => {
+    const r = await api.bonusAction({ action: 'set-mini-kick-mode', maxLives: 0 });
+    if (r?.state) { bonus = r.state; renderBonus(); }
+    setStatusMsg('Kick C1 desligada no Mini-PC.');
+  };
+
+  $('#btn-kk-m1').onclick = async () => {
+    setStatusMsg('Ativando Kick C1 Modo Viagem (1 Live Eco 160p)...');
+    const r = await api.bonusAction({ action: 'set-mini-kick-mode', maxLives: 1 });
+    if (r?.state) { bonus = r.state; renderBonus(); }
+  };
+
+  $('#btn-kk-view').onclick = async () => {
+    if (!bonus?.kick?.slots?.[0]?.active) {
+      await api.bonusAction({ action: 'start-kick-c1', showInsideDeck: true });
+    } else {
+      await api.bonusAction({ action: 'toggle-kick-view', slotIndex: 0 });
+    }
+  };
+
+  $('#btn-kk-red').onclick = async () => {
+    setStatusMsg('Consultando/resgatando Kick C1...');
+    const r = await api.bonusAction({ action: 'redeem-kick-c1' });
+    setStatusMsg(r?.ok ? 'Verificação Kick C1 concluída!' : (r?.error || 'Ainda sem 200 pts na Kick.'));
   };
 
   $('#btn-tw-auto').onclick = async () => {

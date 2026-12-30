@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0d12">
   <link rel="manifest" href="/mobile/manifest.json">
   <link rel="icon" href="/mobile/icon.svg" type="image/svg+xml">
-  <title>PokéDeck Mobile · 100% Seguro</title>
+  <title>PokéDeck Mobile · Viagem</title>
   <link rel="stylesheet" href="/mobile/mobile.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
   <section id="auth-screen" class="auth-wrap" style="display:none;">
     <div class="auth-card">
       <div class="brand-row"><span class="brand-dot"></span><strong>PokéDeck Mobile</strong></div>
-      <p class="muted">Cole o token exibido no Mini-PC ou Deck para conectar com segurança.</p>
+      <p class="muted">Cole o token exibido no Mini-PC para acompanhar e controlar suas 4 contas fora de casa.</p>
       <input id="inp-token" type="password" placeholder="Token de acesso" autocomplete="off">
       <button id="btn-login" class="btn primary full">Conectar</button>
       <div id="auth-err" class="err-txt"></div>
@@ -32,8 +32,8 @@
         </div>
       </div>
       <div class="m-top-actions">
-        <button id="btn-refresh" class="icon-btn" title="Atualizar">↻</button>
-        <button id="btn-logout" class="icon-btn" title="Sair">⇥</button>
+        <button id="btn-refresh" class="icon-btn" title="Atualizar agora">↻</button>
+        <button id="btn-logout" class="icon-btn" title="Trocar token">⇥</button>
       </div>
     </header>
 
@@ -41,15 +41,24 @@
       <!-- ABA 1: CONTAS C1-C4 NO MINI-PC -->
       <section class="m-pane active" id="mp-accounts">
         <div class="card" id="mini-health-card"></div>
-        <div class="btn-row" style="margin-bottom:10px;">
-          <button id="btn-connect-all" class="btn primary full">Voltar Todas (C1–C4) p/ Mini-PC</button>
+
+        <!-- Rastreador em tempo real de confirmação de retomada no Mini-PC -->
+        <div id="return-banner" class="ret-banner" style="display:none;"></div>
+
+        <div class="btn-row">
+          <button id="btn-connect-all" class="btn primary full">Devolver Todas (C1–C4) p/ Mini-PC</button>
+        </div>
+        <div class="hint-strip">
+          Vai abrir uma conta no navegador do celular? Toque em <strong>Pausar p/ Jogar</strong> (ou abra direto — o Mini-PC não rouba sua sessão). Ao terminar, <strong>feche a aba do jogo no celular</strong>, toque em <strong>Devolver p/ Mini-PC</strong> e aguarde o selo verde <strong>Farm Confirmado</strong>!
         </div>
         <div id="m-accounts-list" class="stack"></div>
       </section>
 
-      <!-- ABA 2: BÔNUS TWITCH -->
+      <!-- ABA 2: BÔNUS TWITCH & KICK VIAGEM -->
       <section class="m-pane" id="mp-bonus">
         <div class="card" id="m-twitch-card"></div>
+        <div class="card" id="m-kick-card"></div>
+        <div class="card" id="m-bonus-prefs-card"></div>
         <div class="card" id="m-ledger-card"></div>
       </section>
 
@@ -97,7 +106,7 @@
     <nav class="m-nav">
       <button class="m-ntab active" data-tab="accounts">Contas</button>
       <button class="m-ntab" data-tab="bonus">Bônus</button>
-      <button class="m-ntab" data-tab="calc">Calc</button>
+      <button class="m-ntab" data-tab="calc">Calc &amp; PvP</button>
     </nav>
   </div>
 

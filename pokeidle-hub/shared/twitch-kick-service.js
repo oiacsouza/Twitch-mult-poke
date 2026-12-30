@@ -358,9 +358,12 @@ function selecionarCanaisKick2Lives({ manualSlugs = [], oficiais = [] } = {}) {
 }
 
 function lerTokensContasSeguro(rootDir) {
+  const home = require('os').homedir();
   const candidates = [
     path.join(rootDir, 'tokens-contas.json'),
     path.resolve(__dirname, '..', '..', 'tokens-contas.json'),
+    path.join(home, 'Documentos', 'twitch-mod', 'tokens-contas.json'),
+    path.join(home, 'twitch-mod', 'tokens-contas.json'),
   ];
   for (const p of candidates) {
     try {
@@ -774,6 +777,17 @@ async function resgatarNoPopoutTwitchElectron({ partition, canal, alvos, ultraLi
  * Seleciona recompensas Twitch elegíveis respeitando os bônus escolhidos pelo usuário,
  * recompensas realmente ativas no canal (quando informadas pela GQL) e deduplicação.
  */
+function duracaoCooldownBonusTwitchMs(bonusId, baseWindowMs = 50 * 60_000) {
+  const base = Number(baseWindowMs) || 0;
+  // Em clique manual (forceIgnoreDedup passa 60_000), respeita a janela curta solicitada
+  if (base < 40 * 60_000) return base;
+  const id = String(bonusId || '').toLowerCase();
+  if (/_10h$/.test(id)) return 585 * 60_000; // 9h45m p/ renovar antes de acabar 10h
+  if (/_5h$/.test(id)) return 290 * 60_000;  // 4h50m p/ renovar antes de acabar 5h
+  if (/_3h$/.test(id)) return 172 * 60_000;  // 2h52m p/ renovar antes de acabar 3h
+  return Math.max(base, 54 * 60_000);        // 54m p/ bônus de 1h
+}
+
 function selecionarAlvosTwitch({
   accountId,
   canal,
@@ -789,6 +803,25 @@ function selecionarAlvosTwitch({
   const allowed = new Set(Array.isArray(allowedBonusIds) ? allowedBonusIds : DEFAULT_BONUS_PREFS.twitchBonuses);
   if (allowed.size === 0) return [];
   const hasRealCatalog = Array.isArray(availableRewards);
+  const ledgerValues = ledger && typeof ledger === 'object' ? Object.values(ledger) : [];
+  const normAcc = String(accountId || '').toLowerCase();
+  const normCanal = String(canal || '').toLowerCase();
+  const isAutoMode = (Number(dedupWindowMs) || 0) >= 40 * 60_000;
+
+  // Em modo automático, se a loja deste canal falhou nos últimos 25 min (ex.: streamer offline c/ loja fechada),
+  // pula este canal para não abrir popout em vão no Mini-PC a cada 5 min e cair direto p/ o próximo canal válido!
+  if (isAutoMode && normCanal) {
+    const channelFailedRecently = ledgerValues.some(
+      (e) =>
+        e &&
+        e.platform === 'twitch' &&
+        String(e.accountId || '').toLowerCase() === normAcc &&
+        String(e.channel || '').toLowerCase() === normCanal &&
+        (e.status === 'atencao' || e.status === 'falha') &&
+        nowMs - (Number(e.ts) || 0) < 25 * 60_000,
+    );
+    if (channelFailedRecently) return [];
+  }
 
   const chosen = [];
   let saldoRest = Number(saldo) || 0;
@@ -804,11 +837,21 @@ function selecionarAlvosTwitch({
       effectiveCost = Number(rw.cost) || rec.custo;
     }
     if (saldoRest < effectiveCost) return false;
-    // Deduplicação por grupo (ex.: se xp_3h já foi resgatado há 5 min, não cair para xp_1h no mesmo canal!)
-    const sameGroupIds = RECOMPENSAS_TWITCH_CATALOGO
-      .filter((x) => x.group === rec.group)
-      .map((x) => x.id);
-    if (sameGroupIds.some((gid) => routines.jaResgatadoRecentemente(ledger, { platform: 'twitch', accountId, channel: canal, bonusId: gid }, dedupWindowMs, nowMs))) {
+    // Deduplicação inteligente por grupo e duração real (em auto-resgate vale p/ a conta toda entre canais p/ não queimar pontos!)
+    const sameGroupSet = new Set(
+      RECOMPENSAS_TWITCH_CATALOGO
+        .filter((x) => x.group === rec.group)
+        .map((x) => x.id),
+    );
+    const groupActive = ledgerValues.some((e) => {
+      if (!e || e.platform !== 'twitch' || e.status !== 'concluido') return false;
+      if (String(e.accountId || '').toLowerCase() !== normAcc) return false;
+      if (!sameGroupSet.has(String(e.bonusId || ''))) return false;
+      if (!isAutoMode && String(e.channel || '').toLowerCase() !== normCanal) return false;
+      const winMs = duracaoCooldownBonusTwitchMs(e.bonusId, dedupWindowMs);
+      return nowMs - (Number(e.ts) || 0) < winMs;
+    });
+    if (groupActive) {
       return false;
     }
     chosen.push({ ...rec, custo: effectiveCost, exactTitle });
@@ -837,6 +880,7 @@ async function tentarResgateKickC1({
   kickWindow,
   sessionRef = null,
   isMini,
+  allowMiniKickTravel = false,
   accountId,
   channelSlug,
   ledger,
@@ -845,7 +889,7 @@ async function tentarResgateKickC1({
   silentIfBelowCost = false,
   nowMs = Date.now(),
 }) {
-  if (!routines.podeUsarKickNaConta({ isMini, accountId })) {
+  if (!routines.podeUsarKickNaConta({ isMini, accountId, allowMiniKickTravel })) {
     return {
       ok: false,
       status: 'atencao',
@@ -1334,6 +1378,7 @@ module.exports = {
   consultarSaldosTwitchGql,
   injetarCookiesTwitchParticao,
   resgatarNoPopoutTwitchElectron,
+  duracaoCooldownBonusTwitchMs,
   selecionarAlvosTwitch,
   tentarResgateKickC1,
 };
